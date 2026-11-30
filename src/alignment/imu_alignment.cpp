@@ -22,6 +22,13 @@ ImuVector Blend(const ImuVector & prior, const ImuVector & sample, double weight
   return {prior.x + weight * (sample.x - prior.x), prior.y + weight * (sample.y - prior.y),
     prior.z + weight * (sample.z - prior.z)};
 }
+
+double TiltRate(const ImuVector & angular_velocity, const ImuVector & up)
+{
+  return Norm({angular_velocity.y * up.z - angular_velocity.z * up.y,
+    angular_velocity.z * up.x - angular_velocity.x * up.z,
+    angular_velocity.x * up.y - angular_velocity.y * up.x});
+}
 }  // namespace
 
 std::optional<ImuQuaternion> NormalizeImuRotation(const ImuQuaternion & q)
@@ -54,6 +61,8 @@ std::vector<ImuGravitySample> EstimateImuGravity(const std::vector<ImuObservatio
 {
   constexpr double gravity = 9.80665;
   constexpr double acceleration_filter_seconds = .12;
+  constexpr std::int64_t maximum_reference_age_ns = 500000000;
+  constexpr std::int64_t maximum_turn_reference_age_ns = 1200000000;
   std::vector<ImuGravitySample> result;
   result.reserve(observations.size());
   std::optional<ImuVector> up;
@@ -96,8 +105,6 @@ std::vector<ImuGravitySample> EstimateImuGravity(const std::vector<ImuObservatio
       } else acceleration_mean = sample.acceleration;
       last_acceleration = sample.timestamp_ns;
     }
-    const bool acceleration_trusted = acceleration_valid &&
-      std::abs(Norm(*acceleration_mean) - gravity) < 1.5 && (!gyro_valid || gyro_norm < .35);
     const auto orientation = sample.orientation_valid ? NormalizeImuRotation(sample.orientation) : std::nullopt;
     ImuGravitySource source = ImuGravitySource::AccelGyro;
     if (orientation) {
@@ -106,17 +113,21 @@ std::vector<ImuGravitySample> EstimateImuGravity(const std::vector<ImuObservatio
       source = ImuGravitySource::Orientation;
     } else {
       if (up && gyro_step) up = Unit(RotateImuVector(*gyro_step, *up));
-      if (acceleration_trusted) {
-        const ImuVector measured = Unit(*acceleration_mean);
-        if (!up) up = measured;
+      const bool near_gravity = acceleration_valid && std::abs(Norm(*acceleration_mean) - gravity) < 1.5;
+      const auto measured = near_gravity ? std::optional<ImuVector>{Unit(*acceleration_mean)} : std::nullopt;
+      // Rotation around gravity changes heading but cannot change the up vector.
+      if (measured && (!gyro_valid || TiltRate(sample.angular_velocity, up ? *up : *measured) < .35)) {
+        if (!up) up = *measured;
         else {
-          const auto blended = Blend(*up, measured, dt / (.7 + dt));
+          const auto blended = Blend(*up, *measured, dt / (.7 + dt));
           if (Norm(blended) > 1e-8) up = Unit(blended);
         }
         last_reference = sample.timestamp_ns;
+      } else {
+        // Predict briefly during motion if the acceleration stream is still present.
+        const auto maximum_age = acceleration_mean ? maximum_turn_reference_age_ns : maximum_reference_age_ns;
+        if (!previous_gyro_valid || !gyro_valid || sample.timestamp_ns - last_reference > maximum_age) up.reset();
       }
-      if (!previous_gyro_valid && !acceleration_trusted) up.reset();
-      if (up && sample.timestamp_ns - last_reference > 500000000) up.reset();
     }
     if (up) result.push_back({sample.timestamp_ns, *up, source});
     previous = sample.timestamp_ns;

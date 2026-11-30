@@ -170,6 +170,60 @@ void TestAccelerationVibration()
     "Invalid acceleration prolonged or contaminated the held gravity estimate");
 }
 
+void TestGravityDuringTurns()
+{
+  constexpr double gravity = 9.80665;
+  constexpr std::int64_t interval_ns = 5000000;
+  const ImuVector tilted_up{.3, -.4, std::sqrt(.75)};
+  ImuObservation sample;
+  sample.acceleration_valid = sample.gyro_valid = true;
+  sample.acceleration = {gravity * tilted_up.x, gravity * tilted_up.y, gravity * tilted_up.z};
+  sample.angular_velocity = {.92 * tilted_up.x, .92 * tilted_up.y, .92 * tilted_up.z};
+  std::vector<ImuObservation> observations;
+  for (int i = 0; i <= 800; ++i) {
+    sample.timestamp_ns = (i + 1) * interval_ns;
+    observations.push_back(sample);
+  }
+  const auto yawing = EstimateImuGravity(observations);
+  Check(yawing.size() == observations.size() && Near(yawing.back().up.x, tilted_up.x) &&
+    Near(yawing.back().up.y, tilted_up.y) && Near(yawing.back().up.z, tilted_up.z),
+    "Rotation about gravity dropped or tilted a valid gravity estimate");
+
+  observations.clear();
+  constexpr int turn_start = 100;
+  constexpr int turn_samples = 160;
+  constexpr double turn_rate = .41;
+  for (int i = 0; i <= turn_start + turn_samples; ++i) {
+    sample.timestamp_ns = (i + 1) * interval_ns;
+    const double angle = i < turn_start ? 0 : (i - turn_start) * interval_ns * 1e-9 * turn_rate;
+    sample.acceleration = {0, gravity * std::sin(angle), gravity * std::cos(angle)};
+    sample.angular_velocity = {i < turn_start ? 0 : turn_rate, 0, 0};
+    observations.push_back(sample);
+  }
+  const auto pitching = EstimateImuGravity(observations);
+  const double expected_tilt = turn_samples * interval_ns * 1e-9 * turn_rate;
+  Check(pitching.size() == observations.size() && Near(pitching.back().up.y, std::sin(expected_tilt)) &&
+    Near(pitching.back().up.z, std::cos(expected_tilt)),
+    "A short real tilt turn interrupted or delayed gyro propagation");
+
+  sample.timestamp_ns += interval_ns;
+  sample.acceleration_valid = sample.gyro_valid = false;
+  observations.push_back(sample);
+  Check(EstimateImuGravity(observations).size() == pitching.size(),
+    "Gyro continuation survived loss of gyro and gravity references");
+
+  observations.pop_back();
+  sample.acceleration_valid = sample.gyro_valid = true;
+  for (int i = turn_samples + 1; i <= 300; ++i) {
+    sample.timestamp_ns = (turn_start + i + 1) * interval_ns;
+    sample.acceleration = {0, 0, 2 * gravity};
+    observations.push_back(sample);
+  }
+  const auto expired = EstimateImuGravity(observations);
+  Check(expired.size() > pitching.size() && expired.size() < observations.size(),
+    "Gyro continuation did not expire during prolonged loss of gravity reference");
+}
+
 void TestTopView()
 {
   const auto up = TopViewUp(kPi/2);
@@ -236,7 +290,7 @@ int main()
 {
   try {
     TestLevelingGeometry(); TestStaticTransforms(); TestEstimationAndTime(); TestAccelerationVibration();
-    TestTopView(); TestDisplayAlignmentFallback();
+    TestGravityDuringTurns(); TestTopView(); TestDisplayAlignmentFallback();
     std::cout << "IMU leveling and 2D camera checks passed\n";
     return 0;
   } catch (const std::exception & error) { std::cerr << error.what() << '\n'; return 1; }
