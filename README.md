@@ -40,7 +40,7 @@ Check per-stage latency, inspect scene and class breakdowns, and identify failur
 - **Direct Ethernet recording.** Connect a supported Hesai, Velodyne, Livox, Ouster or RoboSense LiDAR and view or record its UDP stream with no ROS setup.
 - **Visual ground segmentation.** Choose **FugSeg, GSeg3D, Patchwork++, Patchwork, LineFit, Fast grid, Grid, RANSAC or TerraSeg Small**. Tune parameters and show all points, ground only or obstacles only. Align scans manually or use IMU leveling.
 - **Clustering for obstacle analysis.** Group points with **Euclidean 3D** or **Projected XY** clustering, adjust distance and vertical separation, and inspect cluster boxes.
-- **Learned object detection.** Use **AWML ShortRange**, **CenterPoint tiny**, **CenterPoint base** or **TransFusion LiDAR** for people, bicycles, cars, trucks and buses. Filter classes and confidence, and follow persistent object IDs with Kalman tracking.
+- **Learned object detection.** Use **AWML ShortRange**, **CenterPoint tiny**, **CenterPoint base** or **TransFusion LiDAR** for people, bicycles, cars, trucks and buses. Filter classes and confidence, and see detections and tracking IDs in 3D, 2D or Panorama.
 - **ROI labeling and dataset export.** Draw, move, resize and rotate 3D boxes. Name and color regions, attach class-name hints and export cropped points with frame, ROI and coordinate metadata.
 
 Background loading and analysis keep the interface usable. Separate **Ground avg / Objects avg** indicators show recent processing times without rapidly changing labels.
@@ -125,7 +125,7 @@ The core viewer and ground algorithms work without Python or a GPU. Detection an
 
 Two independent tools serve different purposes:
 
-- **Display ROI:** view or export points inside enabled boxes. Multiple boxes form a union.
+- **Display ROI:** show points inside enabled show regions and remove points inside enabled hide regions from the view. Export collects points inside all enabled boxes.
 - **Ground exclusion:** keep points visible but skip them during ground segmentation. Edit the boxes, then **Apply**.
 
 Use **ROI → Display ROI → Export points…** to select frames, sampling interval, class name, coordinates and destination. Set an **Export folder** once, then press **Ctrl+E** to collect samples while browsing.
