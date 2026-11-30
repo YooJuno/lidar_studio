@@ -5392,7 +5392,10 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
         const auto & imu=*state.base_frame.imu;
         ImGui::TextDisabled("%s -> %s",imu.imu_frame.c_str(),imu.lidar_frame.c_str());
         Tip(imu.topic.c_str());
-        if (imu.up) ImGui::TextDisabled("%s clock | offset %.1f ms",state.live_mode ? "Live" : "Bag",imu.skew_ms);
+        const char * clock = imu.acquisition_clock ? "Sensor timestamps" :
+          state.live_mode ? "Live receipt time" : "Bag receipt time";
+        if (imu.up) ImGui::TextDisabled("%s | offset %.1f ms",clock,imu.skew_ms);
+        else ImGui::TextDisabled("%s | no usable match",clock);
         const bool static_mount=imu.imu_to_lidar.has_value();
         const bool matches=state.imu_mount.confirmed && state.imu_mount.imu_frame==imu.imu_frame &&
           state.imu_mount.lidar_frame==imu.lidar_frame;
@@ -6721,6 +6724,13 @@ int RunViewer(int argc, char ** argv)
         std::cout << "IMU leveling: " << state.imu_level_result.status << '\n';
         std::cout << "IMU correction: roll "<<state.imu_level_result.roll_deg<<" pitch "<<state.imu_level_result.pitch_deg
           <<" | automatic axes "<<state.imu_level_result.axes_corrected<<'\n';
+        if (state.base_frame.imu && !state.base_frame.imu->topic.empty()) {
+          const auto & imu = *state.base_frame.imu;
+          std::cout << "IMU match clock: " << (imu.acquisition_clock ? "sensor timestamps" : "receipt time");
+          if (imu.up) std::cout << " | nearest sample offset " << imu.skew_ms << " ms";
+          else std::cout << " | no usable match";
+          std::cout << '\n';
+        }
       }
       if (detect_objects && state.detector_input && !state.detector_input->empty()) {
         const double deadline=DetectorClock()+90;
