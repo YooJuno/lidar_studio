@@ -365,6 +365,67 @@ void TestLivoxStorage(bool acceleration_in_g)
     "Livox with an unset header stamp must use receipt time, without substituting the timebase");
 }
 
+void TestImuAcquisitionClock()
+{
+  const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto folder = fs::temp_directory_path() / ("lidar-bag-imu-clock-" + std::to_string(nonce));
+  struct Cleanup {fs::path path; ~Cleanup() {std::error_code ec; fs::remove_all(path, ec);}} cleanup{folder};
+  constexpr std::int64_t receipt_epoch = 10000000000;
+  constexpr auto point_topic = "/b2/points";
+  {
+    rosbag2_cpp::Writer writer;
+    rosbag2_storage::StorageOptions options;
+    options.uri = folder.string();
+    options.storage_id = "mcap";
+    writer.open(options);
+    const auto add_imu = [&](int received_ms, int acquired_ms, double pitch) {
+      sensor_msgs::msg::Imu imu;
+      imu.header.frame_id = "pandar_xt32";
+      imu.header.stamp.sec = 1;
+      imu.header.stamp.nanosec = acquired_ms * 1000000;
+      const auto q = lidar_viewer::ImuRotationFromRpy(0, pitch, 0);
+      imu.orientation.y = q.y;
+      imu.orientation.w = q.w;
+      imu.linear_acceleration_covariance[0] = -1;
+      imu.angular_velocity_covariance[0] = -1;
+      writer.write(imu, "/imu", rclcpp::Time(receipt_epoch + received_ms * 1000000));
+    };
+    add_imu(20, 0, .2);
+    add_imu(30, 80, 0);
+    add_imu(40, 40, .4);  // Earlier header delivered in a later batch.
+    add_imu(45, 40, -.4); // Repeated header must not supersede the first observation.
+    add_imu(150, 140, -.2);
+    const auto add_cloud = [&](int received_ms, int seconds, int nanoseconds) {
+      auto cloud = Xt32Cloud(1);
+      cloud.header.stamp.sec = seconds;
+      cloud.header.stamp.nanosec = nanoseconds;
+      writer.write(cloud, point_topic, rclcpp::Time(receipt_epoch + received_ms * 1000000));
+    };
+    add_cloud(151, 1, 40000000);
+    add_cloud(152, 0, 0);
+    add_cloud(153, 50, 40000000);
+    add_cloud(154, 1, 240000000);
+    writer.close();
+  }
+  const auto handles = ResolveBagFrames(folder, point_topic);
+  Check(handles.size() == 4, "Timestamp fixture lost cloud records");
+  const auto aligned = LoadBagFrame(handles[0]);
+  Check(aligned.timestamp_ns == receipt_epoch + 151000000 && aligned.acquisition_timestamp_ns == 1040000000,
+    "IMU clock selection changed playback or acquisition timestamps");
+  Check(aligned.imu && aligned.imu->acquisition_clock && aligned.imu->up &&
+    std::abs(aligned.imu->up->x + std::sin(.4)) < 1e-6 && aligned.imu->skew_ms == 0,
+    "Burst arrival or duplicate stamps selected the wrong acquisition attitude");
+  for (const auto index : {1, 2}) {
+    const auto fallback = LoadBagFrame(handles[index]);
+    Check(fallback.imu && !fallback.imu->acquisition_clock && fallback.imu->up &&
+      std::abs(fallback.imu->up->x - std::sin(.2)) < 1e-6,
+      "Missing or unrelated headers did not fall back to bag receipt time");
+  }
+  const auto stale = LoadBagFrame(handles[3]);
+  Check(stale.imu && stale.imu->acquisition_clock && !stale.imu->up,
+    "A nearby receipt-time sample concealed an acquisition-time gap");
+}
+
 void TestStorage(const std::string & storage_id)
 {
   const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -508,6 +569,7 @@ int main(int argc, char ** argv)
     TestLivoxStorage(false);
     TestStorage("mcap");
     TestStorage("sqlite3");
+    TestImuAcquisitionClock();
     if (argc == 2) {
       const auto frames = ResolveBagFrames(argv[1], "");
       const auto first = LoadBagFrame(frames.front());

@@ -406,6 +406,42 @@ void NormalizeLivoxImuAcceleration(std::vector<lidar_viewer::ImuObservation> & o
   }
 }
 
+void BuildBagImuTimelines(lidar_viewer::ImuTimeline & timeline,
+  std::vector<lidar_viewer::ImuObservation> & observations)
+{
+  const auto earlier = [](const auto & a, const auto & b) { return a.timestamp_ns < b.timestamp_ns; };
+  if (!std::is_sorted(observations.begin(), observations.end(), earlier))
+    std::stable_sort(observations.begin(), observations.end(), earlier);
+  timeline.received_timestamps.reserve(observations.size());
+  for (const auto & sample : observations) timeline.received_timestamps.push_back(sample.timestamp_ns);
+  timeline.samples = lidar_viewer::EstimateImuGravity(observations);
+
+  observations.erase(std::remove_if(observations.begin(), observations.end(), [](const auto & sample) {
+    return !sample.acquisition_timestamp_ns || *sample.acquisition_timestamp_ns == 0;
+  }), observations.end());
+  if (observations.size() < 2) return;
+  auto & clock = timeline.acquisition;
+  clock.references_by_receipt.reserve(observations.size());
+  for (auto & sample : observations) {
+    clock.references_by_receipt.push_back({sample.timestamp_ns, *sample.acquisition_timestamp_ns});
+    sample.timestamp_ns = *sample.acquisition_timestamp_ns;
+  }
+  // Delivery bursts may reorder IMU samples. Integrate on the original time
+  // axis, with a deterministic choice of the first record at duplicate stamps.
+  if (!std::is_sorted(observations.begin(), observations.end(), earlier))
+    std::stable_sort(observations.begin(), observations.end(), earlier);
+  observations.erase(std::unique(observations.begin(), observations.end(), [](const auto & a, const auto & b) {
+    return a.timestamp_ns == b.timestamp_ns;
+  }), observations.end());
+  if (observations.size() < 2) {
+    clock = {};
+    return;
+  }
+  clock.timestamps.reserve(observations.size());
+  for (const auto & sample : observations) clock.timestamps.push_back(sample.timestamp_ns);
+  clock.samples = lidar_viewer::EstimateImuGravity(observations);
+}
+
 struct ReaderCache
 {
   fs::path path;
@@ -542,6 +578,7 @@ std::vector<FrameHandle> ResolveBagFrames(
         if (imu->frame_id != sample.header.frame_id || sample.header.frame_id.empty()) inconsistent_imu_frame = true;
         lidar_viewer::ImuObservation observation;
         observation.timestamp_ns = message->recv_timestamp;
+        observation.acquisition_timestamp_ns = RosHeaderStampNs(sample.header.stamp.sec, sample.header.stamp.nanosec);
         observation.acceleration = {sample.linear_acceleration.x, sample.linear_acceleration.y, sample.linear_acceleration.z};
         observation.angular_velocity = {sample.angular_velocity.x, sample.angular_velocity.y, sample.angular_velocity.z};
         observation.orientation = {sample.orientation.x, sample.orientation.y, sample.orientation.z, sample.orientation.w};
@@ -596,8 +633,6 @@ std::vector<FrameHandle> ResolveBagFrames(
   });
   if (inconsistent_imu_frame) imu->status = "IMU frame_id is empty or changes within this bag";
   else {
-    imu->received_timestamps.reserve(observations.size());
-    for (const auto & sample : observations) imu->received_timestamps.push_back(sample.timestamp_ns);
     // These sensor-family-1 recordings contain a placeholder attitude with
     // zero covariance. Preserve genuine VN100 attitude when it is present.
     if (imu->topic == "/vn100/vectornav_driver_node/imu/data" && imu->frame_id == "vn100_link_ned" &&
@@ -612,13 +647,14 @@ std::vector<FrameHandle> ResolveBagFrames(
     {
       NormalizeLivoxImuAcceleration(observations);
     }
-    imu->samples = lidar_viewer::EstimateImuGravity(observations);
+    BuildBagImuTimelines(*imu, observations);
     imu->status = imu->topic.empty() ? "No IMU topic recorded" : "No reliable IMU gravity estimate";
   }
   if (load) load->CheckCancelled();
   for (auto & handle : frames) handle.imu_timeline = imu;
   if (!imu->topic.empty()) std::cout << "IMU: " << imu->topic << " | " << imu->samples.size()
-    << " usable gravity samples | " << malformed_imu_records << " malformed records skipped\n";
+    << " receipt-time gravity samples | " << imu->acquisition.samples.size() << " acquisition-time gravity samples | "
+    << malformed_imu_records << " malformed records skipped\n";
   std::cout << "Indexed " << frames.size() << " frames; no coordinate, clock, or intensity conversion applied."
             << std::endl;
   return frames;
@@ -658,7 +694,8 @@ static FrameData ReadBagFrame(const FrameHandle & handle, ReaderCache & cache, b
     }
     frame.timestamp_ns=handle.bag_timestamp_ns;
     if (handle.imu_timeline)
-      frame.imu = lidar_viewer::MatchFrameImu(*handle.imu_timeline, handle.bag_timestamp_ns, frame.frame_id);
+      frame.imu = lidar_viewer::MatchFrameImu(*handle.imu_timeline, handle.bag_timestamp_ns, frame.frame_id,
+        50000000, frame.acquisition_timestamp_ns);
     return frame;
   }
   throw std::runtime_error("Indexed bag frame is missing; input bag may have changed: " + handle.label);

@@ -24,11 +24,12 @@ std::optional<ImuQuaternion> NormalizeImuRotation(const ImuQuaternion & rotation
 
 struct ImuObservation
 {
-  std::int64_t timestamp_ns{0};  // Bag receive clock, shared with frame handles.
+  std::int64_t timestamp_ns{0};  // Clock used for gravity integration.
   ImuVector acceleration, angular_velocity;
   ImuQuaternion orientation;
   bool acceleration_valid{false}, gyro_valid{false}, orientation_valid{false};
   bool world_ned{false};
+  std::optional<std::int64_t> acquisition_timestamp_ns;
 };
 
 enum class ImuGravitySource { Orientation, AccelGyro };
@@ -48,10 +49,19 @@ struct ImuStaticRotation
 
 struct ImuTimeline
 {
+  struct AcquisitionClock
+  {
+    struct Reference { std::int64_t received_ns, acquired_ns; };
+    std::vector<Reference> references_by_receipt;
+    std::vector<std::int64_t> timestamps;
+    std::vector<ImuGravitySample> samples;
+  };
+
   std::string topic, frame_id, status;
   std::vector<ImuGravitySample> samples;
   std::vector<std::int64_t> received_timestamps;
   std::vector<ImuStaticRotation> static_rotations;
+  AcquisitionClock acquisition;
 };
 
 std::vector<ImuGravitySample> EstimateImuGravity(const std::vector<ImuObservation> & observations);
@@ -66,11 +76,13 @@ struct FrameImuData
   std::optional<ImuQuaternion> imu_to_lidar;
   ImuGravitySource source{ImuGravitySource::AccelGyro};
   double skew_ms{0};
+  bool acquisition_clock{false};
 };
 
 FrameImuData MatchFrameImu(
   const ImuTimeline & timeline, std::int64_t timestamp_ns, const std::string & lidar_frame,
-  std::int64_t maximum_skew_ns = 50000000);
+  std::int64_t maximum_skew_ns = 50000000,
+  std::optional<std::int64_t> acquisition_timestamp_ns = std::nullopt);
 
 struct ImuMountSettings
 {

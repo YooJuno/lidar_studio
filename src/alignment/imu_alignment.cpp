@@ -12,6 +12,7 @@ namespace lidar_viewer
 namespace
 {
 constexpr double pi = 3.14159265358979323846;
+constexpr std::int64_t kMaxHeaderClockOffsetDifferenceNs = 250000000;
 double Norm(const ImuVector & v) { return std::hypot(v.x, v.y, v.z); }
 bool Finite(const ImuVector & v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
 ImuVector Unit(ImuVector v) { const double n = Norm(v); return {v.x / n, v.y / n, v.z / n}; }
@@ -164,16 +165,34 @@ std::optional<ImuQuaternion> FindImuStaticRotation(
 }
 
 FrameImuData MatchFrameImu(const ImuTimeline & timeline, std::int64_t timestamp,
-  const std::string & lidar_frame, std::int64_t maximum_skew_ns)
+  const std::string & lidar_frame, std::int64_t maximum_skew_ns,
+  std::optional<std::int64_t> acquisition_timestamp)
 {
   FrameImuData result;
   result.topic = timeline.topic; result.imu_frame = timeline.frame_id; result.lidar_frame = lidar_frame;
   result.imu_to_lidar = FindImuStaticRotation(timeline.static_rotations, timeline.frame_id, lidar_frame);
-  if (timeline.samples.empty()) {
+  const auto & clock = timeline.acquisition;
+  if (acquisition_timestamp && *acquisition_timestamp > 0 && clock.timestamps.size() >= 2) {
+    const auto & references = clock.references_by_receipt;
+    const auto right = std::lower_bound(references.begin(), references.end(), timestamp,
+      [](const auto & reference, std::int64_t value) { return reference.received_ns < value; });
+    // Different delivery latencies are expected. A large discrepancy between
+    // the local clock offsets is evidence that the headers have different epochs.
+    // Compare locally so a common simulated clock can also be used.
+    const auto cloud_offset = static_cast<long double>(timestamp) - *acquisition_timestamp;
+    const auto comparable = [cloud_offset](const auto & reference) {
+      const auto imu_offset = static_cast<long double>(reference.received_ns) - reference.acquired_ns;
+      return std::abs(cloud_offset - imu_offset) <= kMaxHeaderClockOffsetDifferenceNs;
+    };
+    result.acquisition_clock = (right != references.end() && comparable(*right)) ||
+      (right != references.begin() && comparable(*std::prev(right)));
+    if (result.acquisition_clock) timestamp = *acquisition_timestamp;
+  }
+  const auto & samples = result.acquisition_clock ? clock.samples : timeline.samples;
+  if (samples.empty()) {
     result.status = timeline.status.empty() ? "No usable IMU samples" : timeline.status;
     return result;
   }
-  const auto & samples = timeline.samples;
   auto right = std::lower_bound(samples.begin(), samples.end(), timestamp,
     [](const auto & sample, std::int64_t value) { return sample.timestamp_ns < value; });
   auto best = right == samples.end() ? std::prev(right) : right;
@@ -182,10 +201,10 @@ FrameImuData MatchFrameImu(const ImuTimeline & timeline, std::int64_t timestamp,
   result.skew_ms = std::abs(best->timestamp_ns - timestamp) * 1e-6;
   if (std::abs(best->timestamp_ns - timestamp) > maximum_skew_ns) {
     result.status = "No IMU within 50 ms of this frame";
-    const auto & received = timeline.received_timestamps;
-    const auto raw_right = std::lower_bound(received.begin(), received.end(), timestamp);
-    const bool raw_nearby = (raw_right != received.end() && std::abs(*raw_right-timestamp) <= maximum_skew_ns) ||
-      (raw_right != received.begin() && std::abs(*std::prev(raw_right)-timestamp) <= maximum_skew_ns);
+    const auto & raw = result.acquisition_clock ? clock.timestamps : timeline.received_timestamps;
+    const auto raw_right = std::lower_bound(raw.begin(), raw.end(), timestamp);
+    const bool raw_nearby = (raw_right != raw.end() && std::abs(*raw_right-timestamp) <= maximum_skew_ns) ||
+      (raw_right != raw.begin() && std::abs(*std::prev(raw_right)-timestamp) <= maximum_skew_ns);
     if (raw_nearby) result.status = "IMU gravity estimate is not reliable at this frame";
     return result;
   }
