@@ -2,7 +2,9 @@
 
 #include "lidar_viewer/data_io.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 #include <optional>
 
@@ -28,6 +30,78 @@ inline std::optional<PanoramaAngles> SensorAngles(Vec3 point)
   return PanoramaAngles{-std::atan2(point.y,point.x)*180/kPi,
     std::atan2(point.z,std::hypot(point.x,point.y))*180/kPi,range};
 }
+
+// Screen fractions with Y down. Edges can extend outside the viewport.
+struct PanoramaBoxRect { float left, top, right, bottom; };
+struct PanoramaBoxProjection
+{
+  std::array<PanoramaBoxRect, 2> rects{};
+  std::size_t count{};
+};
+
+inline PanoramaBoxProjection ProjectPanoramaBox(const PanoramaView & view,
+  const std::array<Vec3, 8> & sensor_corners, Vec3 sensor_center)
+{
+  const auto center = SensorAngles(sensor_center);
+  if (!center || (sensor_center.x == 0 && sensor_center.y == 0) ||
+    !std::isfinite(view.center_deg) || !std::isfinite(view.elevation_deg) ||
+    !(view.horizontal_fov >= 2 && view.horizontal_fov <= 360) ||
+    !(view.vertical_fov >= 2 && view.vertical_fov <= 180))
+  {
+    return {};
+  }
+
+  float left = 180, right = -180, low = 90, high = -90;
+  for (const auto & corner : sensor_corners) {
+    const auto angles = SensorAngles(corner);
+    if (!angles || (corner.x == 0 && corner.y == 0)) return {};
+    const float bearing = WrapDegrees(angles->bearing - center->bearing);
+    left = std::min(left, bearing);
+    right = std::max(right, bearing);
+    low = std::min(low, angles->elevation);
+    high = std::max(high, angles->elevation);
+  }
+  // A box surrounding the vertical sensor axis has no bounded bearing interval.
+  if (left >= right || right - left >= 180) return {};
+
+  // The elevation along a straight edge can peak between its corners. The
+  // stationary point of atan2(z(t), hypot(x(t), y(t))) solves a linear equation.
+  for (unsigned i = 0; i < sensor_corners.size(); ++i) {
+    const auto & a = sensor_corners[i];
+    for (const unsigned bit : {1u, 2u, 4u}) {
+      if (i & bit) continue;
+      const auto & b = sensor_corners[i | bit];
+      const double dx = static_cast<double>(b.x) - a.x, dy = static_cast<double>(b.y) - a.y;
+      const double dz = static_cast<double>(b.z) - a.z;
+      const double dot = a.x*dx + a.y*dy;
+      const double denominator = dz*dot - a.z*(dx*dx + dy*dy);
+      if (denominator == 0) continue;
+      const double xy_squared = static_cast<double>(a.x)*a.x + static_cast<double>(a.y)*a.y;
+      const double t = (a.z*dot - dz*xy_squared) / denominator;
+      if (t <= 0 || t >= 1) continue;
+      const float elevation = static_cast<float>(
+        std::atan2(a.z + t*dz, std::hypot(a.x + t*dx, a.y + t*dy)) * 180 / kPi);
+      low = std::min(low, elevation);
+      high = std::max(high, elevation);
+    }
+  }
+
+  const float top = .5f - (high - view.elevation_deg) / view.vertical_fov;
+  const float bottom = .5f - (low - view.elevation_deg) / view.vertical_fov;
+  if (top >= bottom || top >= 1 || bottom <= 0) return {};
+  const float offset = WrapDegrees(center->bearing - view.center_deg);
+  PanoramaBoxProjection result;
+  for (const float turn : {-360.f, 0.f, 360.f}) {
+    const float x_min = .5f + (left + offset + turn) / view.horizontal_fov;
+    const float x_max = .5f + (right + offset + turn) / view.horizontal_fov;
+    // A span below 180 degrees can intersect a 360-degree view at most twice.
+    if (x_min < 1 && x_max > 0 && x_min < x_max) {
+      result.rects[result.count++] = {x_min, top, x_max, bottom};
+    }
+  }
+  return result;
+}
+
 inline void ClampPanorama(PanoramaView & view)
 {
   view.center_deg=WrapDegrees(view.center_deg);

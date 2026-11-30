@@ -4,10 +4,73 @@
 #include <iostream>
 
 using namespace lidar_viewer;
-void Check(bool ok) {if(!ok) throw std::runtime_error("Panorama geometry regression");}
+void Check(bool ok, const char * message = "Panorama geometry regression")
+{
+  if (!ok) throw std::runtime_error(message);
+}
 bool Near(float a,float b) {return std::abs(a-b)<1e-3f;}
+
+std::array<Vec3, 8> BoxCorners(Vec3 low, Vec3 high)
+{
+  std::array<Vec3, 8> corners;
+  for (unsigned i = 0; i < corners.size(); ++i) {
+    corners[i] = {i & 1 ? high.x : low.x, i & 2 ? high.y : low.y, i & 4 ? high.z : low.z};
+  }
+  return corners;
+}
+
+void TestBoxProjection()
+{
+  PanoramaView view;
+  view.elevation_deg = 0;
+  const auto front = BoxCorners({9, -1, -1}, {11, 1, 1});
+  const auto forward = ProjectPanoramaBox(view, front, {10, 0, 0});
+  const auto & box = forward.rects[0];
+  const float angle = std::atan(1.f/9) * 180 / kPi;
+  Check(forward.count == 1 && Near(box.left, .5f-angle/360) && Near(box.right, .5f+angle/360),
+    "Front box bearings do not agree with the point projection");
+  Check(Near(box.top, .5f-angle/40) && Near(box.bottom, .5f+angle/40),
+    "Projected box failed to include an elevation extremum along an edge");
+
+  const auto rear = BoxCorners({-11, -1, -1}, {-9, 1, 1});
+  const auto seam = ProjectPanoramaBox(view, rear, {-10, 0, 0});
+  Check(seam.count == 2 && seam.rects[0].left < 0 && seam.rects[0].right < .03f &&
+    seam.rects[1].left > .97f && seam.rects[1].right > 1,
+    "A rear box crossed the interior of a full panorama instead of splitting at the edges");
+  view.center_deg = 179;
+  view.horizontal_fov = 60;
+  const auto rear_view = ProjectPanoramaBox(view, rear, {-10, 0, 0});
+  Check(rear_view.count == 1 && Near(rear_view.rects[0].left, .5f+(1-angle)/60) &&
+    Near(rear_view.rects[0].right, .5f+(1+angle)/60), "A rear-facing view did not reunite the wrapped box");
+  Check(ProjectPanoramaBox(view, front, {10, 0, 0}).count == 0,
+    "An object outside the horizontal field of view was returned");
+
+  view = PanoramaView{};
+  view.elevation_deg = 0;
+  view.horizontal_fov = 20;
+  view.vertical_fov = 8;
+  const auto cut = ProjectPanoramaBox(view, BoxCorners({9, 1.35f, -1}, {11, 2.45f, 1}), {10, 1.9f, 0});
+  Check(cut.count == 1 && cut.rects[0].left < 0 && cut.rects[0].right > 0 &&
+    cut.rects[0].top < 0 && cut.rects[0].bottom > 1,
+    "An intersecting box lost its unclipped edges");
+  view.elevation_deg = 30;
+  Check(ProjectPanoramaBox(view, front, {10, 0, 0}).count == 0,
+    "An object outside the vertical field of view was returned");
+
+  view = PanoramaView{};
+  Check(ProjectPanoramaBox(view, BoxCorners({-4, -1, -1}, {6, 1, 1}), {1, 0, 0}).count == 0,
+    "A box around the sensor axis produced an overlay");
+  Check(ProjectPanoramaBox(view, BoxCorners({.01f, -.01f, -.01f}, {.03f, .01f, .01f}), {.02f, 0, 0}).count == 0,
+    "A box inside the panorama near range produced an overlay");
+  auto invalid = front;
+  invalid[0].x = std::numeric_limits<float>::quiet_NaN();
+  Check(ProjectPanoramaBox(view, invalid, {10, 0, 0}).count == 0,
+    "A nonfinite box corner produced an overlay");
+}
+
 int main()
 {
+  TestBoxProjection();
   Check(Near(SensorAngles({10,0,0})->bearing,0));
   Check(Near(SensorAngles({0,10,0})->bearing,-90));
   Check(Near(SensorAngles({0,-10,0})->bearing,90));
@@ -48,5 +111,5 @@ int main()
   PanoramaView overhead;
   FitPanorama(overhead,{{0,0,5,.5f},{10,0,10,.5f}});
   Check(overhead.initialized && Near(overhead.vertical_fov,49) && Near(overhead.elevation_deg,65.5f));
-  std::cout<<"Panorama bearings, elevation, invalid returns, fit, seam and anchored zoom passed\n";
+  std::cout<<"Panorama bearings, elevation, invalid returns, fit, seam, anchored zoom and box projection passed\n";
 }
