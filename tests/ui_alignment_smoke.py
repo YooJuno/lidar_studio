@@ -116,6 +116,7 @@ def main():
                     check('manual_fallback_changes_point_geometry',changed_pixels(initial,edited,(390,180,1540,750))>80)
                 else:
                     wait_for(lambda:'IMU leveling active:' in log_path.read_text(errors='replace'))
+                    c.rect('align_imu_applied')
                     before_fix=capture(x11,window,folder/'01_bad_axes.png')
                     c.enter('##Pitch',-30)
                     data=values(profile,env)

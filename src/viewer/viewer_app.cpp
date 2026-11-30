@@ -5322,23 +5322,27 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
       SectionTitle("IMU leveling");
       reprocess|=ImGui::Checkbox("IMU auto level",&state.imu_level_enabled);
       TraceUi("align_auto");
-      const auto available=lidar_viewer::ComputeImuLeveling(state.base_frame.imu,state.imu_mount);
-      const auto resolved=lidar_viewer::ResolveDisplayAlignment(state.calibration,state.imu_level_enabled,available);
+      const auto & applied=state.imu_level_result;
+      const auto resolved=lidar_viewer::ResolveDisplayAlignment(state.calibration,state.imu_level_enabled,applied);
       const bool automatic=resolved.imu_active;
+      const auto available=automatic ? lidar_viewer::ImuLevelingResult{} :
+        lidar_viewer::ComputeImuLeveling(state.base_frame.imu,state.imu_mount);
+      const bool applying=state.imu_level_enabled && !automatic && available.applied;
       ImGui::TextColored(automatic ? ui::SuccessColor() :
         (state.imu_level_enabled ? ui::WarningColor() : ui::InfoColor()),"%s",
-        automatic ? "AUTO / IMU ACTIVE" : (state.imu_level_enabled ? "MANUAL FALLBACK" : "MANUAL"));
+        automatic ? "AUTO / IMU ACTIVE" : applying ? "APPLYING IMU" :
+        state.imu_level_enabled ? "MANUAL FALLBACK" : "MANUAL");
+      if (automatic) TraceUi("align_imu_applied");
       ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{8*s,5*s});
       ImGui::BeginChild("AlignmentStatus",{0,80*s},ImGuiChildFlags_None,
         ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
       {
-        ImGui::TextWrapped("%s",automatic ? (available.axes_corrected ? "Sensor axes normalized." : "Gravity alignment active.") :
-          (!state.imu_level_enabled && available.applied) ? "IMU available. Auto level is off." : available.status.c_str());
-        Tip(available.status.c_str());
-        if (automatic && std::abs(available.roll_deg)>90)
+        ImGui::TextWrapped("%s",automatic ? applied.status.c_str() : applying ? "Updating the point cloud." :
+          available.applied ? "IMU available. Auto level is off." : available.status.c_str());
+        if (automatic && std::abs(applied.roll_deg)>90)
           ImGui::TextWrapped("Large roll: verify mount axes.");
-        else if (state.imu_level_enabled) ImGui::TextWrapped("%s",automatic ?
-          "Pitch/roll below are from IMU." : "Using editable manual pitch / roll.");
+        else if (automatic) ImGui::TextWrapped("Up is aligned to +Z.");
+        else if (state.imu_level_enabled && !applying) ImGui::TextWrapped("Using editable manual pitch / roll.");
       }
       ImGui::EndChild();ImGui::PopStyleVar();
       SectionTitle("Applied display transform");

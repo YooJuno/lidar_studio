@@ -204,7 +204,7 @@ source /opt/ros/jazzy/setup.bash
 
 **Sensor mounting (advanced)**는 IMU 센서축을 LiDAR 센서축으로 바꾸는 설정입니다. 화면의 작은 기울기를 조정하는 값과 구분하세요. 기본으로 켜진 **Automatic sensor axes**는 똑바로 장착한 `vn100_link_ned → pandar_xt32 / pandar_xt32_forward` 조합에서 빠진 NED/FRD→FLU 축 변환을 보완합니다. 작은 장착 각도와 축 변환을 함께 처리하고, 이미 변환된 데이터·기존 roll 180° 설정에 변환을 중복 적용하지 않습니다. 저장된 장착 각도는 덮어쓰지 않습니다. 의도적으로 뒤집어 장착한 장비에서는 이 옵션을 끄고 정확한 외부 보정값을 사용하세요. 정적 TF가 있으면 이를 우선하고 프로파일 장착 입력은 잠급니다. 옵션 변경은 실행 중 즉시 반영하며 **Save profile**로 저장합니다.
 
-왼쪽 **Align → IMU auto level**을 켜면 기록된 IMU의 중력 방향이 표시 좌표계의 +Z가 되도록 roll/pitch를 보정합니다. 보정한 점군을 지면 분할에도 사용합니다. yaw와 Z offset은 수동으로 설정합니다.
+왼쪽 **Align → IMU auto level**을 켜면 중력의 반대 방향인 위쪽이 표시 좌표계의 +Z와 일치하도록 roll/pitch를 보정합니다. 보정한 점군을 지면 분할에도 사용합니다. yaw와 Z offset은 수동으로 설정합니다. 주행면 자체에 경사가 있으면 보정 후에도 경사가 보입니다.
 
 ```bash
 ./build/lidar_studio ~/shalom_ws/data/bags --topic /b2/points \
@@ -214,7 +214,7 @@ source /opt/ros/jazzy/setup.bash
 - IMU 자세 quaternion이 유효하면 사용하고, 자세 정보가 없으면 가속도·자이로로 중력 방향을 추정합니다. 가속도 크기가 중력과 크게 다르거나 회전이 빠르면 가속도에 의한 수정을 억제합니다. 큰 시각 공백과 오래된 추정값은 사용하지 않습니다.
 - 점군과 IMU는 같은 **bag 수신 시각**으로 대응하며 최대 50ms 차이까지만 사용합니다. 이는 센서 하드웨어 시간 동기화나 포인트별 deskew가 아닙니다. IMU 기록이 시작되기 전 구간(예시 VN100 bag에서는 약 2초)에는 보정을 적용하지 않습니다. 기록 자체가 없는 경우와 중력 추정이 불안정한 경우를 구분해 표시합니다.
 - IMU→LiDAR 회전은 기록된 `/tf_static` 경로를 우선 사용합니다. 경로가 없으면 명시한 프로파일의 센서 프레임 조합과 장착 회전을 사용합니다. 그 외에는 `Sensor mounting (advanced)`에서 장착 회전을 설정·확인해야 합니다.
-- 기본 rosbag 프로파일에는 기존 사용자 제공 근삿값에 따라 `vn100_link_ned → pandar_xt32`의 FRD→FLU 변환(roll 180°, pitch/yaw 0°)이 들어 있습니다. 다른 프레임에는 적용하지 않습니다. 이 설정은 정밀 외부 보정값이 아닙니다.
+- 기본 rosbag 프로파일의 `vn100_link_ned → pandar_xt32` 장착값은 roll 180°, pitch 0°, yaw −90°입니다. VN100의 FRD 축을 XT32의 네이티브 축으로 바꾸는 값입니다. 이전 기본 yaw 0°를 저장한 프로파일에서 같은 장착을 사용한다면 **Sensor mounting (advanced)**에서 yaw를 −90°로 조정하세요.
 - 현재 VN100 원본 토픽의 quaternion은 단위값으로 고정돼 있어 자세 추정으로 사용하지 않습니다. `/vn100/imu/data_ned`가 있으면 이를 우선 선택해 가속도·자이로를 사용합니다. 다른 IMU 토픽은 `--imu-topic /your/imu`로 선택할 수 있습니다.
 - IMU·장착 회전·시각 대응이 불충분하면 이유를 표시하고 기존 수동 보정을 유지합니다. 자동 보정 토글과 장착 회전은 `Save profile`로 저장합니다.
 
