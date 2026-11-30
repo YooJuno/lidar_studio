@@ -642,25 +642,25 @@ void AppendBoxFace(
   vertices.push_back(d);
 }
 
-void AppendClusterBox(
-  const lidar_viewer::algorithms::BoundingBox3D & bounds,
-  std::vector<Vec3> & fill_vertices,
-  std::vector<Vec3> & line_vertices,
-  const lidar_viewer::algorithms::OrientedBox3D & oriented = {})
+std::array<Vec3, 8> ObjectBoxCorners(const lidar_viewer::algorithms::BoundingBox3D & bounds,
+  const lidar_viewer::algorithms::OrientedBox3D & oriented)
 {
   const auto corner=[&](float x,float y,float z) {
     return oriented.valid ? oriented.center+oriented.axis_x*(x*oriented.half_length)+oriented.axis_y*(y*oriented.half_width)+
       Vec3{0,0,(z<0 ? oriented.min_z : oriented.max_z)-oriented.center.z} :
       Vec3{x<0 ? bounds.min.x : bounds.max.x,y<0 ? bounds.min.y : bounds.max.y,z<0 ? bounds.min.z : bounds.max.z};
   };
-  const Vec3 p000=corner(-1,-1,-1);
-  const Vec3 p100=corner(1,-1,-1);
-  const Vec3 p110=corner(1,1,-1);
-  const Vec3 p010=corner(-1,1,-1);
-  const Vec3 p001=corner(-1,-1,1);
-  const Vec3 p101=corner(1,-1,1);
-  const Vec3 p111=corner(1,1,1);
-  const Vec3 p011=corner(-1,1,1);
+  return {corner(-1,-1,-1), corner(1,-1,-1), corner(-1,1,-1), corner(1,1,-1),
+    corner(-1,-1,1), corner(1,-1,1), corner(-1,1,1), corner(1,1,1)};
+}
+
+void AppendClusterBox(
+  const lidar_viewer::algorithms::BoundingBox3D & bounds,
+  std::vector<Vec3> & fill_vertices,
+  std::vector<Vec3> & line_vertices,
+  const lidar_viewer::algorithms::OrientedBox3D & oriented = {})
+{
+  const auto [p000,p100,p010,p110,p001,p101,p011,p111] = ObjectBoxCorners(bounds,oriented);
 
   AppendBoxFace(fill_vertices, p000, p100, p110, p010);
   AppendBoxFace(fill_vertices, p001, p011, p111, p101);
@@ -5109,11 +5109,16 @@ float PanoramaGridStep(float degrees_per_tick)
   return 90.f;
 }
 
+void DrawPanoramaDetections(ImDrawList & draw, const ViewerState & state);
+
 void DrawPanoramaOverlay(ImDrawList & draw, const ViewerState & state)
 {
   const auto & view = state.ui_layout.viewport;
   const float scale = state.ui_layout.scale;
-  if (view.w <= 300 * scale || view.h <= 150 * scale) return;
+  if (view.w <= 300 * scale || view.h <= 150 * scale) {
+    DrawPanoramaDetections(draw,state);
+    return;
+  }
   const auto & panorama = state.camera.panorama;
   const float right = view.x + view.w;
   const float bottom = view.y + view.h;
@@ -5161,6 +5166,8 @@ void DrawPanoramaOverlay(ImDrawList & draw, const ViewerState & state)
       draw.AddText({view.x + 6 * scale, y - size.y * .5f}, text_color, label);
     }
   }
+
+  DrawPanoramaDetections(draw,state);
 
   if (panorama.color_mode == 0) {
     const float x = right - 158 * scale;
@@ -6327,6 +6334,89 @@ void RenderDatasetBoxes(const ViewerState & state,const Mat4 & mvp)
   draw->PopClipRect();
 }
 
+void DrawDetectionBadge(ImDrawList & draw, const ViewerState & state,
+  const lidar_viewer::algorithms::Detection & detection, const lidar_viewer::ObjectTrack * track,
+  const ImVec4 & bounds, std::vector<ImVec4> & labels)
+{
+  char text[160];
+  const char * name = lidar_viewer::algorithms::DetectionClassName(detection.class_id);
+  if (track) {
+    const auto id = static_cast<unsigned long long>(track->id);
+    if (track->predicted) std::snprintf(text,sizeof(text),"%s #%llu est.",name,id);
+    else std::snprintf(text,sizeof(text),"%s #%llu %.2f%s",name,id,detection.confidence,
+      track->low_confidence_update ? " weak" : track->confirmed ? "" : " new");
+    if (state.tracking_params.show_speed && track->confirmed) {
+      const auto length = std::strlen(text);
+      std::snprintf(text+length,sizeof(text)-length," | %.1f m/s",std::hypot(track->velocity.x,track->velocity.y));
+    }
+  } else std::snprintf(text,sizeof(text),"%s %.2f",name,detection.confidence);
+  const auto & canvas = state.ui_layout.viewport;
+  const auto size = ImGui::CalcTextSize(text);
+  const float scale = state.ui_layout.scale, pad_x = 7*scale, pad_y = 4*scale, gap = 6*scale;
+  if (size.x+2*pad_x>canvas.w) return;
+  const float above = bounds.y-size.y-pad_y-gap;
+  const ImVec2 a{std::clamp((bounds.x+bounds.z-size.x)*.5f,canvas.x+pad_x,canvas.x+canvas.w-size.x-pad_x),
+    above>=canvas.y+pad_y ? above : bounds.w+pad_y+gap};
+  const ImVec4 rectangle{a.x-pad_x,a.y-pad_y,a.x+size.x+pad_x,a.y+size.y+pad_y};
+  if (rectangle.x<canvas.x || rectangle.z>canvas.x+canvas.w ||
+      rectangle.y<canvas.y || rectangle.w>canvas.y+canvas.h) return;
+  if (std::any_of(labels.begin(),labels.end(),[&](const ImVec4 & other) {
+      return rectangle.x<other.z+3 && rectangle.z>other.x-3 && rectangle.y<other.w+3 && rectangle.w>other.y-3;
+    })) return;
+  labels.push_back(rectangle);
+  const auto color = DetectionClassColors(detection.class_id).second;
+  const ImVec2 badge_min{rectangle.x,rectangle.y}, badge_max{rectangle.z,rectangle.w};
+  const auto accent = ImGui::ColorConvertFloat4ToU32({color.r,color.g,color.b,1});
+  draw.AddRectFilled(badge_min,badge_max,ImGui::ColorConvertFloat4ToU32(ui::DetectionLabelBackground()),3*scale);
+  draw.AddRect(badge_min,badge_max,accent,3*scale,0,scale);
+  draw.AddRectFilled({rectangle.x,rectangle.y+3*scale},{rectangle.x+3*scale,rectangle.w-3*scale},accent);
+  draw.AddText(a,ImGui::ColorConvertFloat4ToU32(ui::DetectionLabelText()),text);
+}
+
+void DrawPanoramaDetections(ImDrawList & draw, const ViewerState & state)
+{
+  if (state.review_window || state.DisplayedFrame().annotations || state.detections.empty() ||
+      !state.algorithm_config.detection.enabled || state.ground_view==ViewerState::GroundView::Ground) return;
+  const auto & canvas = state.ui_layout.viewport;
+  if (canvas.w<=0 || canvas.h<=0) return;
+  const float scale = state.ui_layout.scale;
+  const auto screen = [&canvas](float x, float y) {
+    return ImVec2{canvas.x+x*canvas.w,canvas.y+y*canvas.h};
+  };
+  draw.PushClipRect(screen(0,0),screen(1,1),true);
+  std::vector<ImVec4> labels;
+  for (std::size_t index=0;index<state.detections.size();++index) {
+    const auto & detection = state.detections[index];
+    const auto * track = index<state.visible_tracks.size() && state.visible_tracks[index].id ?
+      &state.visible_tracks[index] : nullptr;
+    auto corners = ObjectBoxCorners(detection.bounds,detection.oriented_bounds);
+    const auto center = (corners.front()+corners.back())*.5f;
+    // Match the point shader's inverse alignment, including the sensor origin.
+    for (auto & corner:corners) corner=state.roi_frame.InverseTransform(corner);
+    const auto projection = lidar_viewer::ProjectPanoramaBox(state.camera.panorama,corners,
+      state.roi_frame.InverseTransform(center));
+    auto color = DetectionClassColors(detection.class_id).second;
+    if (track && track->predicted) color.a *= .75f;
+    const auto accent = ImGui::ColorConvertFloat4ToU32({color.r,color.g,color.b,color.a});
+    float widest = 0;
+    ImVec4 label_bounds{};
+    for (std::size_t i=0;i<projection.count;++i) {
+      const auto & rect = projection.rects[i];
+      const auto a = screen(rect.left,rect.top), b = screen(rect.right,rect.bottom);
+      draw.AddRect(a,b,IM_COL32(0,0,0,150),0,0,3*scale);
+      draw.AddRect(a,b,accent,0,0,1.5f*scale);
+      const auto visible_min = screen(std::max(0.f,rect.left),std::max(0.f,rect.top));
+      const auto visible_max = screen(std::min(1.f,rect.right),std::min(1.f,rect.bottom));
+      if (visible_max.x-visible_min.x>widest) {
+        widest = visible_max.x-visible_min.x;
+        label_bounds = {visible_min.x,visible_min.y,visible_max.x,visible_max.y};
+      }
+    }
+    if (widest>0) DrawDetectionBadge(draw,state,detection,track,label_bounds,labels);
+  }
+  draw.PopClipRect();
+}
+
 void RenderDetectionLabels(const ViewerState & state,const Mat4 & mvp)
 {
   if (!state.algorithm_config.detection.enabled || state.ground_view==ViewerState::GroundView::Ground) return;
@@ -6354,50 +6444,18 @@ void RenderDetectionLabels(const ViewerState & state,const Mat4 & mvp)
         previous=p;
       }
     }
-    const auto & b=detection.oriented_bounds;const auto & m=mvp.m;
+    const auto & m=mvp.m;
     float left=std::numeric_limits<float>::max(),right=-left,top=left,bottom=-left;
-    for(const float dx:{-1.f,1.f}) for(const float dy:{-1.f,1.f}) for(const float dz:{-1.f,1.f}) {
-      const Vec3 p=b.valid ? b.center+b.axis_x*(dx*b.half_length)+b.axis_y*(dy*b.half_width)+
-        Vec3{0,0,(dz<0 ? b.min_z : b.max_z)-b.center.z} :
-        Vec3{dx<0 ? detection.bounds.min.x : detection.bounds.max.x,
-          dy<0 ? detection.bounds.min.y : detection.bounds.max.y,dz<0 ? detection.bounds.min.z : detection.bounds.max.z};
+    for (const auto & p:ObjectBoxCorners(detection.bounds,detection.oriented_bounds)) {
       const float w=m[3]*p.x+m[7]*p.y+m[11]*p.z+m[15];if(w<=1e-5f) continue;
       const float z=(m[2]*p.x+m[6]*p.y+m[10]*p.z+m[14])/w;if(z < -1 || z>1) continue;
       const float x=canvas.x+((m[0]*p.x+m[4]*p.y+m[8]*p.z+m[12])/w+1)*.5f*canvas.w;
       const float y=canvas.y+(1-(m[1]*p.x+m[5]*p.y+m[9]*p.z+m[13])/w)*.5f*canvas.h;
       left=std::min(left,x);right=std::max(right,x);top=std::min(top,y);bottom=std::max(bottom,y);
     }
-    if(left>right) continue;
-    char text[160];
-    if (track) {
-      if (track->predicted) std::snprintf(text,sizeof(text),"%s #%llu est.",
-        lidar_viewer::algorithms::DetectionClassName(detection.class_id),static_cast<unsigned long long>(track->id));
-      else std::snprintf(text,sizeof(text),"%s #%llu %.2f%s",lidar_viewer::algorithms::DetectionClassName(detection.class_id),
-        static_cast<unsigned long long>(track->id),detection.confidence,track->low_confidence_update ? " weak" : track->confirmed ? "" : " new");
-      const auto length=std::strlen(text);
-      if (state.tracking_params.show_speed && track->confirmed)
-        std::snprintf(text+length,sizeof(text)-length," | %.1f m/s",std::hypot(track->velocity.x,track->velocity.y));
-    } else std::snprintf(text,sizeof(text),"%s %.2f",lidar_viewer::algorithms::DetectionClassName(detection.class_id),detection.confidence);
-    const auto size=ImGui::CalcTextSize(text);
     // In a top view, projecting the box's 3D top-center still lands in its
     // middle. Anchor outside the complete projected silhouette instead.
-    const float scale=state.ui_layout.scale,pad_x=7*scale,pad_y=4*scale,gap=6*scale;
-    if(size.x+2*pad_x>canvas.w) continue;
-    const ImVec2 a{std::clamp((left+right-size.x)*.5f,canvas.x+pad_x,canvas.x+canvas.w-size.x-pad_x),
-      top-size.y-pad_y-gap>=canvas.y+pad_y ? top-size.y-pad_y-gap : bottom+pad_y+gap};
-    const ImVec4 rectangle{a.x-pad_x,a.y-pad_y,a.x+size.x+pad_x,a.y+size.y+pad_y};
-    if (rectangle.x<canvas.x || rectangle.z>canvas.x+canvas.w || rectangle.y<canvas.y || rectangle.w>canvas.y+canvas.h) continue;
-    if (std::any_of(labels.begin(),labels.end(),[&](const ImVec4 & other) {
-        return rectangle.x<other.z+3 && rectangle.z>other.x-3 && rectangle.y<other.w+3 && rectangle.w>other.y-3;
-      })) continue;
-    labels.push_back(rectangle);
-    const auto color=DetectionClassColors(detection.class_id).second;
-    const ImVec2 badge_min{rectangle.x,rectangle.y},badge_max{rectangle.z,rectangle.w};
-    const auto accent=ImGui::ColorConvertFloat4ToU32({color.r,color.g,color.b,1});
-    draw->AddRectFilled(badge_min,badge_max,ImGui::ColorConvertFloat4ToU32(ui::DetectionLabelBackground()),3*scale);
-    draw->AddRect(badge_min,badge_max,accent,3*scale,0,scale);
-    draw->AddRectFilled({rectangle.x,rectangle.y+3*scale},{rectangle.x+3*scale,rectangle.w-3*scale},accent);
-    draw->AddText(a,ImGui::ColorConvertFloat4ToU32(ui::DetectionLabelText()),text);
+    if (left<=right) DrawDetectionBadge(*draw,state,detection,track,{left,top,right,bottom},labels);
   }
   draw->PopClipRect();
 }

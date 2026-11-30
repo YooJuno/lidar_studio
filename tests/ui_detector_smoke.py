@@ -186,6 +186,16 @@ while True:
             user=out/'settings/lidar_viewer/profiles/rosbag.cfg'
             if user.is_file():saved=user
             check('selected_classes_are_saved_in_profile','detection_classes=8\n' in saved.read_text())
+
+            controls.click('camera_Panorama')
+            panorama_person=capture(x11,window,out/'panorama_detection.png')
+            controls.click('object_target_3')
+            panorama_empty=capture(x11,window,out/'panorama_detection_hidden.png')
+            check('panorama_projects_and_filters_detections_without_reinference',
+                  rows()==paused and changed_pixels(panorama_person,panorama_empty,(365,180,1540,750))>80)
+            controls.click('object_target_3')
+            controls.click('camera_2D')
+
             # Geometric methods never present their boxes as person/car labels.
             def method(index):
                 controls.click('object_method');x11.key(window,'Home')
