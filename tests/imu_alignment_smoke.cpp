@@ -122,6 +122,54 @@ void TestEstimationAndTime()
   Check(!ComputeImuLeveling(std::nullopt, {}).applied, "Missing IMU was treated as level");
 }
 
+void TestAccelerationVibration()
+{
+  constexpr double gravity = 9.80665;
+  constexpr std::int64_t interval_ns = 5000000;
+  std::vector<ImuObservation> observations;
+  ImuObservation sample;
+  sample.acceleration_valid = sample.gyro_valid = true;
+  for (int i = 0; i < 2100; ++i) {
+    sample.timestamp_ns = (i + 1) * interval_ns;
+    const double phase = i < 100 ? 0 : (i % 2 == 0 ? 1 : -1);
+    sample.acceleration = {4 * phase, 0, gravity + 1.2 * phase};
+    observations.push_back(sample);
+  }
+  const auto samples = EstimateImuGravity(observations);
+  Check(samples.size() == observations.size(), "Balanced vibration invalidated the gravity estimate");
+  for (const auto & estimate : samples) {
+    const auto & up = estimate.up;
+    const double tilt = std::atan2(std::hypot(up.x, up.y), up.z);
+    Check(tilt < .5 * pi / 180, "Balanced vibration created a false tilt");
+  }
+
+  observations.clear();
+  sample.angular_velocity = {.3, 0, 0};
+  for (int i = 0; i <= 600; ++i) {
+    sample.timestamp_ns = (i + 1) * interval_ns;
+    const double angle = i * interval_ns * 1e-9 * sample.angular_velocity.x;
+    sample.acceleration = {0, gravity * std::sin(angle), gravity * std::cos(angle)};
+    observations.push_back(sample);
+  }
+  const auto turning = EstimateImuGravity(observations);
+  Check(turning.size() == observations.size() && Near(turning.back().up.y, std::sin(.9)) &&
+    Near(turning.back().up.z, std::cos(.9)), "Acceleration smoothing lagged behind actual sensor rotation");
+
+  observations.resize(1);
+  observations.front().angular_velocity = {};
+  sample = observations.front();
+  for (int i = 1; i <= 120; ++i) {
+    sample.timestamp_ns = (i + 1) * interval_ns;
+    sample.acceleration_valid = i % 3 != 0;
+    sample.acceleration = i % 3 == 1 ? ImuVector{100, 0, gravity} :
+      ImuVector{std::numeric_limits<double>::quiet_NaN(), 0, 0};
+    observations.push_back(sample);
+  }
+  const auto invalid = EstimateImuGravity(observations);
+  Check(invalid.size() == 101 && Near(invalid.back().up.z, 1),
+    "Invalid acceleration prolonged or contaminated the held gravity estimate");
+}
+
 void TestTopView()
 {
   const auto up = TopViewUp(kPi/2);
@@ -187,7 +235,8 @@ void TestDisplayAlignmentFallback()
 int main()
 {
   try {
-    TestLevelingGeometry(); TestStaticTransforms(); TestEstimationAndTime(); TestTopView(); TestDisplayAlignmentFallback();
+    TestLevelingGeometry(); TestStaticTransforms(); TestEstimationAndTime(); TestAccelerationVibration();
+    TestTopView(); TestDisplayAlignmentFallback();
     std::cout << "IMU leveling and 2D camera checks passed\n";
     return 0;
   } catch (const std::exception & error) { std::cerr << error.what() << '\n'; return 1; }

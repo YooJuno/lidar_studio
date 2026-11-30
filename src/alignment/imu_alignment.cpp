@@ -16,6 +16,11 @@ double Norm(const ImuVector & v) { return std::hypot(v.x, v.y, v.z); }
 bool Finite(const ImuVector & v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
 ImuVector Unit(ImuVector v) { const double n = Norm(v); return {v.x / n, v.y / n, v.z / n}; }
 ImuQuaternion Inverse(const ImuQuaternion & q) { return {-q.x, -q.y, -q.z, q.w}; }
+ImuVector Blend(const ImuVector & prior, const ImuVector & sample, double weight)
+{
+  return {prior.x + weight * (sample.x - prior.x), prior.y + weight * (sample.y - prior.y),
+    prior.z + weight * (sample.z - prior.z)};
+}
 }  // namespace
 
 std::optional<ImuQuaternion> NormalizeImuRotation(const ImuQuaternion & q)
@@ -46,22 +51,52 @@ ImuVector RotateImuVector(const ImuQuaternion & q, const ImuVector & v)
 
 std::vector<ImuGravitySample> EstimateImuGravity(const std::vector<ImuObservation> & observations)
 {
+  constexpr double gravity = 9.80665;
+  constexpr double acceleration_filter_seconds = .12;
   std::vector<ImuGravitySample> result;
   result.reserve(observations.size());
   std::optional<ImuVector> up;
+  std::optional<ImuVector> acceleration_mean;
   std::optional<std::int64_t> previous;
   std::int64_t last_reference = 0;
+  std::int64_t last_acceleration = 0;
   ImuVector previous_gyro;
+  double previous_gyro_speed = 0;
   bool previous_gyro_valid = false;
   for (const auto & sample : observations) {
     // Duplicated/reversed timestamps cannot provide an integration interval.
     if (previous && sample.timestamp_ns <= *previous) continue;
     const double dt = previous ? (sample.timestamp_ns - *previous) * 1e-9 : 0;
     if (dt > .1) up.reset();
-    const double a_norm = Norm(sample.acceleration), gyro_norm = Norm(sample.angular_velocity);
+    if (acceleration_mean && sample.timestamp_ns - last_acceleration > 100000000) {
+      acceleration_mean.reset();
+    }
+    const double gyro_norm = Norm(sample.angular_velocity);
     const bool gyro_valid = sample.gyro_valid && Finite(sample.angular_velocity) && gyro_norm < 20;
-    const bool acceleration_trusted = sample.acceleration_valid && Finite(sample.acceleration) &&
-      std::abs(a_norm - 9.80665) < 1.5 && (!gyro_valid || gyro_norm < .35);
+    std::optional<ImuQuaternion> gyro_step;
+    if (previous_gyro_speed > 1e-10 && dt > 0 && dt <= .1) {
+      const double angle = -previous_gyro_speed * dt / 2;
+      const double scale = std::sin(angle) / previous_gyro_speed;
+      gyro_step = ImuQuaternion{previous_gyro.x * scale, previous_gyro.y * scale,
+        previous_gyro.z * scale, std::cos(angle)};
+    }
+    // Keep the vector history in the current sensor axes as the sensor turns.
+    if (acceleration_mean && gyro_step) {
+      acceleration_mean = RotateImuVector(*gyro_step, *acceleration_mean);
+    }
+    const bool acceleration_valid = sample.acceleration_valid && Finite(sample.acceleration) &&
+      Norm(sample.acceleration) < 3 * gravity;
+    if (acceleration_valid) {
+      // Gating samples individually can select just one side of a vibration cycle.
+      if (acceleration_mean) {
+        const double elapsed = (sample.timestamp_ns - last_acceleration) * 1e-9;
+        acceleration_mean = Blend(*acceleration_mean, sample.acceleration,
+          elapsed / (acceleration_filter_seconds + elapsed));
+      } else acceleration_mean = sample.acceleration;
+      last_acceleration = sample.timestamp_ns;
+    }
+    const bool acceleration_trusted = acceleration_valid &&
+      std::abs(Norm(*acceleration_mean) - gravity) < 1.5 && (!gyro_valid || gyro_norm < .35);
     const auto orientation = sample.orientation_valid ? NormalizeImuRotation(sample.orientation) : std::nullopt;
     ImuGravitySource source = ImuGravitySource::AccelGyro;
     if (orientation) {
@@ -69,22 +104,12 @@ std::vector<ImuGravitySample> EstimateImuGravity(const std::vector<ImuObservatio
       last_reference = sample.timestamp_ns;
       source = ImuGravitySource::Orientation;
     } else {
-      if (up && previous_gyro_valid && dt > 0 && dt <= .1) {
-        const double speed = Norm(previous_gyro);
-        if (speed > 1e-10) {
-          const double angle = -speed * dt / 2;
-          const double s = std::sin(angle) / speed;
-          up = Unit(RotateImuVector({previous_gyro.x*s, previous_gyro.y*s, previous_gyro.z*s,
-            std::cos(angle)}, *up));
-        }
-      }
+      if (up && gyro_step) up = Unit(RotateImuVector(*gyro_step, *up));
       if (acceleration_trusted) {
-        const ImuVector measured = Unit(sample.acceleration);
+        const ImuVector measured = Unit(*acceleration_mean);
         if (!up) up = measured;
         else {
-          const double alpha = dt / (.7 + dt);
-          ImuVector blended{(1-alpha)*up->x+alpha*measured.x, (1-alpha)*up->y+alpha*measured.y,
-            (1-alpha)*up->z+alpha*measured.z};
+          const auto blended = Blend(*up, measured, dt / (.7 + dt));
           if (Norm(blended) > 1e-8) up = Unit(blended);
         }
         last_reference = sample.timestamp_ns;
@@ -95,6 +120,7 @@ std::vector<ImuGravitySample> EstimateImuGravity(const std::vector<ImuObservatio
     if (up) result.push_back({sample.timestamp_ns, *up, source});
     previous = sample.timestamp_ns;
     previous_gyro = sample.angular_velocity;
+    previous_gyro_speed = gyro_valid ? gyro_norm : 0;
     previous_gyro_valid = gyro_valid;
   }
   return result;
