@@ -2877,7 +2877,6 @@ void LoadSettings(ViewerState & state)
   if (kObjectModels[state.object_method])
     state.object_method=ObjectMethodForModel(state.algorithm_config.detection.model);
   state.roi=lidar_viewer::GroundExclusionRoi(std::move(state.roi));
-  for (auto & box:state.display_roi.boxes) box.mode=lidar_viewer::RoiBoxMode::Include;
   state.saved_display_roi=state.display_roi;state.display_roi_history.Clear();
   state.roi_purpose=state.display_roi.enabled ? ViewerState::RoiPurpose::Display : ViewerState::RoiPurpose::Ground;
   state.saved_roi=state.roi; state.roi_history.Clear();
@@ -4229,17 +4228,18 @@ void BuildRoiEditor(ViewerState & state)
   const bool display=state.roi_purpose==ViewerState::RoiPurpose::Display;
   ImGui::PushID(display ? "DisplayRegions" : "GroundRegions");
   const auto before=EditedRoi(state);
-  enum class RegionAction {None,Details,Rename,Duplicate,Delete};
+  enum class RegionAction {None,Details,Rename,ToggleDisplayMode,Duplicate,Delete};
   RegionAction action=RegionAction::None;std::size_t action_index=0;
   const bool pending=!lidar_viewer::SameRoiExclusions(state.roi,state.applied_exclusions);
-  SectionTitle(display ? "Points to show" : "Ignore areas for ground");
+  SectionTitle(display ? "Point visibility" : "Ignore areas for ground");
   if (display) {
-    ImGui::Checkbox("Show only points inside",&state.display_roi.enabled);TraceUi("display_roi_enabled");
-    Tip("Only changes the view. Ground detection and object detection still receive the full scan. Multiple checked regions are combined.");
+    ImGui::Checkbox("Filter points",&state.display_roi.enabled);TraceUi("display_roi_enabled");
+    Tip("Show the points inside enabled display regions, or the full cloud when none are set to show. "
+      "Hide regions remove their points from the view. Right-click a region to change its mode.");
   }
   ImGui::BeginDisabled(state.roi_gesture.active || EditedRoi(state).boxes.size()>=lidar_viewer::kMaxRoiBoxes);
   if (ImGui::Button("+ Add region",{display ? width : width-86*s,32*s})) SelectRoiTool(state,ViewerState::RoiTool::Draw);
-  TraceUi("roi_add");Tip(display ? "Draw a box to view the points inside. Changes appear immediately." :
+  TraceUi("roi_add");Tip(display ? "Draw a box around points you want to show. Right-click the region to hide its points instead." :
     "Draw a box around points that should skip ground detection, then Apply. Points remain visible.");
   ImGui::EndDisabled();
   if (display) {
@@ -4264,7 +4264,10 @@ void BuildRoiEditor(ViewerState & state)
     for (std::size_t i=0;i<EditedRoi(state).boxes.size();++i) {
       ImGui::PushID(static_cast<int>(i));auto & box=EditedRoi(state).boxes[i];
       ImGui::BeginDisabled(state.roi_gesture.active);
-      const std::string label="    "+(box.name.empty() ? std::string("Unnamed region") : box.name)+"###Region";
+      const bool hides_points=display && box.mode==lidar_viewer::RoiBoxMode::Exclude;
+      std::string label=hides_points ? "    [Hide] " : "    ";
+      label+=box.name.empty() ? "Unnamed region" : box.name;
+      label+="###Region";
       if (ImGui::Selectable(label.c_str(),i==SelectedRoi(state),0,{ImGui::GetContentRegionAvail().x-38*s,30*s})) {
         SelectedRoi(state)=i;state.roi_numeric_edit=false;SelectRoiTool(state,ViewerState::RoiTool::Move);
       }
@@ -4283,6 +4286,8 @@ void BuildRoiEditor(ViewerState & state)
         };
         choose("Details...",RegionAction::Details,"roi_details");
         choose("Rename...",RegionAction::Rename,("roi_rename_"+std::to_string(i)).c_str());
+        if (display) choose(hides_points ? "Show points inside" : "Hide points inside",
+          RegionAction::ToggleDisplayMode,hides_points ? "roi_show_inside" : "roi_hide_inside");
         choose("Duplicate",RegionAction::Duplicate,"roi_duplicate","Ctrl+D",EditedRoi(state).boxes.size()<lidar_viewer::kMaxRoiBoxes);
         ImGui::Separator();
         choose("Delete",RegionAction::Delete,"roi_delete","Del");
@@ -4290,7 +4295,7 @@ void BuildRoiEditor(ViewerState & state)
       }
       ImGui::SameLine();
       const std::string toggle_tip=std::string(box.enabled ? "Disable " : "Enable ")+
-        (display ? "display crop: " : "ground exclusion: ")+box.name+
+        (display ? "display region: " : "ground exclusion: ")+box.name+
         ". Right-click the name for region actions.";
       const bool inactive=!box.enabled;
       if (inactive) ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
@@ -4310,6 +4315,10 @@ void BuildRoiEditor(ViewerState & state)
     SelectedRoi(state)=action_index;state.roi_numeric_edit=false;
     if(action==RegionAction::Details) state.roi_details_requested=true;
     else if(action==RegionAction::Rename) state.roi_rename_requested=true;
+    else if(action==RegionAction::ToggleDisplayMode) {
+      auto & mode=EditedRoi(state).boxes[action_index].mode;
+      mode=mode==lidar_viewer::RoiBoxMode::Include ? lidar_viewer::RoiBoxMode::Exclude : lidar_viewer::RoiBoxMode::Include;
+    }
     else if(action==RegionAction::Duplicate) DuplicateSelectedRoi(state);
     else if(action==RegionAction::Delete) DeleteSelectedRoi(state);
   }
@@ -6082,8 +6091,8 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
       state.ProcessedFrame().points.size()>state.processed_obstacles;
     const bool cropped=state.display_roi.enabled && (state.DisplayedFrame().points.empty() || ground_outside_roi);
     if (cropped) {
-      ImGui::TextUnformatted(ground_outside_roi ? "Ground is outside the display regions" :
-        "No points inside the display regions");
+      ImGui::TextUnformatted(ground_outside_roi ? "No ground points in the filtered view" :
+        "No points in the filtered view");
       ImGui::TextWrapped("Adjust the display boxes or show the full cloud.");
       if (ImGui::Button("Show full cloud")) {state.display_roi.enabled=false;state.display_roi_pending=true;}
       TraceUi("display_roi_show_full");
@@ -6130,7 +6139,7 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
   if (state.roi_gesture.active && !EditedRoi(state).boxes.empty()) {
     const auto & box=EditedRoi(state).boxes[SelectedRoi(state)];
     char label[160];std::snprintf(label,sizeof(label),"%.2f x %.2f x %.2f m  |  %s",box.size.x,box.size.y,box.size.z,
-      box.mode==lidar_viewer::RoiBoxMode::Exclude ? "release to finish, then Apply" : "release to apply");
+      state.roi_purpose==ViewerState::RoiPurpose::Ground ? "release to finish, then Apply" : "release to apply");
     draw->AddText({view.x+14*s,view.y+view.h-52*s},ImGui::ColorConvertFloat4ToU32(ui::WarningColor()),label);
   }
   {

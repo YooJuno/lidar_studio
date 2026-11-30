@@ -190,8 +190,15 @@ DisplayFrame BuildDisplayFrame(const std::shared_ptr<const FrameData> & processe
     result.clusters = algorithms::RunClusteringPrefix(processed->points, obstacles, clustering);
     result.clustering_ms = Elapsed(clustering_started);
   }
-  std::size_t visible_obstacles = obstacles;
+  RoiSettings active_regions;
   if (display_roi.enabled) {
+    for (const auto & box : display_roi.boxes) {
+      if (box.enabled) active_regions.boxes.push_back(box);
+    }
+  }
+  std::size_t visible_obstacles = obstacles;
+  if (!active_regions.boxes.empty()) {
+    active_regions.enabled = true;
     FrameData frame;
     frame.frame_id = processed->frame_id;
     frame.imu = processed->imu;
@@ -199,7 +206,7 @@ DisplayFrame BuildDisplayFrame(const std::shared_ptr<const FrameData> & processe
     frame.timestamp_ns = processed->timestamp_ns;
     frame.acquisition_timestamp_ns = processed->acquisition_timestamp_ns;
     frame.receipt_timestamp_ns = processed->receipt_timestamp_ns;
-    const PreparedRoi display(display_roi, coordinates);
+    const PreparedRoi display(active_regions, coordinates);
     const auto & points = processed->points;
     frame.points.reserve(std::min(points.size(), std::max<std::size_t>(8192, points.size()/2)));
     visible_obstacles = 0;
