@@ -97,15 +97,15 @@ def main():
             controls.click('open_input')
             controls.click('open_input_folder')
             shot("02_add_folder_picker")
+            folder_add_log = len(log_path.read_text(errors="replace"))
             controls.click('folder_add')
             wait_until(library.is_file, "folder_library_saved")
             if str(folder) not in library.read_text():
                 raise AssertionError("Folder library did not persist the chosen source")
-            time.sleep(.3)
-            shot("03_registered_folder")
-            controls.click('source_selector')
+            controls.rect('bag_search', after=folder_add_log)
+            result["checks"]["added_folder_returns_to_recordings"] = True
             shot("04_bag_list")
-            # Source popup contains a date selector followed by a name search.
+            # The Recordings tab has a date selector followed by a name search.
             # Click the name field and type target's numeric acquisition time.
             controls.click('bag_search')
             for digit in search:

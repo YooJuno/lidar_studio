@@ -63,7 +63,7 @@ def main():
     def click_row(path,remove=False):
         wait(lambda:row(path) is not None);time.sleep(.25);r=row(path)
         x11.click(window,round(r[2 if remove else 0]),round(r[3 if remove else 1]));time.sleep(.25)
-    def menu():Controls(x11,window,logpath).click('source_selector');time.sleep(.2)
+    def menu():Controls(x11,window,logpath).click('open_input');time.sleep(.2)
     def restore():
         wait(lambda:re.search(r'Restore removed UI: ([\d.-]+) ([\d.-]+)',logs()) is not None)
         time.sleep(.25);m=re.findall(r'Restore removed UI: ([\d.-]+) ([\d.-]+)',logs())[-1]
@@ -98,6 +98,9 @@ def main():
         check('unavailable_source_can_be_removed',str(c) in manifest.read_text())
         click_row(a,True);stop()
         start(2,[]);wait(lambda:'Bag list: 1 recordings' in logs());menu()
+        Controls(x11,window,logpath).rect('open_recordings')
+        check('library_is_available_without_an_empty_transport', 'UI current_source_title ' not in logs())
+        capture(x11,window,out/'05_catalog_without_loaded_scan.png')
         check('removed_sources_stay_removed_after_restart',str(a) not in '\n'.join(line for line in logs().splitlines() if line.startswith('Source row:')))
         click_row(b,True);wait(lambda:str(b) in manifest.read_text())
         check('last_remaining_source_can_be_removed',all(str(path) in manifest.read_text() for path in [a,b,c]))

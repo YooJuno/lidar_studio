@@ -174,7 +174,7 @@ while True:
             c.click('playback_toggle')
 
             before_switch=len(log())
-            c.click('source_selector')
+            c.click('open_input')
             target_row=re.compile(r'^Source row: "'+re.escape(str(target))+r'" \| select ([\d.-]+) ([\d.-]+) .* \| available 1$',re.M)
             # The source menu moves when ImGui finishes sizing it.
             def settled_source_row():

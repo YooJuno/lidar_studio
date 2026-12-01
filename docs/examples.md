@@ -2,7 +2,7 @@
 
 ## In-app recordings — no account required
 
-Select **Open → Public examples**, choose a sensor and scene, then **Download and open**. The same window also opens local files and recording folders.
+Select **Open → Examples**, choose a sensor and scene, then **Download and open**. Use **Recordings** in the same panel to switch between registered captures.
 
 | Recording | Sensor and view | Frames at approx. 10 Hz | Download |
 | --- | --- | --- | --- |

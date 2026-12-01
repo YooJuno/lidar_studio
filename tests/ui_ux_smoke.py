@@ -102,9 +102,16 @@ def main():
      check('bin_folder_is_one_continuous_sequence','Source frames 0 11' in log_path.read_text())
      first=capture(x,window,out/'01_playing.png');time.sleep(.35);second=capture(x,window,out/'02_motion.png')
      check('bin_sequence_playback_moves',changed_pixels(first,second,(390,180,1540,750))>80)
-     c.click('open_input');c.rect('open_input_file');c.rect('open_input_folder')
-     capture(x,window,out/'02_open_menu.png');x.key(window,'Escape')
-     check('one_open_menu_groups_file_and_folder_actions',True)
+     c.click('open_input')
+     for control in ('open_input_file','open_input_folder','open_recordings','open_examples'):
+      c.rect(control)
+     seekbar=tuple(round(v) for v in c.rect('timeline'))
+     menu=capture(x,window,out/'02_open_menu.png');time.sleep(.35)
+     moving=capture(x,window,out/'02_open_menu_playing.png')
+     check('playback_keeps_running_while_open_is_visible',
+       changed_pixels(menu,moving,seekbar)>20)
+     x.key(window,'Escape')
+     check('one_open_menu_groups_files_folders_and_recordings',True)
      c.click('tab_Ground');c.rect('ground_settings')
      capture(x,window,out/'02_ground_simple.png');c.click('ground_settings')
      capture(x,window,out/'02_ground_settings.png');c.click('ground_settings')
@@ -123,14 +130,20 @@ def main():
      offset=len(log_path.read_text());x.resize(window,800,600);time.sleep(.25)
      capture(x,window,out/'04_compact_window.png')
      navigation=['open_input','open_live','review_back','open_dataset','open_training','open_help','app_settings']
-     transport=['source_selector','timeline','playback_toggle','playback_previous','playback_next','playback_loop','playback_speed']
+     transport=['current_source_title','timeline','playback_toggle','playback_previous','playback_next','playback_loop','playback_speed']
      rects={}
      for name in navigation+['tab_Objects']+transport:
       left,top,right,bottom=c.rect(name,after=offset)
       check('compact_'+name,0<=left<right<=800 and 0<=top<bottom<=600)
       rects[name]=(left,top,right,bottom)
      check('compact_navigation_is_ordered_without_overlap',all(rects[a][2]<=rects[b][0] for a,b in zip(navigation,navigation[1:])))
-     check('compact_source_has_its_own_row',rects['source_selector'][3]<=rects['timeline'][1])
+     check('compact_source_has_its_own_row',rects['current_source_title'][3]<=rects['timeline'][1])
+     opened=len(log_path.read_text())
+     c.click('open_input')
+     for name in ('open_input_file','open_input_folder','open_recordings','open_examples'):
+      left,top,right,bottom=c.rect(name,after=opened)
+      check('compact_'+name,0<=left<right<=800 and rects['open_input'][3]<=top<bottom<=600)
+     capture(x,window,out/'04_compact_open_menu.png');x.key(window,'Escape')
      c.click('open_help');c.rect('open_about',after=offset);x.key(window,'Escape')
      offset=len(log_path.read_text());c.click('playback_toggle')
      check('compact_playback_action_is_reachable',bool(c.rect('playback_paused',after=offset)))
@@ -163,9 +176,9 @@ def main():
      check('replay_at_end_returns_to_selected_sequence_start',
        changed_pixels(first,capture(x,window,out/'12_sequence_restart.png'),bounds)==0)
      c.click('playback_toggle')
-     c.click('source_selector');c.click('sequence_1');time.sleep(.25)
+     c.click('open_input');c.click('sequence_1');time.sleep(.25)
      second=capture(x,window,out/'13_second_sequence.png')
-     check('another_sequence_can_be_opened_from_the_selector',changed_pixels(first,second,bounds)>80)
+     check('another_sequence_can_be_opened_from_open_recordings',changed_pixels(first,second,bounds)>80)
      c.click('playback_loop');c.click('timeline',.999);time.sleep(.25);x.key(window,'Right');time.sleep(.25)
      check('loop_wraps_to_the_start_of_the_selected_sequence',
        changed_pixels(second,capture(x,window,out/'14_sequence_loop.png'),bounds)==0)

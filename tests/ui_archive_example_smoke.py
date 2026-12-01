@@ -64,6 +64,7 @@ def main():
         controls.rect("open_input_file")
         controls.rect("open_input_folder")
         assert not cache.exists(), "Opening the chooser started a download"
+        controls.click("open_examples")
         controls.click("example_sensor")
         controls.click("example_" + args.dataset)
         controls.click("example_start")
@@ -78,12 +79,14 @@ def main():
         wait(saved.is_file, 5)
         timestamps = {p.name: p.stat().st_mtime_ns for p in cache.iterdir()}
         controls.click("open_input")
+        controls.click("open_examples")
         controls.click("example_start")
         wait(lambda: saw("Example ready | cached 1 / 1"))
         wait(lambda: log.read_text(errors="replace").count("Opened point cloud:")>=2)
         assert timestamps == {p.name: p.stat().st_mtime_ns for p in cache.iterdir()}
         (cache / "keep.txt").write_text("user file")
         controls.click("open_input")
+        controls.click("open_examples")
         controls.click("example_delete")
         wait(lambda: saw("Example deleted | " + cache_name))
         assert saw("Example unloaded | " + cache_name)

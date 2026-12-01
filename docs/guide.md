@@ -26,16 +26,16 @@ UI는 고정 버전의 [Dear ImGui](https://github.com/ocornut/imgui/tree/f5befd
 
 ## Run
 
-**공개 예제**는 **Open → Public examples**에서 센서와 환경을 골라 바로 내려받아 재생할 수 있습니다. 같은 화면에서 로컬 파일과 녹화 폴더도 엽니다. UrbanV2X의 Velodyne·Hesai 야외 주행과 Ouster OS0·OS1·OS2 원본 패킷 기록을 제공합니다. 저장된 데이터는 오프라인 재생 및 삭제가 가능합니다. [예제별 출처·정렬·라이선스](examples.md).
+**공개 예제**는 **Open → Examples**에서 센서와 환경을 골라 바로 내려받아 재생할 수 있습니다. 같은 **Open** 화면에서 로컬 파일이나 녹화 폴더를 열고 **Recordings** 목록의 녹화로 전환할 수 있습니다. UrbanV2X의 Velodyne·Hesai 야외 주행과 Ouster OS0·OS1·OS2 원본 패킷 기록을 제공합니다. 저장된 데이터는 오프라인 재생 및 삭제가 가능합니다. [예제별 출처·정렬·라이선스](examples.md).
 
-입력 경로를 생략하면 **빈 뷰어가 먼저 열립니다.** 상단 **Open → Open file...**을 누르면 시스템 파일 탐색 창이 열립니다. bag 폴더 안의 `metadata.yaml` 또는 `.db3`·`.mcap` 파일을 선택하세요. 분할 파일을 골라도 같은 폴더의 기록 전체를 엽니다. 탐색 창을 취소해도 뷰어는 계속 열려 있습니다. 재생 컨트롤은 입력을 연 뒤 표시됩니다.
+입력 경로를 생략하면 **빈 뷰어가 먼저 열립니다.** 상단 **Open → Open file**을 누르면 시스템 파일 탐색 창이 열립니다. bag 폴더 안의 `metadata.yaml` 또는 `.db3`·`.mcap` 파일을 선택하세요. 분할 파일을 골라도 같은 폴더의 기록 전체를 엽니다. 탐색 창을 취소해도 뷰어는 계속 열려 있습니다. 재생 컨트롤은 입력을 연 뒤 표시됩니다.
 
 ```bash
 source /opt/ros/jazzy/setup.bash
 ./build/lidar_studio --sensor-height 0.57 --imu-level --2d
 ```
 
-BIN 파일이나 단일 bag 폴더를 뷰어에 드래그해 열 수도 있습니다. 하단은 소스 선택·폴더 등록·재생·타임라인에 사용하고, 캔버스 상단은 2D/3D 전환에 사용합니다. ROI 탭에서 박스를 추가하고, 목록의 이름을 우클릭해 상세 설정·복제·삭제·이름 수정을 합니다.
+BIN 파일이나 단일 bag 폴더를 뷰어에 드래그해 열 수도 있습니다. 상단 **Open**에서 파일과 폴더를 열거나 녹화를 바꿉니다. 하단에서 재생과 타임라인을 조작하고, 캔버스 상단에서 2D·3D·Panorama를 전환합니다. ROI 탭에서 박스를 추가하고, 목록의 이름을 우클릭해 상세 설정·복제·삭제·이름 수정을 합니다.
 
 상단 **설정(톱니바퀴) → Appearance → Light / Dark**에서 테마를 바꿉니다.
 패널·상태 표시·점군 배경이 함께 바뀌며, 라이트 모드는 흰 캔버스와 대비를 조정한
@@ -105,7 +105,7 @@ source /opt/ros/jazzy/setup.bash
 - **Resume / Space**를 누르면 수신한 최신 프레임으로 돌아갑니다. 이전 구간을 재생하려면 녹화한 bag을 엽니다.
 - **Record / Stop recording**으로 원본 LiDAR·IMU·`/tf`·`/tf_static`을 MCAP으로 저장합니다. 저장을 마치면 `metadata.yaml`이 생성됩니다.
 - 저장 상위 폴더는 **Live**에서 설정합니다. 기본 저장 위치는 `~/Documents/LiDARViewer/recordings`이며, `--record-folder /path/to/bags`로도 지정할 수 있습니다. 각 녹화는 한국 시간의 `sensors_YYYYMMDD_HHMMSS_microseconds` 폴더에 저장됩니다.
-- **Live → Disconnect**는 수신을 종료하고 진행 중인 녹화를 마무리합니다. 연결을 끊은 뒤 **Browse recordings**에서 등록한 녹화 파일을 열 수 있습니다.
+- **Live → Disconnect**는 수신을 종료하고 진행 중인 녹화를 마무리합니다. 연결을 끊은 뒤 **Open → Recordings**에서 등록한 녹화 파일을 열 수 있습니다.
 - 센서 QoS는 Best Effort/Volatile이며, 라이다 대기열은 두 프레임입니다. 표시가 늦어지면 과거 화면을 누적하지 않습니다. 녹화 큐는 별도 스레드에서 최대 256 MiB까지 보관하며, 디스크가 따라가지 못해 누락되면 횟수와 오류를 표시합니다. 센서·네트워크 단계의 무손실을 보장하는 기능은 아닙니다.
 - 실시간 IMU도 수신 시각 차이 50ms 이내에서 중력을 대응합니다. 정지한 프레임에는 해당 프레임의 IMU 대응 결과가 고정됩니다. 실제 장착 회전과 센서 시간 동기화는 별도로 맞춰야 합니다.
 - 같은 ROS domain/RMW 환경에서 실행해야 합니다. 예: 센서 실행 터미널과 뷰어 터미널의 `ROS_DOMAIN_ID`, 네트워크 검색 설정을 동일하게 사용합니다.
@@ -124,7 +124,7 @@ source /opt/ros/jazzy/setup.bash
 
 - Ubuntu 버전에 맞는 `-standalone.deb`를 다운로드합니다. Ubuntu 22.04에서는 다운로드 폴더에서 `sudo apt install ./lidar_studio-*-Ubuntu22.04-x86_64-standalone.deb`를 실행하면 의존성도 함께 설치됩니다. Ubuntu 24.04에서 ROS가 필요하다면 Jazzy 저장소를 설정하고 `-jazzy.deb`를 설치합니다. 앱 메뉴의 **LiDAR Studio** 또는 `lidar_studio`로 실행합니다. v0.2.88의 `Linux-x86_64` 파일은 Ubuntu 24.04용입니다.
 - 저장소·실행 파일·배포 파일 이름은 `lidar_studio`입니다. Ubuntu 패키지 ID는 Debian 명명 규칙에 맞춘 `lidar-studio`이며, 이전 `lidar-viewer` 실행 명령도 지원합니다. 설정·모델 저장 위치와 desktop ID는 기존 값을 유지해 ROI와 설치한 모델, 독 아이콘 연결을 이어 씁니다.
-- Windows: ZIP을 풀고 `lidar_studio.exe`를 실행합니다. **Open → Open file...**에서 `.bin`도 선택할 수 있습니다.
+- Windows: ZIP을 풀고 `lidar_studio.exe`를 실행합니다. **Open → Open file**에서 `.bin`도 선택할 수 있습니다.
 - macOS에서는 DMG를 열고 `LiDAR Studio.app`을 Applications에 복사합니다.
 - 패키지 빌드는 `-DLIDAR_VIEWER_USER_SETTINGS=ON`을 사용해 사용자 설정을 Windows `%APPDATA%/LiDARViewer`, macOS `~/Library/Application Support/LiDARViewer`, Ubuntu `~/.config/lidar_viewer`에 저장합니다. 기본 설정은 배포 리소스에서 읽고 사용자 설정으로 덮어씁니다. 업데이트해도 사용자 ROI를 패키지 설정으로 덮어쓰지 않습니다. `XDG_CONFIG_HOME`도 지원합니다.
 - 소스 빌드는 기존처럼 프로젝트 `config/profiles`에 저장합니다. 사용자 경로를 쓰려면 위 CMake 옵션을 켭니다.
@@ -156,11 +156,11 @@ GitHub Actions의 **Build and release**는 PR·main push·수동 실행에서 �
 
 ## 수집한 ROS 2 bag 열기
 
-실행 중에는 상단 **Open → Open file...** 또는 **Ctrl+O**로 시스템 파일 선택 창을 열 수 있습니다. 선택하면 해당 bag을 열고 첫 프레임에서 정지합니다. 취소하거나 열기에 실패하면 현재 점군을 유지하며, 재생 중이었다면 재생도 복원합니다. 로딩 카드에는 파일명·색인한 LiDAR 프레임/전체 수·IMU 표본 수·남은 시간(ETA)·선택 메시지의 스캔 진행률을 표시합니다. 전체 수를 아직 모르는 단계는 활동 표시줄로 구분합니다. **Cancel opening / Esc**로 취소할 수 있으며, 명령행에서 bag을 열어도 창이 먼저 표시됩니다. 단일 bag을 고르는 동작은 상위 폴더 전체를 등록하지 않습니다.
+실행 중에는 상단 **Open → Open file** 또는 **Ctrl+O**로 시스템 파일 선택 창을 열 수 있습니다. 선택하면 해당 bag을 열고 첫 프레임에서 정지합니다. 취소하거나 열기에 실패하면 현재 점군을 유지하며, 재생 중이었다면 재생도 복원합니다. 로딩 카드에는 파일명·색인한 LiDAR 프레임/전체 수·IMU 표본 수·남은 시간(ETA)·선택 메시지의 스캔 진행률을 표시합니다. 전체 수를 아직 모르는 단계는 활동 표시줄로 구분합니다. **Cancel opening / Esc**로 취소할 수 있으며, 명령행에서 bag을 열어도 창이 먼저 표시됩니다. 단일 bag을 고르는 동작은 상위 폴더 전체를 등록하지 않습니다.
 
 bag에서 `/b2/points`를 우선 사용합니다. PointCloud2 토픽이 하나이면 자동으로 선택합니다. PointCloud2 토픽이 없는 Livox 기록에서는 CustomMsg 토픽이 하나일 때 자동으로 선택합니다. 다른 토픽을 고르려면 `--topic /your/points`를 사용하세요.
 
-여러 bag이 담긴 상위 폴더를 캔버스에 놓으면 기록을 찾아 목록에 추가하고 첫 bag을 엽니다. 아래 재생 바의 소스 목록에서 다른 bag으로 전환할 수 있습니다.
+여러 bag이 담긴 상위 폴더를 캔버스에 놓으면 기록을 찾아 목록에 추가하고 첫 bag을 엽니다. 상단 **Open → Recordings**에서 다른 bag으로 전환할 수 있습니다.
 
 ```bash
 git clone --recursive https://github.com/YooJuno/lidar_studio.git
@@ -173,15 +173,15 @@ source /opt/ros/jazzy/setup.bash
 
 ### 폴더를 등록해서 선택하기
 
-1. 상단 **Open → Add recordings folder...**를 누릅니다.
+1. 상단 **Open → Add recordings folder**를 누릅니다.
 2. 경로에 `~/shalom_ws/data/bags`를 입력하거나 폴더를 찾아 **Add this folder**를 누릅니다.
-3. 하단 데이터 목록에서 날짜를 선택하거나 이름을 검색한 뒤 bag을 고릅니다.
+3. **Open → Recordings**에서 날짜를 선택하거나 이름을 검색한 뒤 bag을 고릅니다.
 
-각 행 오른쪽 휴지통은 **목록에서만 제거**합니다. 원본 파일과 현재 재생은 유지되며, 제외 상태는 재실행·폴더 재검색 후에도 유지됩니다. **Restore removed**로 복원하거나 **Open → Open file...**로 해당 기록을 다시 열 수 있습니다. 실제 경로가 없는 항목은 `[Unavailable]`로 구분합니다. `Unknown date`는 파일명에서 날짜를 인식하지 못했다는 뜻입니다.
+각 행 오른쪽 휴지통은 **목록에서만 제거**합니다. 원본 파일과 현재 재생은 유지되며, 제외 상태는 재실행·폴더 재검색 후에도 유지됩니다. **Restore removed**로 복원하거나 **Open → Open file**로 해당 기록을 다시 열 수 있습니다. 실제 경로가 없는 항목은 `[Unavailable]`로 구분합니다. `Unknown date`는 파일명에서 날짜를 인식하지 못했다는 뜻입니다.
 
 폴더는 하위 폴더까지 검색하며, 같은 bag의 분할 파일이나 중복 등록은 하나로 표시합니다. 날짜는 수집 파일명 기준이며, 날짜를 알 수 없는 이름은 `Unknown date`로 표시합니다. 등록할 때 현재 데이터는 유지하고, 다른 bag을 선택하면 해당 bag만 색인한 뒤 첫 프레임에서 정지합니다. 열기에 실패하면 이전 데이터를 유지합니다.
 
-등록 경로는 `~/.config/lidar_viewer/data_folders.cfg`에 저장합니다. `XDG_CONFIG_HOME`을 지정하면 해당 경로 아래에 저장합니다. 다음 실행 때 목록을 복원하지만 bag은 자동으로 열지 않습니다. **Open → Open file...**을 누르면 등록 폴더에서 탐색을 시작합니다. 새로운 bag을 같은 폴더에 넣었다면 폴더를 다시 추가하거나 앱을 재실행하면 목록을 갱신합니다. `--inspect`만 지정한 창 없는 실행은 등록 폴더의 최신 bag을 확인합니다.
+등록 경로는 `~/.config/lidar_viewer/data_folders.cfg`에 저장합니다. `XDG_CONFIG_HOME`을 지정하면 해당 경로 아래에 저장합니다. 다음 실행 때 목록을 복원하지만 bag은 자동으로 열지 않습니다. **Open → Open file**을 누르면 등록 폴더에서 탐색을 시작합니다. 새로운 bag을 같은 폴더에 넣었다면 폴더를 다시 추가하거나 앱을 재실행하면 목록을 갱신합니다. `--inspect`만 지정한 창 없는 실행은 등록 폴더의 최신 bag을 확인합니다.
 
 폴더를 명령행에서 일회성으로 열 수도 있습니다.
 
@@ -238,7 +238,7 @@ source /opt/ros/jazzy/setup.bash
 - 왼쪽 `Align`: 표시용 yaw/pitch/roll/Z. 원본 데이터는 바꾸지 않습니다.
 - 왼쪽 `ROI`: 표시 범위를 정하는 **Display ROI**와 지면 판정을 건너뛰는 **Ground exclusion**을 각각 편집
 - 탭은 설정을 스크롤해도 상단에 고정되며 탭마다 스크롤 위치를 유지합니다. Controls 오른쪽 경계를 드래그해 폭을 조절하고 더블클릭으로 기본 폭을 복원합니다. 폭은 오른쪽 위 앱 설정에서도 바꿀 수 있으며 데이터 프로파일과 별도로 저장합니다.
-- 하단에서 녹화 선택, 재생·정지, 프레임 이동, 반복, 재생 속도를 제어합니다. 타임라인을 놓으면 선택한 위치를 표시하고, 읽기나 분석이 끝날 때까지 **Seeking**을 표시합니다. 기다리는 중 Pause를 눌러도 선택한 위치에서 멈춥니다.
+- 녹화는 상단 **Open → Recordings**에서 선택합니다. 하단에서 재생·정지, 프레임 이동, 반복, 재생 속도를 제어합니다. 타임라인을 놓으면 선택한 위치를 표시하고, 읽기나 분석이 끝날 때까지 **Seeking**을 표시합니다. 기다리는 중 Pause를 눌러도 선택한 위치에서 멈춥니다.
 - `Space`: 재생/정지. `Space`·`N/P`·좌우 방향키는 왼쪽·하단 패널을 클릭한 뒤에도 작동합니다. 숫자·텍스트 편집과 팝업에서는 해당 UI 입력이 우선합니다.
 - `Save profile`: 현재 프로파일에 명시적으로 저장합니다. 저장 실패는 오류로 표시하고 기존 파일을 보존합니다.
 - 하단 **Ground avg / Objects avg**는 각각 최근 30회 완료 작업의 평균을 초 단위로 표시합니다. 지면 시간은 지면 알고리즘만, 객체 시간은 데이터 패킹·프로세스 통신·모델 처리를 포함합니다. 파일 읽기·모델 로딩·대기 시간은 제외하며, 기하학 방식은 **Clusters avg**로 구분합니다. 정지·화면 갱신·점수 필터는 평균 표본을 늘리지 않습니다. 숫자는 1초 간격으로 갱신하며, 지면 시간 위에 마우스를 올리면 마지막 작업과 전체 처리 시간을 확인할 수 있습니다.

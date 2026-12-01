@@ -161,8 +161,8 @@ def main():
             controls.rect('live_connect', after=disconnect_log)
             controls.click('live_connect')
             wait_for_log('Live disconnected', after=disconnect_log)
-            controls.rect('source_selector', after=disconnect_log)
-            controls.click('source_selector')
+            controls.rect('open_input', after=disconnect_log)
+            controls.click('open_input')
             row = re.compile(r'^Source row: "' + re.escape(str(path.parent.resolve())) +
                              r'" \| select ([\d.-]+) ([\d.-]+) .* \| available 1$', re.M)
 
@@ -173,7 +173,7 @@ def main():
                     if 0 <= x < width and 0 <= y < height:
                         return round(x), round(y)
 
-            wait_for(catalog_row, 'Saved PCAP missing from Browse recordings')
+            wait_for(catalog_row, 'Saved PCAP missing from Open → Recordings')
             capture(x11, window, output / '05-recording-list.png')
             x11.click(window, *catalog_row())
             wait_for_log('Opened point cloud:', after=disconnect_log)

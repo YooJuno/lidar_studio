@@ -333,7 +333,8 @@ struct ViewerState
   float height_color_max{4.0f};
   lidar_viewer::UiLayout ui_layout;
   std::unique_ptr<lidar_viewer::ExampleDataset> example_dataset;
-  bool example_pending{false},open_data_panel{false};
+  bool example_pending{false},open_data_panel{false},open_data_examples{false};
+  float open_data_anchor_x{0.f};
   lidar_viewer::ExampleKind example_kind{lidar_viewer::ExampleKind::Velodyne30};
   struct ExampleCacheResult {lidar_viewer::ExampleKind kind;lidar_viewer::ExampleCacheInfo info;};
   std::unique_ptr<lidar_viewer::BackgroundWorker> example_cache_worker;
@@ -3445,36 +3446,40 @@ std::string BagLabel(const ViewerState & state,const BagSource & source)
 
 void TraceUi(const char * id);
 
-void BuildSourceSelector(ViewerState & state, float width)
+void BuildRecordingLibrary(ViewerState & state)
 {
-  const auto * group = state.file_groups.empty() ? nullptr : &state.file_groups[state.current_file_group];
   const bool multiple_sequences = state.file_groups.size() > 1;
-  const bool dataset=!state.frames.empty() && state.frames.front().dataset_sample!=nullptr;
-  const auto preview = dataset ? std::string("Dataset | ")+std::to_string(state.frames.size())+" samples | "+
-      (state.current_bag_source ? state.bag_sources[*state.current_bag_source].path.filename().u8string() : (group ? group->display_name : "")) :
-    state.current_bag_source && !multiple_sequences ? state.bag_sources[*state.current_bag_source].display_name :
-    (group ? group->display_name : "Browse recordings");
-  const char * title = preview.c_str();
-  if (state.current_bag_source) {
-    for (const auto & example : lidar_viewer::DrivingExamples()) {
-      if (state.bag_sources[*state.current_bag_source].path.filename() == example.id) {
-        title = example.title;
-        break;
-      }
+  const bool has_recordings = !state.bag_sources.empty();
+  const float scale = state.ui_layout.scale;
+  if (has_recordings) {
+    std::vector<std::string> dates;
+    for (const auto & source : state.bag_sources) {
+      const auto date = source.recording_date.empty() ? "Unknown date" : source.recording_date;
+      if (std::find(dates.begin(), dates.end(), date) == dates.end()) dates.push_back(date);
     }
+    ImGui::SetNextItemWidth(175.f * state.ui_layout.scale);
+    if (ImGui::BeginCombo("##BagDate", state.bag_date_filter.empty() ? "All dates" : state.bag_date_filter.c_str())) {
+      if (ImGui::Selectable("All dates", state.bag_date_filter.empty())) state.bag_date_filter.clear();
+      for (const auto & date : dates)
+        if (ImGui::Selectable(date.c_str(), state.bag_date_filter == date)) state.bag_date_filter = date;
+      ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(-1);
+    ImGui::InputTextWithHint("##BagSearch", "Search recordings", state.bag_search.data(), state.bag_search.size());
+    TraceUi("bag_search");
   }
-  ImGui::SetNextItemWidth(width);
-  const float popup_width = std::min(720.f * state.ui_layout.scale, ImGui::GetIO().DisplaySize.x - 32.f);
-  ImGui::SetNextWindowSizeConstraints({popup_width, 0}, {popup_width, 600.f * state.ui_layout.scale});
-  ImGui::BeginDisabled((state.example_dataset && state.example_dataset->Progress().Active()) || state.loading_bag_source.has_value() || state.folder_scan_future.valid() ||
-    state.bag_picker.Active() || state.live.Active() || (!multiple_sequences && state.bag_sources.empty() && state.hidden_sources.empty()));
+
   std::optional<fs::path> remove_source;
-  const bool sources_open = ImGui::BeginCombo("##Source", title, ImGuiComboFlags_HeightLarge);
-  if (!sources_open) TraceUi("source_selector");
-  if (sources_open) {
-    if (ImGui::IsWindowAppearing()) state.check_source_availability=true;
+  if (multiple_sequences || has_recordings) {
+    const float table_row_height = ImGui::GetTextLineHeight() + 2 * ImGui::GetStyle().CellPadding.y;
+    const float table_height = has_recordings ? (state.bag_sources.size() + 1) * table_row_height : 0.f;
+    const float sequence_height = multiple_sequences ?
+      (state.file_groups.size() + 1) * ImGui::GetTextLineHeightWithSpacing() : 0.f;
+    const float height = std::min(350.f * scale, table_height + sequence_height + 8.f * scale);
+    ImGui::BeginChild("Recording rows", {0, height});
     if (multiple_sequences) {
-      ImGui::TextDisabled("Sequences in this folder");
+      ImGui::SeparatorText("Sequences in this folder");
       ImGuiListClipper clipper;
       clipper.Begin(static_cast<int>(state.file_groups.size()));
       while (clipper.Step()) for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
@@ -3483,32 +3488,14 @@ void BuildSourceSelector(ViewerState & state, float width)
         if (ImGui::Selectable(sequence.display_name.c_str(), static_cast<std::size_t>(i) == state.current_file_group)) {
           state.is_playing = false;
           TryLoadFrame(state, sequence.first_index);
+          state.open_data_panel = false;
         }
         TraceUi(("sequence_" + std::to_string(i)).c_str());
         Tip(sequence.path.u8string().c_str());
         ImGui::PopID();
       }
-      if (!state.bag_sources.empty()) ImGui::Separator();
     }
-    if (!state.bag_sources.empty()) {
-      ImGui::TextUnformatted("Recordings");
-      std::vector<std::string> dates;
-      for (const auto & source : state.bag_sources) {
-        const auto date = source.recording_date.empty() ? "Unknown date" : source.recording_date;
-        if (std::find(dates.begin(), dates.end(), date) == dates.end()) dates.push_back(date);
-      }
-      ImGui::SetNextItemWidth(175.f * state.ui_layout.scale);
-      if (ImGui::BeginCombo("##BagDate", state.bag_date_filter.empty() ? "All dates" : state.bag_date_filter.c_str())) {
-        if (ImGui::Selectable("All dates", state.bag_date_filter.empty())) state.bag_date_filter.clear();
-        for (const auto & date : dates)
-          if (ImGui::Selectable(date.c_str(), state.bag_date_filter == date)) state.bag_date_filter = date;
-        ImGui::EndCombo();
-      }
-      ImGui::SameLine();
-      ImGui::SetNextItemWidth(-1);
-      ImGui::InputTextWithHint("##BagSearch", "Search recordings", state.bag_search.data(), state.bag_search.size());
-      TraceUi("bag_search");
-      ImGui::Separator();
+    if (has_recordings) {
       std::string needle = state.bag_search.data();
       auto lower = [](unsigned char c) { return static_cast<char>(std::tolower(c)); };
       std::transform(needle.begin(), needle.end(), needle.begin(), lower);
@@ -3537,7 +3524,10 @@ void BuildSourceSelector(ViewerState & state, float width)
           const auto recorded=date+(source.recording_time.empty() ? "" : "  "+source.recording_time);
           if (unavailable) ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
           ImGui::BeginDisabled(unavailable);
-          if (ImGui::Selectable(recorded.c_str(),selected,ImGuiSelectableFlags_SpanAllColumns,{row_width,0})) OpenBagSource(state,i);
+          if (ImGui::Selectable(recorded.c_str(),selected,ImGuiSelectableFlags_SpanAllColumns,{row_width,0})) {
+            OpenBagSource(state,i);
+            state.open_data_panel = false;
+          }
           ImGui::EndDisabled();
           Tip(source.path.string().c_str());
           ImGui::TableSetColumnIndex(1);ImGui::TextUnformatted(SourceDuration(state,source).c_str());
@@ -3559,7 +3549,7 @@ void BuildSourceSelector(ViewerState & state, float width)
             hovered ? IM_COL32(255,150,140,255) : ImGui::GetColorU32(ImGuiCol_TextDisabled));
           Tip("Remove from list. Original files are kept. Restore removed to undo.");
           if (removed) remove_source=source.path;
-          if (std::getenv("LIDAR_VIEWER_CATALOG_TRACE") && ImGui::GetFrameCount()%8==0)
+          if (ImGui::IsItemVisible() && std::getenv("LIDAR_VIEWER_CATALOG_TRACE") && ImGui::GetFrameCount()%8==0)
             std::cout<<"Source row: "<<source.path<<" | select "<<action_x-row_width+8<<' '<<origin.y+height*.5f
               <<" | remove "<<origin.x+11.f*state.ui_layout.scale<<' '<<origin.y+height*.5f
               <<" | available "<<!unavailable<<std::endl;
@@ -3569,26 +3559,26 @@ void BuildSourceSelector(ViewerState & state, float width)
       }
       if (!shown) ImGui::TextDisabled("No matching recordings.");
     }
-    if (!state.hidden_sources.empty()) {
-      ImGui::Separator();
-      if (ImGui::SmallButton(("Restore removed ("+std::to_string(state.hidden_sources.size())+")").c_str())) {
-        try {RestoreBagSources(state);state.ui_error.clear();}
-        catch (const std::exception & error) {state.ui_error=error.what();}
-      }
-      if (std::getenv("LIDAR_VIEWER_CATALOG_TRACE") && ImGui::GetFrameCount()%8==0) {
-        const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
-        std::cout<<"Restore removed UI: "<<(a.x+b.x)*.5f<<' '<<(a.y+b.y)*.5f<<std::endl;
-      }
-      Tip("Restore recordings removed from this list. Open > Open file also opens a removed recording.");
-    }
-    ImGui::EndCombo();
+    ImGui::EndChild();
+  } else {
+    ImGui::TextDisabled("No recordings yet");
   }
-  ImGui::EndDisabled();
+  if (!state.hidden_sources.empty()) {
+    ImGui::Separator();
+    if (ImGui::SmallButton(("Restore removed ("+std::to_string(state.hidden_sources.size())+")").c_str())) {
+      try {RestoreBagSources(state);state.ui_error.clear();}
+      catch (const std::exception & error) {state.ui_error=error.what();}
+    }
+    if (std::getenv("LIDAR_VIEWER_CATALOG_TRACE") && ImGui::GetFrameCount()%8==0) {
+      const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+      std::cout<<"Restore removed UI: "<<(a.x+b.x)*.5f<<' '<<(a.y+b.y)*.5f<<std::endl;
+    }
+    Tip("Restore recordings removed from this list. Use Open file to open a removed recording directly.");
+  }
   if (remove_source) {
     try {RemoveBagSource(state,*remove_source);state.ui_error.clear();}
     catch (const std::exception & error) {state.ui_error=std::string("Could not remove recording: ")+error.what();}
   }
-  if (group) Tip(group->path.string().c_str());
 }
 
 void BuildFolderPicker(ViewerState & state)
@@ -3622,6 +3612,8 @@ void BuildFolderPicker(ViewerState & state)
       RestoreSelectedSourceIndex(state);
       state.bag_date_filter.clear();
       state.bag_search.fill('\0');
+      state.open_data_panel = true;
+      state.open_data_examples = false;
       SetTransientStatus(state, std::to_string(added) + " bags added to the list");
       std::cout << "Data folder added: " << found.folder << " | " << state.bag_sources.size()
                 << " bags in library" << std::endl;
@@ -3885,13 +3877,6 @@ void BuildLiveTransport(ViewerState & state, bool input_busy)
       } catch (const std::exception & error) {state.ui_error = error.what();}
     }
   }
-  if (!show_live_controls && (!state.bag_sources.empty() || !state.hidden_sources.empty())) {
-    if (playable_pcap) ImGui::SameLine();
-    ImGui::BeginDisabled(input_busy);
-    BuildSourceSelector(state, ImGui::GetContentRegionAvail().x);
-    ImGui::EndDisabled();
-  }
-
   if (saved_pcap && !playable_pcap) {
     if (stats.record_dropped) {
       ImGui::TextColored(ui::WarningColor(), "No LiDAR point packets saved | %llu packets dropped",
@@ -4708,17 +4693,168 @@ void BuildDatasetPanel(ViewerState & state)
   }
 }
 
+void BuildExampleChooser(ViewerState & state, float scale, bool input_busy,
+  const lidar_viewer::ExampleDefinition & example, const lidar_viewer::ExampleProgress & progress)
+{
+  using lidar_viewer::UiIcon;
+  const auto action_width=[scale](const char * label) {return ImGui::CalcTextSize(label).x+40.f*scale;};
+  ImGui::TextDisabled("No login needed");
+  ImGui::Spacing();
+  const auto choose=[&](lidar_viewer::ExampleKind kind) {
+    if(state.example_kind!=kind) {state.example_kind=kind;state.example_dataset.reset();state.example_pending=false;state.example_cache_kind.reset();state.example_cache_info={};}
+  };
+  const auto label_for=[](const lidar_viewer::ExampleDefinition & entry) {
+    return std::string(entry.sensor)+"  |  "+entry.scene;
+  };
+  const auto size_for=[](std::uint64_t bytes) {
+    char label[32];
+    if(bytes>=1000000000) std::snprintf(label,sizeof(label),"%.2f GB",bytes/1000000000.);
+    else std::snprintf(label,sizeof(label),"%.0f MB",bytes/1000000.);
+    return std::string(label);
+  };
+  const auto clip_for=[](const lidar_viewer::ExampleDefinition & entry) {
+    const auto frames=entry.archive ? entry.scan_count : entry.count;
+    if(!frames) return std::string{};
+    if(entry.frame_rate<=0) return CountText(frames)+" frames";
+    const auto seconds=static_cast<unsigned>(std::lround(frames/entry.frame_rate));
+    const auto duration=seconds<60 ? std::to_string(seconds)+" s" :
+      std::to_string(seconds/60)+":"+(seconds%60<10 ? "0" : "")+std::to_string(seconds%60);
+    return duration+"  |  "+CountText(frames)+" frames";
+  };
+  const auto & catalog=lidar_viewer::DrivingExamples();
+  ImGui::SetNextItemWidth(-1);
+  if(ImGui::BeginCombo("##ExampleSensor",label_for(example).c_str(),ImGuiComboFlags_HeightLarge)) {
+    for(auto option=catalog.begin();option!=catalog.end();++option) {
+      const auto same_recording=[&](const auto & candidate) {return option->IsExampleVariant(candidate);};
+      if(std::any_of(catalog.begin(),option,same_recording)) continue;
+      const bool current=same_recording(example);
+      ImGui::PushID(option->id);
+      if(ImGui::Selectable(label_for(*option).c_str(),current) && !current) {
+        const auto matching_length=std::find_if(option,catalog.end(),[&](const auto & candidate) {
+          return same_recording(candidate) && candidate.count==example.count;
+        });
+        choose(matching_length==catalog.end() ? option->kind : matching_length->kind);
+      }
+      TraceUi(option->ui_id);
+      if(current) ImGui::SetItemDefaultFocus();
+      ImGui::PopID();
+    }
+    ImGui::EndCombo();
+  }
+  TraceUi("example_sensor");
+  const auto & selected=lidar_viewer::DrivingExample(state.example_kind);
+  const auto same_recording=[&](const auto & candidate) {return selected.IsExampleVariant(candidate);};
+  std::string details;
+  if(selected.channels) details=std::to_string(selected.channels)+" channels";
+  const auto append_detail=[&](const std::string & detail) {
+    if(detail.empty()) return;
+    if(!details.empty()) details+="  |  ";
+    details+=detail;
+  };
+  if(selected.frame_rate>0) {
+    char rate[32];
+    std::snprintf(rate,sizeof(rate),"%.3g Hz",selected.frame_rate);
+    append_detail(rate);
+  }
+  append_detail(selected.coverage);
+  if(!details.empty()) ImGui::TextDisabled("%s",details.c_str());
+  if(std::count_if(catalog.begin(),catalog.end(),same_recording)>1) {
+    ImGui::Spacing();
+    for(const auto & variant:catalog) {
+      if(!same_recording(variant)) continue;
+      const auto clip=clip_for(variant);
+      const auto size=size_for(variant.TotalBytes());
+      const auto label=(clip.empty() ? size : clip+"  ("+size+")")+"###"+variant.id;
+      if(ImGui::RadioButton(label.c_str(),state.example_kind==variant.kind)) choose(variant.kind);
+      if(variant.frame_rate>0) {
+        const auto seconds=std::lround((variant.archive ? variant.scan_count : variant.count)/variant.frame_rate);
+        TraceUi(("example_"+std::to_string(seconds)+"s").c_str());
+      }
+    }
+  } else {
+    const auto clip=clip_for(selected);
+    const auto size=size_for(selected.TotalBytes());
+    ImGui::TextDisabled("%s",clip.empty() ? size.c_str() : (clip+"  |  "+size).c_str());
+  }
+  ImGui::Spacing();
+  ImGui::TextUnformatted(selected.dataset);
+  ImGui::TextWrapped("%s",selected.source);
+  if(*selected.license) ImGui::TextDisabled("%s",selected.license);
+  ImGui::Spacing();
+  const bool failed=state.example_kind==example.kind && progress.stage==lidar_viewer::ExampleStage::Failed;
+  if(failed) {
+    ImGui::TextColored(ui::ErrorColor(),"Download could not finish");ImGui::TextWrapped("%s",progress.error.c_str());
+  } else if(state.example_kind==example.kind && progress.stage==lidar_viewer::ExampleStage::Canceled) ImGui::TextDisabled("Download canceled. Completed files are kept.");
+  const auto & info=state.example_cache_info;
+  const auto & current=lidar_viewer::DrivingExample(state.example_kind);
+  if(state.example_cache_future.valid()) ImGui::TextDisabled("Checking saved files...");
+  else if(info.files && current.archive) ImGui::TextDisabled("Saved  |  %zu frames  |  %.1f MB",current.scan_count,info.bytes/1000000.);
+  else if(info.files) ImGui::TextDisabled("Saved  |  %zu / %zu frames  |  %.1f MB",info.files,current.count,info.bytes/1000000.);
+  else ImGui::TextDisabled("Not downloaded");
+  ImGui::Spacing();
+  const bool saved=info.files==current.count;
+  ImGui::BeginDisabled(input_busy);
+  ImGui::PushStyleColor(ImGuiCol_Button,ui::SelectionColor());
+  if(ImGui::Button(failed ? "Retry" : saved ? "Open saved recording" : "Download and open",{200*scale,0})) StartDrivingExample(state);
+  TraceUi("example_start");
+  ImGui::PopStyleColor();
+  ImGui::EndDisabled();
+  if(info.present) {
+    ImGui::SameLine();ImGui::BeginDisabled(state.export_future.valid() || state.loading_bag_source.has_value());
+    if(lidar_viewer::ActionButton("##DeleteExample",UiIcon::Trash,"Delete download",{action_width("Delete download"),0},scale))
+      DeleteDrivingExample(state);
+    TraceUi("example_delete");ImGui::EndDisabled();
+    Tip("Delete this cached recording. If it is open, playback closes first. Other lengths, sensors, exports and original recordings are kept. Shared frames remain on disk while another cached length uses them.");
+  }
+  ImGui::Spacing();
+  if(ImGui::TextLink("Perception benchmark")) {
+    state.open_benchmark=true;
+    state.open_data_panel=false;
+  }
+  TraceUi("open_benchmark");
+}
+
 void BuildOpenData(ViewerState & state,float scale)
 {
   if(!state.open_data_panel) return;
-  InspectDrivingExample(state);
+  if (state.open_data_examples) InspectDrivingExample(state);
   const auto progress=state.example_dataset ? state.example_dataset->Progress() : lidar_viewer::ExampleProgress{};
   const auto & example=lidar_viewer::DrivingExample(state.example_kind);
-  const auto display=ImGui::GetIO().DisplaySize;
-  ImGui::SetNextWindowPos({display.x*.5f,display.y*.5f},ImGuiCond_Appearing,{.5f,.5f});
-  ImGui::SetNextWindowSize({std::min(500.f*scale,display.x-32*scale),0},ImGuiCond_Always);
-  ImGui::Begin("Open data",nullptr,ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_AlwaysAutoResize);
-  const bool opening=progress.stage==lidar_viewer::ExampleStage::Ready && state.example_pending;
+  const auto display = ImGui::GetIO().DisplaySize;
+  const float width = std::min(680.f * scale, display.x - 24.f * scale);
+  const float left = std::clamp(state.open_data_anchor_x, 12.f * scale, display.x - width - 12.f * scale);
+  ImGui::SetNextWindowPos({left, state.ui_layout.header.h + 6.f * scale});
+  ImGui::SetNextWindowSize({width, 0}, ImGuiCond_Always);
+  ImGui::Begin("Open data", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
+    ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize);
+  const bool opening = progress.stage == lidar_viewer::ExampleStage::Ready && state.example_pending;
+  const bool example_busy = state.example_removing || progress.Active() || opening;
+  using lidar_viewer::UiIcon;
+  const bool input_busy=state.live.Active() || state.loading_bag_source || state.folder_scan_future.valid() ||
+    state.dataset_edit_future.valid() || state.bag_picker.Active() || state.dataset_picker.Active();
+  const auto action_width=[scale](const char * label) {return ImGui::CalcTextSize(label).x+40.f*scale;};
+  ImGui::BeginDisabled(input_busy || example_busy);
+  if(lidar_viewer::ActionButton("##OpenLocalFile",UiIcon::Folder,"Open file",{action_width("Open file"),0},scale))
+    StartBagPicker(state);
+  TraceUi("open_input_file");
+  Tip("Open a point cloud, capture or recording. Ctrl+O.");
+  ImGui::SameLine();
+  if(lidar_viewer::ActionButton("##AddLocalFolder",UiIcon::Plus,"Add recordings folder",{action_width("Add recordings folder"),0},scale)) {
+    state.open_folder_picker=true;
+    state.open_data_panel=false;
+  }
+  TraceUi("open_input_folder");
+  Tip("Add recordings in a folder and its subfolders to the playback list.");
+  ImGui::EndDisabled();
+
+  ImGui::SameLine();
+  const float close_width = ImGui::CalcTextSize("Close").x + 2.f * ImGui::GetStyle().FramePadding.x;
+  ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - close_width);
+  ImGui::BeginDisabled(example_busy);
+  if (ImGui::Button("Close")) state.open_data_panel = false;
+  TraceUi("example_close");
+  ImGui::EndDisabled();
+  ImGui::Separator();
   if(state.example_removing) ImGui::TextUnformatted("Deleting downloaded files...");
   else if(progress.Active() || opening) {
     ImGui::TextUnformatted(example.title);ImGui::Spacing();
@@ -4741,142 +4877,23 @@ void BuildOpenData(ViewerState & state,float scale)
       TraceUi("example_cancel");ImGui::SameLine();ImGui::TextDisabled("Esc");
     }
   } else {
-    using lidar_viewer::UiIcon;
-    const bool input_busy=state.live.Active() || state.loading_bag_source || state.folder_scan_future.valid() ||
-      state.dataset_edit_future.valid() || state.bag_picker.Active() || state.dataset_picker.Active();
-    const auto action_width=[scale](const char * label) {return ImGui::CalcTextSize(label).x+40.f*scale;};
-    ImGui::BeginDisabled(input_busy);
-    if(lidar_viewer::ActionButton("##OpenLocalFile",UiIcon::Folder,"Open file",{action_width("Open file"),0},scale))
-      StartBagPicker(state);
-    TraceUi("open_input_file");
-    Tip("Open a point cloud, capture or recording. Ctrl+O.");
+    const auto tab = [&](const char * label, const char * trace, bool examples) {
+      const bool selected = state.open_data_examples == examples;
+      ImGui::PushStyleColor(ImGuiCol_Button, selected ? ui::SelectionColor() : ImVec4{0,0,0,0});
+      if (ImGui::Button(label)) state.open_data_examples = examples;
+      TraceUi(trace);
+      ImGui::PopStyleColor();
+    };
+    tab("Recordings", "open_recordings", false);
     ImGui::SameLine();
-    if(lidar_viewer::ActionButton("##AddLocalFolder",UiIcon::Plus,"Add recordings folder",{action_width("Add recordings folder"),0},scale)) {
-      state.open_folder_picker=true;
-      state.open_data_panel=false;
-    }
-    TraceUi("open_input_folder");
-    Tip("Add recordings in a folder and its subfolders to the playback list.");
-    ImGui::EndDisabled();
-
-    ImGui::SeparatorText("Public examples");
-    ImGui::TextDisabled("No login needed");
+    tab("Examples", "open_examples", true);
     ImGui::Spacing();
-    const auto choose=[&](lidar_viewer::ExampleKind kind) {
-      if(state.example_kind!=kind) {state.example_kind=kind;state.example_dataset.reset();state.example_pending=false;state.example_cache_kind.reset();state.example_cache_info={};}
-    };
-    const auto label_for=[](const lidar_viewer::ExampleDefinition & entry) {
-      return std::string(entry.sensor)+"  |  "+entry.scene;
-    };
-    const auto size_for=[](std::uint64_t bytes) {
-      char label[32];
-      if(bytes>=1000000000) std::snprintf(label,sizeof(label),"%.2f GB",bytes/1000000000.);
-      else std::snprintf(label,sizeof(label),"%.0f MB",bytes/1000000.);
-      return std::string(label);
-    };
-    const auto clip_for=[](const lidar_viewer::ExampleDefinition & entry) {
-      const auto frames=entry.archive ? entry.scan_count : entry.count;
-      if(!frames) return std::string{};
-      if(entry.frame_rate<=0) return CountText(frames)+" frames";
-      const auto seconds=static_cast<unsigned>(std::lround(frames/entry.frame_rate));
-      const auto duration=seconds<60 ? std::to_string(seconds)+" s" :
-        std::to_string(seconds/60)+":"+(seconds%60<10 ? "0" : "")+std::to_string(seconds%60);
-      return duration+"  |  "+CountText(frames)+" frames";
-    };
-    const auto & catalog=lidar_viewer::DrivingExamples();
-    ImGui::SetNextItemWidth(-1);
-    if(ImGui::BeginCombo("##ExampleSensor",label_for(example).c_str(),ImGuiComboFlags_HeightLarge)) {
-      for(auto option=catalog.begin();option!=catalog.end();++option) {
-        const auto same_recording=[&](const auto & candidate) {return option->IsExampleVariant(candidate);};
-        if(std::any_of(catalog.begin(),option,same_recording)) continue;
-        const bool current=same_recording(example);
-        ImGui::PushID(option->id);
-        if(ImGui::Selectable(label_for(*option).c_str(),current) && !current) {
-          const auto matching_length=std::find_if(option,catalog.end(),[&](const auto & candidate) {
-            return same_recording(candidate) && candidate.count==example.count;
-          });
-          choose(matching_length==catalog.end() ? option->kind : matching_length->kind);
-        }
-        TraceUi(option->ui_id);
-        if(current) ImGui::SetItemDefaultFocus();
-        ImGui::PopID();
-      }
-      ImGui::EndCombo();
+    if (state.open_data_examples) BuildExampleChooser(state, scale, input_busy, example, progress);
+    else {
+      ImGui::BeginDisabled(input_busy);
+      BuildRecordingLibrary(state);
+      ImGui::EndDisabled();
     }
-    TraceUi("example_sensor");
-    const auto & selected=lidar_viewer::DrivingExample(state.example_kind);
-    const auto same_recording=[&](const auto & candidate) {return selected.IsExampleVariant(candidate);};
-    std::string details;
-    if(selected.channels) details=std::to_string(selected.channels)+" channels";
-    const auto append_detail=[&](const std::string & detail) {
-      if(detail.empty()) return;
-      if(!details.empty()) details+="  |  ";
-      details+=detail;
-    };
-    if(selected.frame_rate>0) {
-      char rate[32];
-      std::snprintf(rate,sizeof(rate),"%.3g Hz",selected.frame_rate);
-      append_detail(rate);
-    }
-    append_detail(selected.coverage);
-    if(!details.empty()) ImGui::TextDisabled("%s",details.c_str());
-    if(std::count_if(catalog.begin(),catalog.end(),same_recording)>1) {
-      ImGui::Spacing();
-      for(const auto & variant:catalog) {
-        if(!same_recording(variant)) continue;
-        const auto clip=clip_for(variant);
-        const auto size=size_for(variant.TotalBytes());
-        const auto label=(clip.empty() ? size : clip+"  ("+size+")")+"###"+variant.id;
-        if(ImGui::RadioButton(label.c_str(),state.example_kind==variant.kind)) choose(variant.kind);
-        if(variant.frame_rate>0) {
-          const auto seconds=std::lround((variant.archive ? variant.scan_count : variant.count)/variant.frame_rate);
-          TraceUi(("example_"+std::to_string(seconds)+"s").c_str());
-        }
-      }
-    } else {
-      const auto clip=clip_for(selected);
-      const auto size=size_for(selected.TotalBytes());
-      ImGui::TextDisabled("%s",clip.empty() ? size.c_str() : (clip+"  |  "+size).c_str());
-    }
-    ImGui::Spacing();
-    ImGui::TextUnformatted(selected.dataset);
-    ImGui::TextWrapped("%s",selected.source);
-    if(*selected.license) ImGui::TextDisabled("%s",selected.license);
-    ImGui::Spacing();
-    const bool failed=state.example_kind==example.kind && progress.stage==lidar_viewer::ExampleStage::Failed;
-    if(failed) {
-      ImGui::TextColored(ui::ErrorColor(),"Download could not finish");ImGui::TextWrapped("%s",progress.error.c_str());
-    } else if(state.example_kind==example.kind && progress.stage==lidar_viewer::ExampleStage::Canceled) ImGui::TextDisabled("Download canceled. Completed files are kept.");
-    const auto & info=state.example_cache_info;
-    const auto & current=lidar_viewer::DrivingExample(state.example_kind);
-    if(state.example_cache_future.valid()) ImGui::TextDisabled("Checking saved files...");
-    else if(info.files && current.archive) ImGui::TextDisabled("Saved  |  %zu frames  |  %.1f MB",current.scan_count,info.bytes/1000000.);
-    else if(info.files) ImGui::TextDisabled("Saved  |  %zu / %zu frames  |  %.1f MB",info.files,current.count,info.bytes/1000000.);
-    else ImGui::TextDisabled("Not downloaded");
-    ImGui::Spacing();
-    const bool saved=info.files==current.count;
-    ImGui::BeginDisabled(input_busy);
-    ImGui::PushStyleColor(ImGuiCol_Button,ui::SelectionColor());
-    if(ImGui::Button(failed ? "Retry" : saved ? "Open saved recording" : "Download and open",{200*scale,0})) StartDrivingExample(state);
-    TraceUi("example_start");
-    ImGui::PopStyleColor();
-    ImGui::EndDisabled();
-    ImGui::SameLine();
-    if(ImGui::Button("Close")) state.open_data_panel=false;
-    TraceUi("example_close");
-    if(info.present) {
-      ImGui::SameLine();ImGui::BeginDisabled(state.export_future.valid() || state.loading_bag_source.has_value());
-      if(lidar_viewer::ActionButton("##DeleteExample",UiIcon::Trash,"Delete download",{action_width("Delete download"),0},scale))
-        DeleteDrivingExample(state);
-      TraceUi("example_delete");ImGui::EndDisabled();
-      Tip("Delete this cached recording. If it is open, playback closes first. Other lengths, sensors, exports and original recordings are kept. Shared frames remain on disk while another cached length uses them.");
-    }
-    ImGui::Spacing();
-    if(ImGui::TextLink("Perception benchmark")) {
-      state.open_benchmark=true;
-      state.open_data_panel=false;
-    }
-    TraceUi("open_benchmark");
   }
   ImGui::End();
 }
@@ -4915,11 +4932,19 @@ void BuildViewerHeader(ViewerState & state, ViewerState & studio, bool dataset_i
     state.loading_bag_source || state.folder_scan_future.valid() || state.bag_picker.Active() || state.dataset_picker.Active());
   if (action("##OpenInput", UiIcon::Folder, "Open",!state.review_window && state.open_data_panel)) {
     if (state.review_window) state.open_dataset_review = true;
-    else state.open_data_panel = !state.open_data_panel;
+    else {
+      state.open_data_panel = !state.open_data_panel;
+      if (state.open_data_panel) {
+        state.open_data_examples = false;
+        state.check_source_availability = true;
+      }
+    }
   }
+  state.open_data_anchor_x = ImGui::GetItemRectMin().x;
   TraceUi("open_input");
   ImGui::EndDisabled();
-  Tip(state.review_window ? "Open a point cloud file or folder. Ctrl+O." : "Open a file, add a recordings folder or choose a public example. Ctrl+O opens the file picker.");
+  if (!state.open_data_panel) Tip(state.review_window ? "Open a point cloud file or folder. Ctrl+O." :
+    "Open a file, switch recordings or choose an example. Ctrl+O opens the file picker.");
   ImGui::SameLine();
   ImGui::BeginDisabled(example_busy || state.review_window || state.loading_bag_source || state.folder_scan_future.valid() || state.bag_picker.Active());
   if (action("##Live", UiIcon::Live, "Live", state.live.Active())) state.open_live_dialog = true;
@@ -5000,13 +5025,7 @@ void BuildViewerHeader(ViewerState & state, ViewerState & studio, bool dataset_i
 void BuildPlaybackTransport(ViewerState & state, const ViewerState::FileGroup * group)
 {
   const float scale = state.ui_layout.scale;
-  if (!group) {
-    if (!state.review_window && (!state.bag_sources.empty() || !state.hidden_sources.empty())) {
-      ImGui::SetCursorPosY((state.ui_layout.transport.h - ImGui::GetFrameHeight()) * .5f);
-      BuildSourceSelector(state, ImGui::GetContentRegionAvail().x);
-    }
-    return;
-  }
+  if (!group) return;
 
   const auto first_index = group->first_index;
   const auto frame_count = group->last_index - first_index + 1;
@@ -5033,15 +5052,27 @@ void BuildPlaybackTransport(ViewerState & state, const ViewerState::FileGroup * 
   const float time_width = ImGui::CalcTextSize(duration.c_str()).x * 2 + ImGui::CalcTextSize(" / ").x;
   const float time_x = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - time_width;
   const float source_width = std::max(1.f, ImGui::GetContentRegionAvail().x - time_width - 12.f * scale);
-  if (!state.review_window) BuildSourceSelector(state, source_width);
-  else {
-    ImGui::AlignTextToFramePadding();
-    const auto cursor = ImGui::GetCursorScreenPos();
-    ImGui::PushClipRect(cursor, {cursor.x + source_width, cursor.y + ImGui::GetFrameHeight()}, true);
-    ImGui::TextUnformatted(state.frames[state.current_index].label.c_str());
-    ImGui::PopClipRect();
-    Tip(state.frames[state.current_index].label.c_str());
+  std::string title = state.review_window ? state.frames[state.current_index].label : group->display_name;
+  auto source_path = group->path;
+  if (!state.review_window && state.current_bag_source && state.file_groups.size() == 1) {
+    const auto & source = state.bag_sources[*state.current_bag_source];
+    title = source.display_name;
+    source_path = source.path;
+    for (const auto & example : lidar_viewer::DrivingExamples()) {
+      if (source.path.filename() == example.id) {
+        title = example.title;
+        break;
+      }
+    }
   }
+  const auto cursor = ImGui::GetCursorScreenPos();
+  ImGui::Dummy({source_width, ImGui::GetFrameHeight()});
+  TraceUi("current_source_title");
+  auto * draw = ImGui::GetWindowDrawList();
+  draw->PushClipRect(cursor, {cursor.x + source_width, cursor.y + ImGui::GetFrameHeight()}, true);
+  draw->AddText({cursor.x, cursor.y + ImGui::GetStyle().FramePadding.y}, ImGui::GetColorU32(ImGuiCol_Text), title.c_str());
+  draw->PopClipRect();
+  Tip(source_path.empty() ? title.c_str() : source_path.u8string().c_str());
   ImGui::SameLine(time_x);
   ImGui::AlignTextToFramePadding();
   ImGui::TextDisabled("%s", time.c_str());
@@ -5979,11 +6010,13 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
   ImGui::PopStyleVar(2);
   ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {8*s, 5*s});
   ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {8*s, 4*s});
-  if (state.live_mode) {
-    BuildLiveTransport(state, example_busy || state.loading_bag_source || state.folder_scan_future.valid() ||
-      state.bag_picker.Active() || state.dataset_edit_future.valid());
-  } else {
-    BuildPlaybackTransport(state, group);
+  if (!hide_transport) {
+    if (state.live_mode) {
+      BuildLiveTransport(state, example_busy || state.loading_bag_source || state.folder_scan_future.valid() ||
+        state.bag_picker.Active() || state.dataset_edit_future.valid());
+    } else {
+      BuildPlaybackTransport(state, group);
+    }
   }
   ImGui::PopStyleVar(2);
   BuildFolderPicker(state);
@@ -6120,7 +6153,7 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
   auto * draw=ImGui::GetBackgroundDrawList();
   const ImU32 muted = ImGui::GetColorU32(ImGuiCol_TextDisabled);
   if (!has_input && !state.live_mode && !state.loading_bag_source && !state.open_dataset_review &&
-      !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) && view.w > 330*s && view.h > 140*s) {
+      !state.open_data_panel && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) && view.w > 330*s && view.h > 140*s) {
     const char * hint = state.review_window ? "Open or drop point cloud files" : "Open or drop a point cloud or recording";
     const auto size = ImGui::CalcTextSize(hint);
     const float center = view.x + view.w * .5f;
@@ -7084,8 +7117,11 @@ int RunViewer(int argc, char ** argv)
         glfwWaitEventsTimeout(.05);
         continue;
       }
-      const bool show_transport = state.live_mode || !state.frames.empty() ||
-        (!state.review_window && (!state.bag_sources.empty() || !state.hidden_sources.empty()));
+      const auto & live = state.live_stats;
+      const bool show_transport = state.live_mode ?
+        live.connected || live.record_busy || !state.live_saved_pcap.empty() || live.record_dropped ||
+        !live.record_error.empty() || (state.live_using_ros && live.recorded_messages) :
+        !state.frames.empty();
       state.ui_layout = lidar_viewer::ComputeUiLayout(
         static_cast<float>(window_width), static_cast<float>(window_height),
         studio.ui_scale * state.font_raster_scale / std::max(

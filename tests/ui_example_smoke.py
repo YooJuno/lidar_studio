@@ -28,8 +28,10 @@ def main():
   c.rect('open_input');time.sleep(.2);cache=out/'data/lidar_viewer/examples/driving-v1'
   check('no_network_or_download_at_startup',not cache.exists()and'Example ready'not in text())
   c.click('open_input')
-  check('open_data_shows_local_files_and_examples_together',all(c.rect(name) for name in
-   ('open_input_file','open_input_folder','example_sensor','open_benchmark')))
+  check('open_data_shows_file_actions_and_both_sections',all(c.rect(name) for name in
+   ('open_input_file','open_input_folder','open_recordings','open_examples')))
+  c.click('open_examples')
+  check('examples_and_perception_benchmark_share_open_data',bool(c.rect('example_sensor') and c.rect('open_benchmark')))
   c.click('example_sensor');c.click('example_quick');c.click('example_start');wait(lambda:'Example ready |'in text())
   wait(lambda:'Opened point cloud:'in text()and' | 6 frames'in text())
   check('one_click_downloads_and_opens_six_scans',len(list(cache.glob('*.bin')))==6)
@@ -39,7 +41,7 @@ def main():
   c.click('tab_Ground');x.move(window,1590,780);time.sleep(.4);a=capture(x,window,out/'01_downloaded.png');time.sleep(.23);b=capture(x,window,out/'02_playing.png')
   check('example_autoplays_without_blocking_controls',changed_pixels(a,b,(380,180,1540,750))>100)
   stamps={p.name:(p.stat().st_mtime_ns,hashlib.sha256(p.read_bytes()).hexdigest())for p in cache.glob('*.bin')}
-  c.click('open_input');c.click('example_sensor');c.click('example_quick');c.click('example_start');wait(lambda:'Example ready | cached 6 / 6'in text())
+  c.click('open_input');c.click('open_examples');c.click('example_sensor');c.click('example_quick');c.click('example_start');wait(lambda:'Example ready | cached 6 / 6'in text())
   wait(lambda:text().count('Opened point cloud:')>=2)
   check('cached_open_does_not_download_or_rewrite',stamps=={p.name:(p.stat().st_mtime_ns,hashlib.sha256(p.read_bytes()).hexdigest())for p in cache.glob('*.bin')})
   c.chord('s');saved=out/'settings/lidar_viewer/profiles/example.cfg'
