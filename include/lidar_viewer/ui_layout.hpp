@@ -16,6 +16,8 @@ struct UiRect
   float h{0.0f};
 };
 
+enum class TransportContent {Hidden, OpenOnly, Full};
+
 struct UiLayout
 {
   UiRect header;
@@ -25,11 +27,12 @@ struct UiLayout
   UiRect status;
   float scale{1.0f};
   bool compact{false};
+  TransportContent transport_content{TransportContent::Hidden};
 };
 
 inline UiLayout ComputeUiLayout(
   float window_width, float window_height, float requested_scale = 1.0f, float requested_sidebar = 320.f,
-  bool show_transport = true)
+  TransportContent transport_content = TransportContent::Full)
 {
   const float width = std::isfinite(window_width) ? std::max(0.0f, window_width) : 0.0f;
   const float height = std::isfinite(window_height) ? std::max(0.0f, window_height) : 0.0f;
@@ -63,9 +66,16 @@ inline UiLayout ComputeUiLayout(
 
   const float main_x = std::min(width, layout.sidebar.x + sidebar_width + gap);
   const float main_width = std::max(0.0f, width - gap - main_x);
-  const float transport_height = show_transport ? std::min(110.0f * scale, body_height) : 0.f;
+  float transport_height = 0.f;
+  switch (transport_content) {
+    case TransportContent::Full: transport_height = 110.f * scale; break;
+    case TransportContent::OpenOnly: transport_height = 46.f * scale; break;
+    case TransportContent::Hidden: break;
+  }
+  transport_height = std::min(transport_height, body_height);
+  layout.transport_content = transport_content;
   layout.transport = {main_x, body_bottom - transport_height, main_width, transport_height};
-  const float viewport_height = std::max(0.0f, layout.transport.y - (show_transport ? gap : 0.f) - body_y);
+  const float viewport_height = std::max(0.0f, layout.transport.y - (transport_height > 0.f ? gap : 0.f) - body_y);
   layout.viewport = {main_x, body_y, main_width, viewport_height};
   return layout;
 }

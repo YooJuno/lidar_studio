@@ -11,6 +11,7 @@
 namespace
 {
 using lidar_viewer::ComputeUiLayout;
+using lidar_viewer::TransportContent;
 using lidar_viewer::UiLayout;
 using lidar_viewer::UiRect;
 
@@ -94,7 +95,13 @@ int main()
       "Compact mode must reflect available logical space");
     for (const auto & size : {std::pair{800.f, 600.f}, std::pair{1600.f, 960.f}}) {
       const auto with_transport = ComputeUiLayout(size.first, size.second);
-      const auto empty = ComputeUiLayout(size.first, size.second, 1.f, 320.f, false);
+      const auto source_only = ComputeUiLayout(size.first, size.second, 1.f, 320.f, TransportContent::OpenOnly);
+      const auto empty = ComputeUiLayout(size.first, size.second, 1.f, 320.f, TransportContent::Hidden);
+      Check(source_only.transport.h == 46.f * source_only.scale &&
+        source_only.viewport.h > with_transport.viewport.h && source_only.viewport.h < empty.viewport.h,
+        "Unloaded Scans must reserve only a short Open strip");
+      Check(!Overlaps(source_only.viewport, source_only.transport) &&
+        !Overlaps(source_only.transport, source_only.status), "The Open strip must fit below the canvas");
       Check(empty.transport.h == 0 && empty.viewport.h > with_transport.viewport.h,
         "Empty layout should reclaim the transport area");
       Check(std::abs(empty.viewport.y + empty.viewport.h - empty.sidebar.y - empty.sidebar.h) < .01f &&

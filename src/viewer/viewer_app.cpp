@@ -3817,6 +3817,7 @@ void BuildLiveTransport(ViewerState & state, bool input_busy)
     status = "No recent scans";
     color = ui::WarningColor();
   }
+  ImGui::AlignTextToFramePadding();
   ImGui::TextColored(color, "%s", status);
   if (!stats.error.empty() && state.live_has_frame) Tip(stats.error.c_str());
   ImGui::SameLine();
@@ -4823,8 +4824,11 @@ void BuildOpenData(ViewerState & state,float scale)
   const auto display = ImGui::GetIO().DisplaySize;
   const float width = std::min(680.f * scale, display.x - 24.f * scale);
   const float left = std::clamp(state.open_data_anchor_x, 12.f * scale, display.x - width - 12.f * scale);
-  ImGui::SetNextWindowPos({left, state.ui_layout.header.h + 6.f * scale});
+  const float bottom = state.ui_layout.transport.y - 6.f * scale;
+  const float height = std::max(1.f, bottom - state.ui_layout.header.h - 6.f * scale);
+  ImGui::SetNextWindowPos({left, bottom}, ImGuiCond_Always, {0.f, 1.f});
   ImGui::SetNextWindowSize({width, 0}, ImGuiCond_Always);
+  ImGui::SetNextWindowSizeConstraints({width, 0}, {width, height});
   ImGui::Begin("Open data", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
     ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize);
   const bool opening = progress.stage == lidar_viewer::ExampleStage::Ready && state.example_pending;
@@ -4928,24 +4932,15 @@ void BuildViewerHeader(ViewerState & state, ViewerState & studio, bool dataset_i
   ImGui::TextUnformatted("LiDAR Studio");
   ImGui::SameLine(0, 20.f * scale);
 
-  ImGui::BeginDisabled(example_busy || state.dataset_edit_future.valid() || state.live.Active() ||
-    state.loading_bag_source || state.folder_scan_future.valid() || state.bag_picker.Active() || state.dataset_picker.Active());
-  if (action("##OpenInput", UiIcon::Folder, "Open",!state.review_window && state.open_data_panel)) {
-    if (state.review_window) state.open_dataset_review = true;
-    else {
-      state.open_data_panel = !state.open_data_panel;
-      if (state.open_data_panel) {
-        state.open_data_examples = false;
-        state.check_source_availability = true;
-      }
-    }
+  if (state.review_window) {
+    ImGui::BeginDisabled(example_busy || state.dataset_edit_future.valid() || state.live.Active() ||
+      state.loading_bag_source || state.folder_scan_future.valid() || state.bag_picker.Active() || state.dataset_picker.Active());
+    if (action("##OpenInput", UiIcon::Folder, "Open")) state.open_dataset_review = true;
+    TraceUi("open_input");
+    ImGui::EndDisabled();
+    Tip("Open a point cloud file or folder. Ctrl+O.");
+    ImGui::SameLine();
   }
-  state.open_data_anchor_x = ImGui::GetItemRectMin().x;
-  TraceUi("open_input");
-  ImGui::EndDisabled();
-  if (!state.open_data_panel) Tip(state.review_window ? "Open a point cloud file or folder. Ctrl+O." :
-    "Open a file, switch recordings or choose an example. Ctrl+O opens the file picker.");
-  ImGui::SameLine();
   ImGui::BeginDisabled(example_busy || state.review_window || state.loading_bag_source || state.folder_scan_future.valid() || state.bag_picker.Active());
   if (action("##Live", UiIcon::Live, "Live", state.live.Active())) state.open_live_dialog = true;
   TraceUi("open_live");
@@ -5020,6 +5015,27 @@ void BuildViewerHeader(ViewerState & state, ViewerState & studio, bool dataset_i
   TraceUi("app_settings");
   ImGui::PopStyleVar();
   ImGui::End();
+}
+
+void BuildScansOpenButton(ViewerState & state, bool input_busy)
+{
+  const float scale = state.ui_layout.scale;
+  const float width = ImGui::CalcTextSize("Open").x + 40.f * scale;
+  ImGui::BeginDisabled(input_busy || state.live.Active() || state.dataset_picker.Active());
+  if (state.open_data_panel) ImGui::PushStyleColor(ImGuiCol_Button, ui::SelectionColor());
+  const bool clicked = lidar_viewer::ActionButton("##OpenInput", lidar_viewer::UiIcon::Folder, "Open", {width, 0}, scale);
+  if (state.open_data_panel) ImGui::PopStyleColor();
+  if (clicked) {
+    state.open_data_panel = !state.open_data_panel;
+    if (state.open_data_panel) {
+      state.open_data_examples = false;
+      state.check_source_availability = true;
+    }
+  }
+  state.open_data_anchor_x = ImGui::GetItemRectMin().x;
+  TraceUi("open_input");
+  ImGui::EndDisabled();
+  if (!state.open_data_panel) Tip("Open a file, switch recordings or choose an example. Ctrl+O opens the file picker.");
 }
 
 void BuildPlaybackTransport(ViewerState & state, const ViewerState::FileGroup * group)
@@ -6011,11 +6027,16 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
   ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {8*s, 5*s});
   ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {8*s, 4*s});
   if (!hide_transport) {
-    if (state.live_mode) {
-      BuildLiveTransport(state, example_busy || state.loading_bag_source || state.folder_scan_future.valid() ||
-        state.bag_picker.Active() || state.dataset_edit_future.valid());
-    } else {
-      BuildPlaybackTransport(state, group);
+    const bool input_busy = example_busy || state.loading_bag_source || state.folder_scan_future.valid() ||
+      state.bag_picker.Active() || state.dataset_edit_future.valid();
+    const bool show_details = layout.transport_content == lidar_viewer::TransportContent::Full;
+    if (!state.review_window) {
+      BuildScansOpenButton(state, input_busy);
+      if (show_details) ImGui::SameLine();
+    }
+    if (show_details) {
+      if (state.live_mode) BuildLiveTransport(state, input_busy);
+      else BuildPlaybackTransport(state, group);
     }
   }
   ImGui::PopStyleVar(2);
@@ -7118,15 +7139,18 @@ int RunViewer(int argc, char ** argv)
         continue;
       }
       const auto & live = state.live_stats;
-      const bool show_transport = state.live_mode ?
+      const bool show_transport_details = state.live_mode ?
         live.connected || live.record_busy || !state.live_saved_pcap.empty() || live.record_dropped ||
         !live.record_error.empty() || (state.live_using_ros && live.recorded_messages) :
         !state.frames.empty();
+      using lidar_viewer::TransportContent;
+      const auto transport_content = show_transport_details ? TransportContent::Full :
+        (state.review_window ? TransportContent::Hidden : TransportContent::OpenOnly);
       state.ui_layout = lidar_viewer::ComputeUiLayout(
         static_cast<float>(window_width), static_cast<float>(window_height),
         studio.ui_scale * state.font_raster_scale / std::max(
           static_cast<float>(fb_width) / window_width, static_cast<float>(fb_height) / window_height),
-        studio.inspector_width, show_transport);
+        studio.inspector_width, transport_content);
       ImGui::GetStyle() = base_ui_style;
       ui::ApplyThemeColors(ImGui::GetStyle());
       ImGui::GetStyle().ScaleAllSizes(state.ui_layout.scale);

@@ -8,7 +8,7 @@ LiDAR Studio is a desktop workspace for testing LiDAR perception. Download publi
 
 ## Example datasets
 
-**Open → Examples** downloads and opens real sensor recordings without an account, Python, ROS or a GPU. Use the same **Open** panel for local BIN, NPY, PCD and LiDAR PCAP files, recording folders and the **Recordings** list. The Jazzy build also opens ROS 2 bags.
+Choose **Open → Examples** below the **Scans** canvas to download and open real sensor recordings without an account, Python, ROS or a GPU. Use the same **Open** panel for local BIN, NPY, PCD and LiDAR PCAP files, recording folders and the **Recordings** list. The Jazzy build also opens ROS 2 bags.
 
 | Dataset | Sensors | Recording |
 | --- | --- | --- |
