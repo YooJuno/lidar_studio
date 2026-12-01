@@ -122,8 +122,10 @@ GLuint CreatePointProgram()
     uniform int u_color_mode;
     uniform float u_min_height;
     uniform float u_max_height;
+    uniform bool u_panorama;
     uniform float u_range_max;
     uniform vec3 u_range_colors[16];
+    uniform vec4 u_panorama_ground_color;
     uniform vec4 u_label_colors[8];
     uniform vec4 u_unlabeled_color;
     uniform vec4 u_background_color;
@@ -144,12 +146,14 @@ GLuint CreatePointProgram()
         return;
       }
       if (v_ground != 0) {
-        frag_color = vec4(1.0, 0.12, 0.08, 1.0);
+        frag_color = u_panorama ? u_panorama_ground_color : vec4(1.0, 0.12, 0.08, 1.0);
         return;
       }
       if (u_color_mode == 4) {
         const int last = u_range_colors.length() - 1;
-        float segment = clamp(v_range / max(u_range_max, 0.1), 0.0, 1.0) * float(last);
+        // Spread nearby returns across more of the palette.
+        float fraction = sqrt(clamp(v_range / max(u_range_max, 0.1), 0.0, 1.0));
+        float segment = fraction * float(last);
         int left = min(int(segment), last - 1);
         frag_color = vec4(mix(u_range_colors[left], u_range_colors[left + 1], segment - float(left)), 1.0);
         return;
@@ -179,6 +183,9 @@ GLuint CreatePointProgram()
     range_colors[i * 3 + 2] = color.z;
   }
   glUniform3fv(glGetUniformLocation(program, "u_range_colors[0]"), count, range_colors.data());
+  const auto ground_color = ImGui::ColorConvertU32ToFloat4(kPanoramaGroundColor);
+  glUniform4f(glGetUniformLocation(program, "u_panorama_ground_color"),
+    ground_color.x, ground_color.y, ground_color.z, ground_color.w);
   return program;
 }
 
