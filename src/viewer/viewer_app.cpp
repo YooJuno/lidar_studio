@@ -3583,24 +3583,25 @@ void BuildRecordingLibrary(ViewerState & state)
 
 void BuildFolderPicker(ViewerState & state)
 {
+  constexpr auto popup = "Add folder to library###Add data folder";
   if (state.open_folder_picker) {
     state.open_folder_picker = false;
     fs::path initial = !state.frames.empty() ? state.frames.front().path.parent_path() :
       (!state.data_folders.empty() ? state.data_folders.front() : ExpandFolderPath("~"));
     BrowseFolder(state, initial);
-    ImGui::OpenPopup("Add data folder");
+    ImGui::OpenPopup(popup);
   }
   const auto display = ImGui::GetIO().DisplaySize;
   ImGui::SetNextWindowPos({display.x * .5f, display.y * .5f}, ImGuiCond_Appearing, {.5f, .5f});
   ImGui::SetNextWindowSize({std::min(700.f * state.ui_layout.scale, display.x - 32.f),
     std::min(560.f * state.ui_layout.scale, display.y - 32.f)}, ImGuiCond_Appearing);
-  if (!ImGui::BeginPopupModal("Add data folder", nullptr, ImGuiWindowFlags_NoSavedSettings)) return;
+  if (!ImGui::BeginPopupModal(popup, nullptr, ImGuiWindowFlags_NoSavedSettings)) return;
   bool scanning = state.folder_scan_future.valid();
   if (scanning && !state.opening_input_folder &&
       state.folder_scan_future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
     try {
       auto found = state.folder_scan_future.get();
-      if (found.sources.empty()) throw std::runtime_error("No ROS 2 bags found in this folder or its subfolders");
+      if (found.sources.empty()) throw std::runtime_error("No LiDAR captures or ROS 2 bags found in this folder or its subfolders");
       auto folders = state.data_folders;
       if (std::find(folders.begin(), folders.end(), found.folder) == folders.end()) folders.push_back(found.folder);
       auto merged = FilterBagSources(MergeBagSources(state.bag_sources, found.sources),state.hidden_sources);
@@ -3614,7 +3615,7 @@ void BuildFolderPicker(ViewerState & state)
       state.bag_search.fill('\0');
       state.open_data_panel = true;
       state.open_data_examples = false;
-      SetTransientStatus(state, std::to_string(added) + " bags added to the list");
+      SetTransientStatus(state, std::to_string(added) + (added == 1 ? " recording added to the library" : " recordings added to the library"));
       std::cout << "Data folder added: " << found.folder << " | " << state.bag_sources.size()
                 << " bags in library" << std::endl;
       ImGui::CloseCurrentPopup();
@@ -3623,13 +3624,13 @@ void BuildFolderPicker(ViewerState & state)
     }
     scanning = false;
   }
-  ImGui::TextWrapped("Choose a folder containing LiDAR captures or ROS 2 bags. Subfolders are included.");
+  ImGui::TextWrapped("Add a folder to list its LiDAR captures and ROS 2 bags in Recordings. Subfolders are included.");
   ImGui::BeginDisabled(scanning);
   ImGui::SetNextItemWidth(-85.f * state.ui_layout.scale);
   const bool entered = ImGui::InputText("##FolderPath", state.folder_path_input.data(),
     state.folder_path_input.size(), ImGuiInputTextFlags_EnterReturnsTrue);
   ImGui::SameLine();
-  if (ImGui::Button("Open") || entered) BrowseFolder(state, ExpandFolderPath(state.folder_path_input.data()));
+  if (ImGui::Button("Go###Open") || entered) BrowseFolder(state, ExpandFolderPath(state.folder_path_input.data()));
   if (ImGui::Button("Up")) BrowseFolder(state, state.browsing_folder.parent_path());
   ImGui::SameLine();
   if (ImGui::Button("Home")) BrowseFolder(state, ExpandFolderPath("~"));
@@ -3643,12 +3644,12 @@ void BuildFolderPicker(ViewerState & state)
   if (state.folder_children.empty()) ImGui::TextDisabled("No subfolders");
   ImGui::EndChild();
   if (!navigate.empty()) BrowseFolder(state, navigate);
-  ImGui::TextDisabled("Double-click a folder to open it.");
+  ImGui::TextDisabled("Double-click to browse a subfolder.");
   ImGui::EndDisabled();
   if (!state.folder_error.empty()) ImGui::TextColored(ui::ErrorColor(), "%s", state.folder_error.c_str());
   if (scanning) ImGui::TextUnformatted("Searching for recordings...");
   ImGui::BeginDisabled(scanning);
-  const bool add_folder = ImGui::Button("Add this folder");
+  const bool add_folder = ImGui::Button("Add to library###Add this folder");
   TraceUi("folder_add");
   if (add_folder) {
     try {
@@ -4838,17 +4839,18 @@ void BuildOpenData(ViewerState & state,float scale)
     state.dataset_edit_future.valid() || state.bag_picker.Active() || state.dataset_picker.Active();
   const auto action_width=[scale](const char * label) {return ImGui::CalcTextSize(label).x+40.f*scale;};
   ImGui::BeginDisabled(input_busy || example_busy);
-  if(lidar_viewer::ActionButton("##OpenLocalFile",UiIcon::Folder,"Open file",{action_width("Open file"),0},scale))
+  if(lidar_viewer::ActionButton("##OpenLocalFile",UiIcon::File,"Open file",{action_width("Open file"),0},scale))
     StartBagPicker(state);
   TraceUi("open_input_file");
-  Tip("Open a point cloud, capture or recording. Ctrl+O.");
+  Tip("Open a file now. For a ROS 2 bag folder, select metadata.yaml. Ctrl+O.");
   ImGui::SameLine();
-  if(lidar_viewer::ActionButton("##AddLocalFolder",UiIcon::Plus,"Add recordings folder",{action_width("Add recordings folder"),0},scale)) {
+  constexpr auto add_folder = "Add folder to library";
+  if(lidar_viewer::ActionButton("##AddLocalFolder",UiIcon::Folder,add_folder,{action_width(add_folder),0},scale)) {
     state.open_folder_picker=true;
     state.open_data_panel=false;
   }
   TraceUi("open_input_folder");
-  Tip("Add recordings in a folder and its subfolders to the playback list.");
+  Tip("Scan the folder and its subfolders, then choose a recording from Recordings.");
   ImGui::EndDisabled();
 
   ImGui::SameLine();

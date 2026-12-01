@@ -173,9 +173,9 @@ source /opt/ros/jazzy/setup.bash
 
 ### 폴더를 등록해서 선택하기
 
-1. 하단 **Open → Add recordings folder**를 누릅니다.
-2. 경로에 `~/shalom_ws/data/bags`를 입력하거나 폴더를 찾아 **Add this folder**를 누릅니다.
-3. **Open → Recordings**에서 날짜를 선택하거나 이름을 검색한 뒤 bag을 고릅니다.
+1. 하단 **Open → Add folder to library**를 누릅니다.
+2. `~/shalom_ws/data/bags` 같은 경로를 입력하거나 폴더를 찾은 뒤 **Add to library**를 누릅니다.
+3. 등록이 끝나면 **Recordings**가 열립니다. 날짜를 선택하거나 이름을 검색해 원하는 녹화를 고릅니다.
 
 각 행 오른쪽 휴지통은 **목록에서만 제거**합니다. 원본 파일과 현재 재생은 유지되며, 제외 상태는 재실행·폴더 재검색 후에도 유지됩니다. **Restore removed**로 복원하거나 **Open → Open file**로 해당 기록을 다시 열 수 있습니다. 실제 경로가 없는 항목은 `[Unavailable]`로 구분합니다. `Unknown date`는 파일명에서 날짜를 인식하지 못했다는 뜻입니다.
 
