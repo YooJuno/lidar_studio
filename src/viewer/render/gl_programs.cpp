@@ -71,6 +71,8 @@ GLuint CreatePointProgram()
     uniform float u_point_size;
     uniform int u_first_ground;
     uniform bool u_panorama;
+    uniform bool u_panorama_four_views;
+    uniform float u_panorama_yaw;
     uniform mat3 u_sensor_rotation;
     uniform vec3 u_sensor_translation;
     uniform vec4 u_panorama_view; // bearing/elevation center, horizontal/vertical FOV in degrees
@@ -80,9 +82,11 @@ GLuint CreatePointProgram()
     layout(location = 2) in int a_label;
     flat out int v_label;
     flat out int v_ground;
+    flat out ivec2 v_panorama_pane;
 
     void main() {
       gl_PointSize = u_point_size;
+      v_panorama_pane = ivec2(0);
       if(u_panorama) {
         vec3 sensor=transpose(u_sensor_rotation)*(a_position-u_sensor_translation);
         v_range=length(sensor);
@@ -92,13 +96,31 @@ GLuint CreatePointProgram()
         }
         // Same spherical geometry as SemanticKITTI's range projection. The
         // depth buffer keeps the nearest return; no sort or CPU image copy.
-        float bearing=sensor.x==0.0 ? -90.0*sign(sensor.y) : -degrees(atan(sensor.y,sensor.x));
-        float delta=mod(bearing-u_panorama_view.x+180.0,360.0)-180.0;
+        float bearing=(sensor.x==0.0 ? -90.0*sign(sensor.y) : -degrees(atan(sensor.y,sensor.x)))
+          -u_panorama_yaw;
         float horizontal=length(sensor.xy);
         float elevation=horizontal==0.0 ? 90.0*sign(sensor.z) : degrees(atan(sensor.z,horizontal));
-        gl_Position=vec4(2.0*delta/u_panorama_view.z,
-          2.0*(elevation-u_panorama_view.y)/u_panorama_view.w,
-          2.0*v_range/(v_range+1.0)-1.0,1.0);
+        vec2 projected;
+        projected.y=2.0*(elevation-u_panorama_view.y)/u_panorama_view.w;
+        if (u_panorama_four_views) {
+          if (abs(projected.y)>1.0) {
+            gl_Position=vec4(2,2,2,1);
+            return;
+          }
+          // Assign every return to one half-open 90-degree sector, then
+          // map it into the corresponding quadrant of the same viewport.
+          float angle=mod(bearing+45.0,360.0);
+          int sector=min(3,int(angle/90.0)); // Front, Right, Rear, Left.
+          bool right=sector==1 || sector==2;
+          bool upper=sector==0 || sector==2;
+          v_panorama_pane=ivec2(int(right),int(upper));
+          projected.x=angle/90.0-float(sector)-0.5;
+          projected=vec2(projected.x,projected.y*0.5)+vec2(right ? 0.5 : -0.5,upper ? 0.5 : -0.5);
+        } else {
+          float delta=mod(bearing-u_panorama_view.x+180.0,360.0)-180.0;
+          projected.x=2.0*delta/u_panorama_view.z;
+        }
+        gl_Position=vec4(projected,2.0*v_range/(v_range+1.0)-1.0,1.0);
       } else {
         gl_Position = u_mvp * vec4(a_position, 1.0);
         v_range=0.0;
@@ -117,12 +139,15 @@ GLuint CreatePointProgram()
     in float v_range;
     flat in int v_label;
     flat in int v_ground;
+    flat in ivec2 v_panorama_pane;
     out vec4 frag_color;
 
     uniform int u_color_mode;
     uniform float u_min_height;
     uniform float u_max_height;
     uniform bool u_panorama;
+    uniform bool u_panorama_four_views;
+    uniform vec2 u_panorama_split;
     uniform float u_range_max;
     uniform vec3 u_range_colors[16];
     uniform vec4 u_panorama_ground_color;
@@ -141,6 +166,9 @@ GLuint CreatePointProgram()
     }
 
     void main() {
+      // Point sprites can extend past their own quadrant's edge.
+      if (u_panorama && u_panorama_four_views &&
+          any(notEqual(ivec2(greaterThanEqual(gl_FragCoord.xy,u_panorama_split)),v_panorama_pane))) discard;
       if (u_color_mode == 3) {
         frag_color=v_label<0 ? u_unlabeled_color : v_label==0 ? u_background_color : u_label_colors[(v_label-1)%8];
         return;

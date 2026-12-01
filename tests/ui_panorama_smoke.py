@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Private Xvfb: real GPU projection, nearest return, navigation and playback."""
+"""Private Xvfb: panorama projection, yaw, four views, navigation and playback."""
 import argparse,json,math,os,shutil,struct,subprocess,tempfile,time,traceback
 from pathlib import Path
 
@@ -15,10 +15,11 @@ def main():
     args=parser.parse_args();repo=Path(__file__).resolve().parents[1]
     args.output.mkdir(parents=True,exist_ok=True);out=Path(tempfile.mkdtemp(prefix='panorama-',dir=args.output.resolve()))
     private=out/'private';(private/'build').mkdir(parents=True);shutil.copytree(repo/'config',private/'config')
-    (private/'config/profiles/default.cfg').write_text(
+    default_profile=private/'config/profiles/default.cfg'
+    default_profile.write_text(
         'ground_removal_enabled=0\nclustering_enabled=0\ndetection_enabled=0\nroi_count=0\n'
         'imu_level_enabled=0\ngrid_enabled=0\npoint_size=6\ncolor_mode=2\n'
-        'calibration_roll_deg=17\ncalibration_pitch_deg=-11\ncalibration_yaw_deg=42\ncalibration_z_m=2.2\n'
+        'calibration_roll_deg=17\ncalibration_pitch_deg=-11\ncalibration_yaw_deg=0\ncalibration_z_m=2.2\n'
         'camera_yaw_rad=.37\ncamera_pitch_rad=.21\ncamera_distance=29\n')
     viewer=private/'build/lidar_studio';shutil.copy2(args.viewer.resolve(),viewer)
     clouds=private/'sequence';clouds.mkdir()
@@ -32,6 +33,7 @@ def main():
         # A far return comes LAST at exactly the same direction. The depth
         # buffer must retain the 10 m return in the distance palette.
         points.extend([point(-120,0,2),point(-60,0,5),point(30,0,10),point(30,0,60),(0,0,0,.5)])
+        points.extend([point(0,0,10),point(180,0,2),point(-90,0,20),point(90,0,5),point(44.8,6,10)])
         (clouds/f'{frame:04d}.bin').write_bytes(b''.join(struct.pack('<4f',*p) for p in points))
     env=dict(os.environ,XDG_CONFIG_HOME=str(out/'settings'),LIDAR_VIEWER_UI_TRACE='1')
     saved=out/'settings/lidar_viewer/profiles/default.cfg'
@@ -42,9 +44,12 @@ def main():
         if not value:raise AssertionError(name)
     def save():
         c.chord('s')
-        return dict(line.split('=',1) for line in saved.read_text().splitlines() if '=' in line)
+        profile = saved if saved.exists() else default_profile
+        return dict(line.split('=',1) for line in profile.read_text().splitlines() if '=' in line)
     def view(prefs):
         return tuple(float(prefs['panorama_'+key]) for key in ['center_deg','elevation_deg','horizontal_fov','vertical_fov'])
+    def color_close(pixel,expected):
+        return all(abs(channel-target)<=5 for channel,target in zip(pixel,expected))
     def wait_for_canvas(process, log_path):
         deadline = time.monotonic() + 20
         while not (window := x.viewer_window()):
@@ -67,9 +72,11 @@ def main():
                 prefs=save()
                 if run==1:
                     check('panorama_navigation_restored_on_launch',view(prefs)==last_view and prefs['projection_mode']=='panorama')
+                    check('four_views_restored_on_launch',prefs['panorama_four_views']=='1')
                     capture(x,window,out/'05_restored.png')
                     process.terminate();process.wait(timeout=5);process=None;break
-                check('cli_and_auto_fit_use_sensor_elevation',prefs['projection_mode']=='panorama' and abs(view(prefs)[1]+2.5)<.01 and abs(view(prefs)[3]-39)<.01)
+                check('cli_and_auto_fit_use_sensor_elevation',prefs['projection_mode']=='panorama' and
+                      prefs['panorama_four_views']=='0' and abs(view(prefs)[1]+2.5)<.01 and abs(view(prefs)[3]-39)<.01)
                 image=capture(x,window,out/'01_distance.png')
                 # ComputeUiLayout at 1600 x 960: canvas (352,72,1232,718).
                 def bearing_pixel(degrees):return round(352+1232*(.5+degrees/360))
@@ -77,12 +84,41 @@ def main():
                 pixel=image.getpixel((px,py))
                 expected = (50, 115, 147)  # Near-weighted distance colors at 10 m on the 0–80 m scale.
                 check('gpu_projection_undoes_alignment_and_keeps_nearest_return',
-                      all(abs(channel - target) <= 5 for channel, target in zip(pixel, expected)))
+                      color_close(pixel,expected))
                 greens=[image.getpixel((bearing_pixel(angle),py))[1] for angle in (-120,-60,30)]
                 check('near_distances_are_bright_and_distinct',
                       greens[0]>=80 and greens[1]-greens[0]>=8 and greens[2]-greens[1]>=12)
                 still = capture(x, window, out/'01_paused.png')
                 check('repeated_paint_preserves_paused_pixels', changed_pixels(image, still, (500,220,1500,730)) == 0)
+
+                c.click('panorama_four_views')
+                sectors=capture(x,window,out/'07_four_views.png')
+                left_center,right_center=660,1276
+                def sector_y(top,elevation=0):
+                    return round(top+359*(.5-(elevation+2.5)/39))
+                top,bottom=sector_y(72),sector_y(431)
+                front=(left_center,top);rear=(right_center,top)
+                left=(left_center,bottom);right=(right_center,bottom)
+                check('four_views_route_all_directions_to_their_centers',
+                      color_close(sectors.getpixel(front),expected) and
+                      color_close(sectors.getpixel(rear),image.getpixel((bearing_pixel(-120),py))) and
+                      color_close(sectors.getpixel(left),image.getpixel((bearing_pixel(-90),py))) and
+                      color_close(sectors.getpixel(right),image.getpixel((bearing_pixel(-60),py))))
+                seam_y=sector_y(72,6)
+                check('point_sprite_is_clipped_at_the_quadrant_boundary',
+                      color_close(sectors.getpixel((966,seam_y)),expected) and
+                      not color_close(sectors.getpixel((969,seam_y)),expected))
+                c.click('tab_Align');c.enter('##Yaw',90)
+                rotated=capture(x,window,out/'08_four_views_yaw.png')
+                check('positive_yaw_moves_sensor_front_to_the_left_pane',
+                      color_close(rotated.getpixel(left),expected) and
+                      color_close(rotated.getpixel(front),sectors.getpixel(right)))
+                c.click('panorama_four_views')
+                rotated=capture(x,window,out/'09_continuous_yaw.png')
+                check('positive_yaw_also_rotates_the_continuous_panorama',
+                      color_close(rotated.getpixel((bearing_pixel(-90),py)),expected) and
+                      color_close(rotated.getpixel((bearing_pixel(0),py)),sectors.getpixel(right)))
+                c.enter('##Yaw',0);c.click('tab_View')
                 c.click('panorama_color');x.key(window,'End');x.key(window,'Return');time.sleep(.2)
                 colored=capture(x,window,out/'02_point_colors.png');p=colored.getpixel((px,py))
                 check('existing_point_colors_are_available',min(p[:3])>170)
@@ -93,6 +129,22 @@ def main():
                 check('drag_pans_the_panorama',view(moved)!=view(zoom))
                 moved_image = capture(x, window, out/'02_panned.png')
                 check('navigation_repaints_the_cloud', changed_pixels(image, moved_image, (500,220,1500,730)) > 500)
+                c.click('panorama_four_views')
+                for y in (190,549):
+                    before_zoom=view(save())
+                    x.wheel(window,660,y,1);time.sleep(.2)
+                    after_zoom=view(save())
+                    pane_y=(y-72)%359
+                    anchor=lambda camera: camera[1]+(.5-pane_y/359)*camera[3]
+                    check(f'elevation_zoom_anchors_in_pane_at_y_{y}',
+                          after_zoom[3]<before_zoom[3] and abs(anchor(before_zoom)-anchor(after_zoom))<.02)
+                c.click('panorama_reset')
+                c.click('panorama_four_views')
+                unwrapped=view(save())
+                check('four_view_zoom_and_fit_preserve_continuous_horizontal_bookmark',
+                      unwrapped[0]==view(moved)[0] and unwrapped[2]==view(moved)[2])
+                # Both layouts share elevation settings while 360 keeps its own bearing controls.
+                moved=save()
                 x.key(window,'Right');time.sleep(.3);next_frame=save()
                 check('next_frame_keeps_panorama_view',view(next_frame)==view(moved))
                 c.click('camera_3D');three=save()
@@ -106,14 +158,21 @@ def main():
                 x.key(window,'space');first=capture(x,window,out/'03_playing.png');time.sleep(.35)
                 second=capture(x,window,out/'04_playing_later.png');x.key(window,'space')
                 check('panorama_playback_continues',changed_pixels(first,second,(500,220,1500,730))>500)
+                c.click('panorama_four_views')
                 last_view=view(save())
                 process.terminate();process.wait(timeout=5);process=None;window=None
         # Dataset files already store their chosen coordinate space. A CLI
         # open must not subtract the floor before the spherical projection.
         samples = private/'below_sensor.npy'
         bearings = np.deg2rad(np.arange(360))
-        np.save(samples, np.column_stack((12*np.cos(bearings), 12*np.sin(bearings),
-                                        np.full(360, -2), np.full(360, .5))).astype('<f4'))
+        ring = np.column_stack((12*np.cos(bearings),12*np.sin(bearings),np.full(360,-2),np.full(360,.5)))
+        np.save(samples,np.vstack((ring,[2,0,-1/3,.5])).astype('<f4'))
+        dataset_profile=private/'config/profiles/dataset.cfg'
+        with dataset_profile.open('a') as profile:
+            profile.write('\ncalibration_yaw_deg=90\n')
+        dataset_saved=saved.with_name('dataset.cfg')
+        dataset_saved.parent.mkdir(parents=True,exist_ok=True)
+        dataset_saved.write_text('calibration_yaw_deg=90\n')
         dataset_log = out/'viewer-dataset.log'
         with dataset_log.open('wb') as log:
             process = subprocess.Popen([str(viewer), str(samples), '--point-review', '--panorama'],
@@ -123,6 +182,8 @@ def main():
             check('npy_points_keep_stored_elevation_on_cli_open',
                   sum(abs(r-45)<=5 and abs(g-121)<=5 and abs(b-145)<=5
                       for r,g,b in scan.crop((890, 429, 1050, 433)).getdata()) > 60)
+            check('stored_dataset_coordinates_ignore_sensor_yaw',
+                  any(color_close(pixel,(90,89,151)) for pixel in scan.crop((966,429,971,433)).getdata()))
             process.terminate();process.wait(timeout=5);process=None;window=None
         check('original_profiles_unchanged',settings_inventory(repo)==before);result['status']='passed'
     except Exception as error:

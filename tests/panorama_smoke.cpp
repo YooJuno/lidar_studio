@@ -47,6 +47,26 @@ void TestBoxProjection()
 
   view = PanoramaView{};
   view.elevation_deg = 0;
+  view.horizontal_fov = 90;
+  const auto diagonal = MeasurePanoramaBox(BoxCorners({9, -11, -1}, {11, -9, 1}), {10, -10, 0});
+  Check(diagonal.has_value(), "Could not measure a box spanning two sectors");
+  const auto front_edge = ProjectPanoramaBox(view, *diagonal);
+  view.center_deg = kPanoramaSectors[1].bearing_deg;
+  const auto right_edge = ProjectPanoramaBox(view, *diagonal);
+  Check(front_edge.count == 1 && front_edge.rects[0].left < 1 && front_edge.rects[0].right > 1 &&
+    right_edge.count == 1 && right_edge.rects[0].left < 0 && right_edge.rects[0].right > 0,
+    "A box spanning the front/right boundary did not project into both panes");
+  view.center_deg = kPanoramaSectors[3].bearing_deg;
+  const auto aligned_left = ProjectPanoramaBox(PanoramaSensorView(view, 90), front, {10, 0, 0});
+  Check(aligned_left.count == 1 && Near((aligned_left.rects[0].left+aligned_left.rects[0].right)*.5f,.5f),
+    "Positive Align yaw did not move the sensor-forward box to the left pane");
+  view.center_deg = kPanoramaSectors[2].bearing_deg;
+  const auto rear_pane = ProjectPanoramaBox(view, rear, {-10, 0, 0});
+  Check(rear_pane.count == 1 && Near((rear_pane.rects[0].left+rear_pane.rects[0].right)*.5f,.5f),
+    "The two edges of a rear box did not reunite in the rear pane");
+
+  view = PanoramaView{};
+  view.elevation_deg = 0;
   view.horizontal_fov = 20;
   view.vertical_fov = 8;
   const auto cut = ProjectPanoramaBox(view, BoxCorners({9, 1.35f, -1}, {11, 2.45f, 1}), {10, 1.9f, 0});
@@ -97,6 +117,14 @@ int main()
   Check(Near(WrapDegrees(bearing-view.center_deg),x*view.horizontal_fov*.5f));
   Check(Near(elevation-view.elevation_deg,y*view.vertical_fov*.5f));
   PanPanorama(view,3,0);Check(std::abs(view.center_deg)<=180);
+  const float saved_center=view.center_deg,saved_width=view.horizontal_fov;
+  view.four_views=true;
+  PanPanorama(view,.1f,.1f);
+  ZoomPanorama(view,.5f,.8f,.3f);
+  FitPanorama(view,scan,2.3f);
+  Check(Near(view.center_deg,saved_center) && Near(view.horizontal_fov,saved_width),
+    "Four views changed the horizontal bookmark");
+  view.four_views=false;
   Check(Near(WrapDegrees(-179-179),2)); // Zoom and pan across the rear seam.
   Check(Near(WrapDegrees(179-(-179)),-2));
   for(int i=0;i<100;++i) ZoomPanorama(view,.1f,0,0);

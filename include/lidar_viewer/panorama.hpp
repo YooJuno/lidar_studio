@@ -10,7 +10,7 @@
 
 namespace lidar_viewer
 {
-// Spherical range view: front in the middle, sensor +Y to the left.
+// Spherical range view: front in the middle, +Y to the left.
 // Uses measured elevation, never an invented laser/ring ID. No sensor model
 // or uniform vertical channel spacing is assumed.
 struct PanoramaView
@@ -19,9 +19,33 @@ struct PanoramaView
   float range_max{80};
   int color_mode{0}; // Distance / existing point colors.
   bool initialized{false};
+  bool four_views{false};
 };
+
+struct PanoramaSector
+{
+  const char * name;
+  float bearing_deg;
+  bool right, lower;
+};
+
+// Bearing order matches the point shader's 90-degree sector assignment.
+inline constexpr std::array<PanoramaSector, 4> kPanoramaSectors{{
+  {"Front", 0, false, false}, {"Right", 90, true, true},
+  {"Rear", 180, true, false}, {"Left", -90, false, true},
+}};
+
 struct PanoramaAngles {float bearing, elevation, range;};
 inline float WrapDegrees(float angle) {return std::remainder(angle,360.f);}
+
+// Positive Align yaw rotates +X toward +Y, decreasing screen bearing.
+// Shift the view center the other way when projecting original sensor points.
+inline PanoramaView PanoramaSensorView(PanoramaView view, float yaw_deg)
+{
+  view.center_deg = WrapDegrees(view.center_deg + yaw_deg);
+  return view;
+}
+
 inline std::optional<PanoramaAngles> SensorAngles(Vec3 point)
 {
   if(!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z)) return {};
@@ -39,17 +63,13 @@ struct PanoramaBoxProjection
   std::size_t count{};
 };
 
-inline PanoramaBoxProjection ProjectPanoramaBox(const PanoramaView & view,
+struct PanoramaBoxAngles {float bearing, left, right, low, high;};
+
+inline std::optional<PanoramaBoxAngles> MeasurePanoramaBox(
   const std::array<Vec3, 8> & sensor_corners, Vec3 sensor_center)
 {
   const auto center = SensorAngles(sensor_center);
-  if (!center || (sensor_center.x == 0 && sensor_center.y == 0) ||
-    !std::isfinite(view.center_deg) || !std::isfinite(view.elevation_deg) ||
-    !(view.horizontal_fov >= 2 && view.horizontal_fov <= 360) ||
-    !(view.vertical_fov >= 2 && view.vertical_fov <= 180))
-  {
-    return {};
-  }
+  if (!center || (sensor_center.x == 0 && sensor_center.y == 0)) return {};
 
   float left = 180, right = -180, low = 90, high = -90;
   for (const auto & corner : sensor_corners) {
@@ -86,20 +106,35 @@ inline PanoramaBoxProjection ProjectPanoramaBox(const PanoramaView & view,
     }
   }
 
-  const float top = .5f - (high - view.elevation_deg) / view.vertical_fov;
-  const float bottom = .5f - (low - view.elevation_deg) / view.vertical_fov;
+  return PanoramaBoxAngles{center->bearing, left, right, low, high};
+}
+
+inline PanoramaBoxProjection ProjectPanoramaBox(const PanoramaView & view, const PanoramaBoxAngles & box)
+{
+  if (!std::isfinite(view.center_deg) || !std::isfinite(view.elevation_deg) ||
+    !(view.horizontal_fov >= 2 && view.horizontal_fov <= 360) ||
+    !(view.vertical_fov >= 2 && view.vertical_fov <= 180)) return {};
+  const float top = .5f - (box.high - view.elevation_deg) / view.vertical_fov;
+  const float bottom = .5f - (box.low - view.elevation_deg) / view.vertical_fov;
   if (top >= bottom || top >= 1 || bottom <= 0) return {};
-  const float offset = WrapDegrees(center->bearing - view.center_deg);
+  const float offset = WrapDegrees(box.bearing - view.center_deg);
   PanoramaBoxProjection result;
   for (const float turn : {-360.f, 0.f, 360.f}) {
-    const float x_min = .5f + (left + offset + turn) / view.horizontal_fov;
-    const float x_max = .5f + (right + offset + turn) / view.horizontal_fov;
+    const float x_min = .5f + (box.left + offset + turn) / view.horizontal_fov;
+    const float x_max = .5f + (box.right + offset + turn) / view.horizontal_fov;
     // A span below 180 degrees can intersect a 360-degree view at most twice.
     if (x_min < 1 && x_max > 0 && x_min < x_max) {
       result.rects[result.count++] = {x_min, top, x_max, bottom};
     }
   }
   return result;
+}
+
+inline PanoramaBoxProjection ProjectPanoramaBox(const PanoramaView & view,
+  const std::array<Vec3, 8> & sensor_corners, Vec3 sensor_center)
+{
+  const auto box = MeasurePanoramaBox(sensor_corners, sensor_center);
+  return box ? ProjectPanoramaBox(view, *box) : PanoramaBoxProjection{};
 }
 
 inline void ClampPanorama(PanoramaView & view)
@@ -126,20 +161,20 @@ inline void FitPanorama(PanoramaView & view,const std::vector<KittiPoint> & poin
   if(lowest>highest) return;
   const float low=static_cast<float>(std::asin(std::clamp(lowest,-1.,1.))*180/kPi);
   const float high=static_cast<float>(std::asin(std::clamp(highest,-1.,1.))*180/kPi);
-  view.center_deg=0;view.horizontal_fov=360;
+  if (!view.four_views) {view.center_deg=0;view.horizontal_fov=360;}
   view.elevation_deg=(low+high)*.5f;
   view.vertical_fov=std::clamp(high-low+4.f,6.f,180.f);
   view.initialized=true;ClampPanorama(view);
 }
 inline void PanPanorama(PanoramaView & view,float dx_fraction,float dy_fraction)
 {
-  view.center_deg-=dx_fraction*view.horizontal_fov;
+  if (!view.four_views) view.center_deg-=dx_fraction*view.horizontal_fov;
   view.elevation_deg+=dy_fraction*view.vertical_fov;ClampPanorama(view);
 }
 inline void ZoomPanorama(PanoramaView & view,float factor,float x_ndc,float y_ndc)
 {
   const float h=view.horizontal_fov,v=view.vertical_fov;
-  view.horizontal_fov=std::clamp(h*factor,2.f,360.f);
+  if (!view.four_views) view.horizontal_fov=std::clamp(h*factor,2.f,360.f);
   view.vertical_fov=std::clamp(v*factor,2.f,180.f);
   view.center_deg+=x_ndc*(h-view.horizontal_fov)*.5f;
   view.elevation_deg+=y_ndc*(v-view.vertical_fov)*.5f;ClampPanorama(view);

@@ -24,6 +24,8 @@ struct PanoramaLayerKey
   std::size_t first_point, point_count;
   int color_mode;
   bool light_theme;
+  bool four_views;
+  float yaw_deg;
   std::array<float, 4> view, appearance;
   std::array<float, 9> sensor_rotation;
   std::array<float, 3> sensor_translation;
@@ -31,7 +33,7 @@ struct PanoramaLayerKey
   auto Values() const
   {
     return std::tie(canvas.x, canvas.y, canvas.width, canvas.height, vao, upload_revision,
-      first_point, point_count, color_mode, light_theme, view, appearance, sensor_rotation,
+      first_point, point_count, color_mode, light_theme, four_views, yaw_deg, view, appearance, sensor_rotation,
       sensor_translation);
   }
 };

@@ -2540,6 +2540,7 @@ void SaveSettings(ViewerState & state)
   out<<"panorama_center_deg="<<panorama.center_deg<<'\n'<<"panorama_elevation_deg="<<panorama.elevation_deg<<'\n'
     <<"panorama_horizontal_fov="<<panorama.horizontal_fov<<'\n'<<"panorama_vertical_fov="<<panorama.vertical_fov<<'\n'
     <<"panorama_range_max="<<panorama.range_max<<'\n'<<"panorama_color_mode="<<panorama.color_mode<<'\n'
+    <<"panorama_four_views="<<panorama.four_views<<'\n'
     <<"panorama_valid="<<panorama.initialized<<'\n';
   out << "camera_target_x=" << camera_snapshot.target.x << '\n';
   out << "camera_target_y=" << camera_snapshot.target.y << '\n';
@@ -2709,6 +2710,7 @@ void LoadSettingsFile(ViewerState & state, const fs::path & path)
       } else if(key=="panorama_vertical_fov") {state.camera.panorama.vertical_fov=std::clamp(ParseFiniteFloat(value),2.f,180.f);
       } else if(key=="panorama_range_max") {state.camera.panorama.range_max=std::clamp(ParseFiniteFloat(value),.1f,1000.f);
       } else if(key=="panorama_color_mode") {state.camera.panorama.color_mode=std::clamp(ParseStrictInt(value),0,1);
+      } else if(key=="panorama_four_views") {state.camera.panorama.four_views=ParseStrictInt(value)!=0;
       } else if(key=="panorama_valid") {state.camera.panorama.initialized=ParseStrictInt(value)!=0;
       } else if (key == "camera_target_x") {
         state.camera.target.x = ParseFiniteFloat(value);
@@ -3216,9 +3218,12 @@ void CursorCallback(GLFWwindow * window, double x, double y)
     2*lidar_viewer::TopViewHalfHeight(state->camera.distance)/std::max(state->ui_layout.viewport.h,1.f) :
     std::max(kPanBaseScale * state->camera.distance,0.01f);
   if(state->camera.projection_mode==CameraState::ProjectionMode::Panorama) {
-    if(state->camera.dragging_left || state->camera.dragging_right)
-      lidar_viewer::PanPanorama(state->camera.panorama,static_cast<float>(dx)/std::max(1.f,state->ui_layout.viewport.w),
-        static_cast<float>(dy)/std::max(1.f,state->ui_layout.viewport.h));
+    if(state->camera.dragging_left || state->camera.dragging_right) {
+      const auto & view=state->ui_layout.viewport;
+      const float pane_height=state->camera.panorama.four_views ? view.h*.5f : view.h;
+      lidar_viewer::PanPanorama(state->camera.panorama,static_cast<float>(dx)/std::max(1.f,view.w),
+        static_cast<float>(dy)/std::max(1.f,pane_height));
+    }
     return;
   }
   if (state->camera.dragging_left) {
@@ -3251,9 +3256,13 @@ void ScrollCallback(GLFWwindow * window, double, double yoffset)
   const auto distance=state->camera.distance*static_cast<float>(std::pow(0.9,yoffset));
   if(state->camera.projection_mode==CameraState::ProjectionMode::Panorama) {
     const auto & view=state->ui_layout.viewport;
+    const bool four_views=state->camera.panorama.four_views;
+    const float pane_height=four_views ? view.h*.5f : view.h;
+    const double y=state->camera.last_y-view.y;
+    const double pane_y=four_views && y>=pane_height ? y-pane_height : y;
     lidar_viewer::ZoomPanorama(state->camera.panorama,static_cast<float>(std::pow(.9,yoffset)),
       static_cast<float>(2*(state->camera.last_x-view.x)/std::max(view.w,1.f)-1),
-      static_cast<float>(1-2*(state->camera.last_y-view.y)/std::max(view.h,1.f)));
+      static_cast<float>(1-2*pane_y/std::max(pane_height,1.f)));
     return;
   }
   if (state->camera.projection_mode==CameraState::ProjectionMode::View2D) {
@@ -5120,22 +5129,69 @@ float PanoramaGridStep(float degrees_per_tick)
 
 void DrawPanoramaDetections(ImDrawList & draw, const ViewerState & state);
 
+float PanoramaYaw(const ViewerState & state)
+{
+  if (state.review_window || state.dataset_profile == "dataset" || state.DisplayedFrame().annotations) return 0;
+  return state.calibration.yaw_deg;
+}
+
+lidar_viewer::UiRect PanoramaPaneRect(lidar_viewer::UiRect canvas, const lidar_viewer::PanoramaSector & sector)
+{
+  canvas.w *= .5f;
+  canvas.h *= .5f;
+  if (sector.right) canvas.x += canvas.w;
+  if (sector.lower) canvas.y += canvas.h;
+  return canvas;
+}
+
+void DrawPanoramaSectors(ImDrawList & draw, const ViewerState & state)
+{
+  const auto & canvas = state.ui_layout.viewport;
+  const float scale = state.ui_layout.scale;
+  const auto & panorama = state.camera.panorama;
+  const ImU32 grid = ImGui::ColorConvertFloat4ToU32(ui::GridColor());
+  const ImU32 border = ImGui::GetColorU32(ImGuiCol_Border);
+  const ImU32 text = ImGui::GetColorU32(ImGuiCol_Text);
+  const ImU32 background = ImGui::ColorConvertFloat4ToU32(ui::OverlayBackground());
+  draw.AddLine({canvas.x+canvas.w*.5f,canvas.y}, {canvas.x+canvas.w*.5f,canvas.y+canvas.h}, border);
+  draw.AddLine({canvas.x,canvas.y+canvas.h*.5f}, {canvas.x+canvas.w,canvas.y+canvas.h*.5f}, border);
+  for (const auto & sector : lidar_viewer::kPanoramaSectors) {
+    const auto pane = PanoramaPaneRect(canvas,sector);
+    const float right = pane.x+pane.w, bottom = pane.y+pane.h;
+    const float title_y = pane.y+(!sector.lower && canvas.w>300*scale ? 55.f : 8.f)*scale;
+    const auto size = ImGui::CalcTextSize(sector.name);
+    draw.PushClipRect({pane.x,pane.y}, {right,bottom}, true);
+    if (state.grid_settings.enabled && title_y + size.y + 8*scale < bottom) {
+      const float center = pane.x+pane.w*.5f;
+      draw.AddLine({center,title_y+size.y+8*scale}, {center,bottom}, grid);
+      const float y = pane.y+pane.h*(.5f+panorama.elevation_deg/panorama.vertical_fov);
+      if (y > title_y+size.y+8*scale && y < bottom-8*scale)
+        draw.AddLine({pane.x,y}, {right,y}, grid);
+    }
+    draw.AddRectFilled({pane.x+7*scale,title_y}, {pane.x+size.x+19*scale,title_y+size.y+6*scale},
+      background, 4*scale);
+    draw.AddText({pane.x+13*scale,title_y+3*scale}, text, sector.name);
+    draw.PopClipRect();
+  }
+}
+
 void DrawPanoramaOverlay(ImDrawList & draw, const ViewerState & state)
 {
   const auto & view = state.ui_layout.viewport;
   const float scale = state.ui_layout.scale;
+  const auto & panorama = state.camera.panorama;
+  if (panorama.four_views) DrawPanoramaSectors(draw,state);
   if (view.w <= 300 * scale || view.h <= 150 * scale) {
     DrawPanoramaDetections(draw,state);
     return;
   }
-  const auto & panorama = state.camera.panorama;
   const float right = view.x + view.w;
   const float bottom = view.y + view.h;
   const ImU32 text_color = ImGui::GetColorU32(ImGuiCol_Text);
   const ImU32 background = ImGui::ColorConvertFloat4ToU32(ui::OverlayBackground());
   draw.PushClipRect({view.x, view.y}, {right, bottom}, true);
 
-  if (state.grid_settings.enabled) {
+  if (state.grid_settings.enabled && !panorama.four_views) {
     const ImU32 grid = ImGui::ColorConvertFloat4ToU32(ui::GridColor());
     const float axis_y = bottom - 25 * scale;
     draw.AddRectFilled({view.x, axis_y}, {right, bottom}, background);
@@ -5180,7 +5236,7 @@ void DrawPanoramaOverlay(ImDrawList & draw, const ViewerState & state)
 
   if (panorama.color_mode == 0) {
     const float x = right - 198 * scale;
-    const float y = view.y + 12 * scale;
+    const float y = view.w >= 475 * scale ? view.y + 12 * scale : bottom - 77 * scale;
     const float width = 180 * scale;
     draw.AddRectFilled({x - 7 * scale, y - 4 * scale}, {x + width + 7 * scale, y + 45 * scale},
       background, 4 * scale);
@@ -5296,8 +5352,8 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
         SectionTitle("Navigation");
         ImGui::Checkbox("Angle grid", &state.grid_settings.enabled);
         auto & p = state.camera.panorama;
-        ImGui::TextDisabled("%.0f° wide  /  %.1f° high", p.horizontal_fov, p.vertical_fov);
-        ImGui::TextDisabled("Drag to pan  |  Scroll to zoom");
+        ImGui::TextDisabled("%.0f° wide  /  %.1f° high", p.four_views ? 90.f : p.horizontal_fov, p.vertical_fov);
+        ImGui::TextDisabled("%s",p.four_views ? "Drag vertically  |  Scroll to zoom" : "Drag to pan  |  Scroll to zoom");
         if (ImGui::Button("Fit scan [F]", {-1, 0})) ResetCameraToFrame(state);
         TraceUi("panorama_reset");
         if(ImGui::CollapsingHeader("Vertical field of view")) {
@@ -6037,21 +6093,27 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{6*s,6*s});
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{5*s,0});
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{6*s,5*s});
-    BeginPanel("Canvas tools",{view.x+12*s,view.y+10*s,std::min(view.w-24*s,179*s),42*s},false);
     const bool top=state.camera.projection_mode==CameraState::ProjectionMode::View2D;
     const bool panorama=state.camera.projection_mode==CameraState::ProjectionMode::Panorama;
-    const auto mode_button=[&](const char * label,bool selected) {
+    BeginPanel("Canvas tools",{view.x+12*s,view.y+10*s,std::min(view.w-24*s,(panorama ? 251 : 179)*s),42*s},false);
+    const auto mode_button=[&](const char * label,bool selected,float width,const char * trace) {
       ImGui::PushStyleColor(ImGuiCol_Button,selected ? ui::SelectionColor() : ImVec4{0,0,0,0});
-      const bool clicked=ImGui::Button(label,{std::string(label)=="Panorama" ? 86*s : 32*s,30*s});
-      TraceUi((std::string("camera_")+label).c_str());
+      const bool clicked=ImGui::Button(label,{width*s,30*s});
+      TraceUi(trace);
       ImGui::PopStyleColor();
       return clicked;
     };
-    if (mode_button("3D",!top && !panorama)) {SelectRoiTool(state,ViewerState::RoiTool::Navigate);SetProjectionMode(state,CameraState::ProjectionMode::View3D);}
+    if (mode_button("3D",!top && !panorama,32,"camera_3D")) {SelectRoiTool(state,ViewerState::RoiTool::Navigate);SetProjectionMode(state,CameraState::ProjectionMode::View3D);}
     ImGui::SameLine();
-    if (mode_button("2D",top)) SetProjectionMode(state,CameraState::ProjectionMode::View2D);
+    if (mode_button("2D",top,32,"camera_2D")) SetProjectionMode(state,CameraState::ProjectionMode::View2D);
     ImGui::SameLine();
-    if(mode_button("Panorama",panorama)) {SelectRoiTool(state,ViewerState::RoiTool::Navigate);SetProjectionMode(state,CameraState::ProjectionMode::Panorama);}
+    if (mode_button("Panorama",panorama,86,"camera_Panorama")) {SelectRoiTool(state,ViewerState::RoiTool::Navigate);SetProjectionMode(state,CameraState::ProjectionMode::Panorama);}
+    if (panorama) {
+      ImGui::SameLine(0,12*s);
+      auto & four_views=state.camera.panorama.four_views;
+      if (mode_button("4 views",four_views,67,"panorama_four_views")) four_views=!four_views;
+      Tip("Split the panorama into Front, Rear, Left and Right. Click again for one view.");
+    }
     ImGui::End();ImGui::PopStyleVar(3);
   }
   auto * draw=ImGui::GetBackgroundDrawList();
@@ -6134,7 +6196,8 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
   if (has_input && state.ground_removal_enabled && state.ground_removed_count>0 &&
       state.ground_view != ViewerState::GroundView::Obstacles) {
     const float x = view.x + 18 * s;
-    const float y = view.y + view.h - (panorama && state.grid_settings.enabled ? 43 : 18) * s;
+    const float y = view.y + view.h -
+      (panorama && !state.camera.panorama.four_views && state.grid_settings.enabled ? 43 : 18) * s;
     const ImU32 ground_color = panorama ? lidar_viewer::rendering::kPanoramaGroundColor : IM_COL32(255, 75, 65, 255);
     draw->AddCircleFilled({x, y}, 4 * s, ground_color);
     draw->AddText({x + 12 * s, y - 8 * s}, muted, "Ground");
@@ -6351,7 +6414,7 @@ void RenderDatasetBoxes(const ViewerState & state,const Mat4 & mvp)
 
 void DrawDetectionBadge(ImDrawList & draw, const ViewerState & state,
   const lidar_viewer::algorithms::Detection & detection, const lidar_viewer::ObjectTrack * track,
-  const ImVec4 & bounds, std::vector<ImVec4> & labels)
+  const lidar_viewer::UiRect & canvas, const ImVec4 & bounds, std::vector<ImVec4> & labels)
 {
   char text[160];
   const char * name = lidar_viewer::algorithms::DetectionClassName(detection.class_id);
@@ -6365,7 +6428,6 @@ void DrawDetectionBadge(ImDrawList & draw, const ViewerState & state,
       std::snprintf(text+length,sizeof(text)-length," | %.1f m/s",std::hypot(track->velocity.x,track->velocity.y));
     }
   } else std::snprintf(text,sizeof(text),"%s %.2f",name,detection.confidence);
-  const auto & canvas = state.ui_layout.viewport;
   const auto size = ImGui::CalcTextSize(text);
   const float scale = state.ui_layout.scale, pad_x = 7*scale, pad_y = 4*scale, gap = 6*scale;
   if (size.x+2*pad_x>canvas.w) return;
@@ -6395,41 +6457,62 @@ void DrawPanoramaDetections(ImDrawList & draw, const ViewerState & state)
   const auto & canvas = state.ui_layout.viewport;
   if (canvas.w<=0 || canvas.h<=0) return;
   const float scale = state.ui_layout.scale;
-  const auto screen = [&canvas](float x, float y) {
-    return ImVec2{canvas.x+x*canvas.w,canvas.y+y*canvas.h};
-  };
-  draw.PushClipRect(screen(0,0),screen(1,1),true);
-  std::vector<ImVec4> labels;
+  const float yaw = PanoramaYaw(state);
+  const auto & panorama = state.camera.panorama;
+  const auto & sectors = lidar_viewer::kPanoramaSectors;
+  const auto pane_count = panorama.four_views ? sectors.size() : 1;
+  std::array<lidar_viewer::UiRect, 4> panes;
+  std::array<lidar_viewer::PanoramaView, 4> projections;
+  std::array<std::vector<ImVec4>, 4> labels;
+  for (std::size_t i = 0; i < pane_count; ++i) {
+    auto view = panorama;
+    panes[i] = canvas;
+    if (panorama.four_views) {
+      view.center_deg = sectors[i].bearing_deg;
+      view.horizontal_fov = 90;
+      panes[i] = PanoramaPaneRect(canvas,sectors[i]);
+    }
+    projections[i] = lidar_viewer::PanoramaSensorView(view,yaw);
+  }
   for (std::size_t index=0;index<state.detections.size();++index) {
     const auto & detection = state.detections[index];
     const auto * track = index<state.visible_tracks.size() && state.visible_tracks[index].id ?
       &state.visible_tracks[index] : nullptr;
     auto corners = ObjectBoxCorners(detection.bounds,detection.oriented_bounds);
     const auto center = (corners.front()+corners.back())*.5f;
-    // Match the point shader's inverse alignment, including the sensor origin.
+    // Measure in sensor coordinates once and project into the yaw-aligned panes.
     for (auto & corner:corners) corner=state.roi_frame.InverseTransform(corner);
-    const auto projection = lidar_viewer::ProjectPanoramaBox(state.camera.panorama,corners,
-      state.roi_frame.InverseTransform(center));
+    const auto angles = lidar_viewer::MeasurePanoramaBox(corners,state.roi_frame.InverseTransform(center));
+    if (!angles) continue;
     auto color = DetectionClassColors(detection.class_id).second;
     if (track && track->predicted) color.a *= .75f;
     const auto accent = ImGui::ColorConvertFloat4ToU32({color.r,color.g,color.b,color.a});
-    float widest = 0;
-    ImVec4 label_bounds{};
-    for (std::size_t i=0;i<projection.count;++i) {
-      const auto & rect = projection.rects[i];
-      const auto a = screen(rect.left,rect.top), b = screen(rect.right,rect.bottom);
-      draw.AddRect(a,b,IM_COL32(0,0,0,150),0,0,3*scale);
-      draw.AddRect(a,b,accent,0,0,1.5f*scale);
-      const auto visible_min = screen(std::max(0.f,rect.left),std::max(0.f,rect.top));
-      const auto visible_max = screen(std::min(1.f,rect.right),std::min(1.f,rect.bottom));
-      if (visible_max.x-visible_min.x>widest) {
-        widest = visible_max.x-visible_min.x;
-        label_bounds = {visible_min.x,visible_min.y,visible_max.x,visible_max.y};
+    for (std::size_t pane_index = 0; pane_index < pane_count; ++pane_index) {
+      const auto projection = lidar_viewer::ProjectPanoramaBox(projections[pane_index],*angles);
+      if (!projection.count) continue;
+      const auto & pane = panes[pane_index];
+      const auto screen = [&pane](float x, float y) {
+        return ImVec2{pane.x+x*pane.w,pane.y+y*pane.h};
+      };
+      draw.PushClipRect(screen(0,0),screen(1,1),true);
+      float widest = 0;
+      ImVec4 label_bounds{};
+      for (std::size_t i=0;i<projection.count;++i) {
+        const auto & rect = projection.rects[i];
+        const auto a = screen(rect.left,rect.top), b = screen(rect.right,rect.bottom);
+        draw.AddRect(a,b,IM_COL32(0,0,0,150),0,0,3*scale);
+        draw.AddRect(a,b,accent,0,0,1.5f*scale);
+        const auto visible_min = screen(std::max(0.f,rect.left),std::max(0.f,rect.top));
+        const auto visible_max = screen(std::min(1.f,rect.right),std::min(1.f,rect.bottom));
+        if (visible_max.x-visible_min.x>widest) {
+          widest = visible_max.x-visible_min.x;
+          label_bounds = {visible_min.x,visible_min.y,visible_max.x,visible_max.y};
+        }
       }
+      if (widest>0) DrawDetectionBadge(draw,state,detection,track,pane,label_bounds,labels[pane_index]);
+      draw.PopClipRect();
     }
-    if (widest>0) DrawDetectionBadge(draw,state,detection,track,label_bounds,labels);
   }
-  draw.PopClipRect();
 }
 
 void RenderDetectionLabels(const ViewerState & state,const Mat4 & mvp)
@@ -6470,7 +6553,7 @@ void RenderDetectionLabels(const ViewerState & state,const Mat4 & mvp)
     }
     // In a top view, projecting the box's 3D top-center still lands in its
     // middle. Anchor outside the complete projected silhouette instead.
-    if (left<=right) DrawDetectionBadge(*draw,state,detection,track,{left,top,right,bottom},labels);
+    if (left<=right) DrawDetectionBadge(*draw,state,detection,track,canvas,{left,top,right,bottom},labels);
   }
   draw->PopClipRect();
 }
@@ -6589,7 +6672,7 @@ int RunViewer(int argc, char ** argv)
                   << "--imu-level: gravity-align roll/pitch using recorded IMU and a known mount rotation.\n"
                   << "--imu-topic: select an IMU topic; otherwise choose one from recorded topics.\n"
                   << "--2d: open top view; right-drag or Q/E rotates, left-drag pans.\n"
-                  << "--panorama: open a 360-degree sensor range view; drag to pan, wheel to zoom, F to reset.\n"
+                  << "--panorama: open the LiDAR range view with a 4 views option in the toolbar.\n"
                   << "--detect: enable the detection model selected in the profile.\n"
                   << "--inspect: index and load the first frame without opening a window.\n"
                   << "ROS 2 bag backend: " << (RosbagInputAvailable() ? "enabled" : "not built") << '\n';
@@ -6936,6 +7019,9 @@ int RunViewer(int argc, char ** argv)
     const GLint max_height_loc = glGetUniformLocation(program, "u_max_height");
     const GLint panorama_loc=glGetUniformLocation(program,"u_panorama");
     const GLint panorama_view_loc=glGetUniformLocation(program,"u_panorama_view");
+    const GLint panorama_four_views_loc=glGetUniformLocation(program,"u_panorama_four_views");
+    const GLint panorama_yaw_loc=glGetUniformLocation(program,"u_panorama_yaw");
+    const GLint panorama_split_loc=glGetUniformLocation(program,"u_panorama_split");
     const GLint sensor_rotation_loc=glGetUniformLocation(program,"u_sensor_rotation");
     const GLint sensor_translation_loc=glGetUniformLocation(program,"u_sensor_translation");
     const GLint range_max_loc=glGetUniformLocation(program,"u_range_max");
@@ -7060,13 +7146,14 @@ int RunViewer(int argc, char ** argv)
         ? 3 : state.color_mode;
       const lidar_viewer::PanoramaCanvas bounds{canvas_x, canvas_y, canvas_w, canvas_h};
       const auto & sensor_translation = state.roi_frame.translation;
+      const float panorama_yaw = panorama ? PanoramaYaw(state) : 0.f;
       using Paint = lidar_viewer::PanoramaRenderCache::Paint;
       Paint paint = Paint::Draw;
       if (!panorama) {
         panorama_cache.Release();
       } else if (panorama_cache.CanReuse(bounds, fb_width, fb_height, visible.count)) {
         paint = panorama_cache.Prepare({bounds, state.vao, state.point_upload_revision,
-          visible.first, visible.count, color_mode, ui::IsLight(),
+          visible.first, visible.count, color_mode, ui::IsLight(), p.four_views, panorama_yaw,
           {p.center_deg, p.elevation_deg, p.horizontal_fov, p.vertical_fov},
           {state.camera.point_size, color_mode == 4 ? p.range_max : 0,
            color_mode == 1 ? state.height_color_min : 0, color_mode == 1 ? state.height_color_max : 0},
@@ -7087,6 +7174,9 @@ int RunViewer(int argc, char ** argv)
         Mat4 mvp;
         if (panorama) {
           glUniform4f(panorama_view_loc,p.center_deg,p.elevation_deg,p.horizontal_fov,p.vertical_fov);
+          glUniform1i(panorama_four_views_loc,p.four_views);
+          glUniform1f(panorama_yaw_loc,panorama_yaw);
+          if (p.four_views) glUniform2f(panorama_split_loc,canvas_x+canvas_w*.5f,canvas_y+canvas_h*.5f);
           glUniformMatrix3fv(sensor_rotation_loc,1,GL_TRUE,state.roi_frame.rotation.data());
           glUniform3f(sensor_translation_loc,sensor_translation.x,sensor_translation.y,sensor_translation.z);
           glUniform1f(range_max_loc,p.range_max);
