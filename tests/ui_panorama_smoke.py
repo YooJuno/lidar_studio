@@ -30,8 +30,8 @@ def main():
         points=[point(column*360/1024-180,-20+ring*35/63,35+8*math.sin(column*.025)+frame)
                 for ring in range(64) for column in range(1024)]
         # A far return comes LAST at exactly the same direction. The depth
-        # buffer must retain the purple near return in the distance palette.
-        points.extend([point(30,0,10),point(30,0,60),(0,0,0,.5)])
+        # buffer must retain the 10 m return in the distance palette.
+        points.extend([point(-120,0,2),point(-60,0,5),point(30,0,10),point(30,0,60),(0,0,0,.5)])
         (clouds/f'{frame:04d}.bin').write_bytes(b''.join(struct.pack('<4f',*p) for p in points))
     env=dict(os.environ,XDG_CONFIG_HOME=str(out/'settings'),LIDAR_VIEWER_UI_TRACE='1')
     saved=out/'settings/lidar_viewer/profiles/default.cfg'
@@ -72,11 +72,15 @@ def main():
                 check('cli_and_auto_fit_use_sensor_elevation',prefs['projection_mode']=='panorama' and abs(view(prefs)[1]+2.5)<.01 and abs(view(prefs)[3]-39)<.01)
                 image=capture(x,window,out/'01_distance.png')
                 # ComputeUiLayout at 1600 x 960: canvas (352,72,1232,718).
-                px=round(352+1232*(.5+30/360));py=round(72+718*(.5-2.5/39))
+                def bearing_pixel(degrees):return round(352+1232*(.5+degrees/360))
+                px=bearing_pixel(30);py=round(72+718*(.5-2.5/39))
                 pixel=image.getpixel((px,py))
-                expected = (71, 44, 123)  # Viridis at 10 m on the 0–80 m scale.
+                expected = (50, 115, 147)  # Near-weighted distance colors at 10 m on the 0–80 m scale.
                 check('gpu_projection_undoes_alignment_and_keeps_nearest_return',
                       all(abs(channel - target) <= 5 for channel, target in zip(pixel, expected)))
+                greens=[image.getpixel((bearing_pixel(angle),py))[1] for angle in (-120,-60,30)]
+                check('near_distances_are_bright_and_distinct',
+                      greens[0]>=80 and greens[1]-greens[0]>=8 and greens[2]-greens[1]>=12)
                 still = capture(x, window, out/'01_paused.png')
                 check('repeated_paint_preserves_paused_pixels', changed_pixels(image, still, (500,220,1500,730)) == 0)
                 c.click('panorama_color');x.key(window,'End');x.key(window,'Return');time.sleep(.2)
@@ -117,8 +121,8 @@ def main():
             window = wait_for_canvas(process, dataset_log)
             scan = capture(x, window, out/'06_stored_elevation.png')
             check('npy_points_keep_stored_elevation_on_cli_open',
-                  sum(blue > 100 and blue > green + 35
-                      for _, green, blue in scan.crop((890, 429, 1050, 433)).getdata()) > 60)
+                  sum(abs(r-45)<=5 and abs(g-121)<=5 and abs(b-145)<=5
+                      for r,g,b in scan.crop((890, 429, 1050, 433)).getdata()) > 60)
             process.terminate();process.wait(timeout=5);process=None;window=None
         check('original_profiles_unchanged',settings_inventory(repo)==before);result['status']='passed'
     except Exception as error:

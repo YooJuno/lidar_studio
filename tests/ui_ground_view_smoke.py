@@ -92,10 +92,11 @@ def main():
             panorama_ground=capture(x11,window,output/'05_panorama_ground.png')
             select(2)
             panorama_obstacles=capture(x11,window,output/'06_panorama_obstacles.png')
-            def panorama_red(picture):
-                return sum(r>205 and g<70 and b<70 for r,g,b in picture.crop((385,135,1490,750)).convert('RGB').getdata())
+            def panorama_coral(picture):
+                return sum(abs(r-202)<=3 and abs(g-123)<=3 and abs(b-95)<=3
+                           for r,g,b in picture.crop((385,135,1490,750)).convert('RGB').getdata())
             check('distance_colored_panorama_highlights_classified_ground',
-                panorama_red(panorama_ground)>50 and panorama_red(panorama_obstacles)<panorama_red(panorama_ground)*.1)
+                panorama_coral(panorama_ground)>50 and panorama_coral(panorama_obstacles)<panorama_coral(panorama_ground)*.1)
             controls.click('camera_2D')
             select(0,'ground_method')
             select(0);save();original=inspect()

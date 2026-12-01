@@ -5179,21 +5179,26 @@ void DrawPanoramaOverlay(ImDrawList & draw, const ViewerState & state)
   DrawPanoramaDetections(draw,state);
 
   if (panorama.color_mode == 0) {
-    const float x = right - 158 * scale;
+    const float x = right - 198 * scale;
     const float y = view.y + 12 * scale;
-    const float width = 140 * scale;
-    draw.AddRectFilled({x - 7 * scale, y - 4 * scale}, {x + width + 7 * scale, y + 41 * scale},
+    const float width = 180 * scale;
+    draw.AddRectFilled({x - 7 * scale, y - 4 * scale}, {x + width + 7 * scale, y + 45 * scale},
       background, 4 * scale);
-    char upper[24];
-    std::snprintf(upper, sizeof(upper), "%.4g m", panorama.range_max);
-    draw.AddText({x, y}, text_color, "Distance");
-    draw.AddText({x, y + 22 * scale}, text_color, "0 m");
-    draw.AddText({x + width - ImGui::CalcTextSize(upper).x, y + 22 * scale}, text_color, upper);
+    draw.AddText({x, y}, text_color, "Distance (m)");
     const float step = width / (IM_ARRAYSIZE(kPanoramaRangeColors) - 1);
     for (int i = 0; i < IM_ARRAYSIZE(kPanoramaRangeColors) - 1; ++i) {
       const auto low = kPanoramaRangeColors[i], high = kPanoramaRangeColors[i + 1];
       draw.AddRectFilledMultiColor({x + i * step, y + 16 * scale}, {x + (i + 1) * step, y + 22 * scale},
         low, high, high, low);
+    }
+    for (const float fraction : {0.f, .25f, .5f, .75f, 1.f}) {
+      // Distance uses a square-root scale in the point shader.
+      char label[16];
+      std::snprintf(label,sizeof(label),"%.3g",panorama.range_max*fraction*fraction);
+      const float at = x + fraction*width;
+      const float text_width = ImGui::CalcTextSize(label).x;
+      draw.AddLine({at,y+22*scale},{at,y+26*scale},text_color);
+      draw.AddText({std::clamp(at-text_width*.5f,x,x+width-text_width),y+27*scale},text_color,label);
     }
   }
   draw.PopClipRect();
@@ -5270,7 +5275,7 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
           if (ImGui::InputFloat("##PanoramaRange", &range, 1, 10, "%.1f") && std::isfinite(range))
             camera.range_max = std::clamp(range, .1f, 1000.f);
           TraceUi("panorama_range");
-          Tip("Points beyond this distance use the last color on the scale.");
+          Tip("Nearby distances use more of the color scale. Points beyond this limit use the last color.");
         }
       } else {
         ImGui::Combo("##Color", &state.color_mode, "Intensity\0Height\0Uniform\0");
@@ -6130,7 +6135,8 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
       state.ground_view != ViewerState::GroundView::Obstacles) {
     const float x = view.x + 18 * s;
     const float y = view.y + view.h - (panorama && state.grid_settings.enabled ? 43 : 18) * s;
-    draw->AddCircleFilled({x, y}, 4 * s, IM_COL32(255, 75, 65, 255));
+    const ImU32 ground_color = panorama ? lidar_viewer::rendering::kPanoramaGroundColor : IM_COL32(255, 75, 65, 255);
+    draw->AddCircleFilled({x, y}, 4 * s, ground_color);
     draw->AddText({x + 12 * s, y - 8 * s}, muted, "Ground");
   }
   if (state.roi_tool==ViewerState::RoiTool::Draw) {
