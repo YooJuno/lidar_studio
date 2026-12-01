@@ -90,7 +90,7 @@ Expand-Archive -LiteralPath "$HOME\Downloads\2011_09_26_drive_0005_sync.zip" -De
   .\dataset\2011_09_26\2011_09_26_drive_0005_sync\velodyne_points\data --play
 ```
 
-You can also launch the app and use **Open… → Open file…** to select a single `.bin` scan. Opening the `data` folder on the command line loads the scan sequence for playback. **Point clouds** is the workspace for browsing exported samples and labels.
+You can also launch the app and use **Open… → Open file…** to select a single `.bin` scan. Opening the `data` folder on the command line loads the scan sequence for playback. Use **Samples** to browse exported samples and labels.
 
 ### 2. Explore the recording
 
@@ -112,7 +112,7 @@ The KITTI screenshots use the zero-based scan index **41**, file `0000000041.bin
 
 For the ground view, enable **FugSeg**, select **All points** and choose **Uniform** coloring in **View**. Classified ground is red. Camera position and grid settings can be adjusted independently.
 
-For the ROI view, choose **ROI → Display ROI**, draw a region around a vehicle in 2D and name it. Use **Export points…** to choose the coordinate system, class-name hint and output folder; use **Ctrl+E** for subsequent single-frame exports. Open the output folder in **Point clouds** to inspect the cropped samples.
+For the ROI view, choose **ROI → Display ROI**, draw a region around a vehicle in 2D and name it. Use **Export points…** to choose the coordinate system, class-name hint and output folder; use **Ctrl+E** for subsequent single-frame exports. Open the output folder in **Samples** to inspect the cropped points.
 
 ### 4. Try learned detection
 

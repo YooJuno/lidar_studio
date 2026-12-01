@@ -48,7 +48,7 @@ Background loading and analysis keep the interface usable. Separate **Ground avg
 Choose **Settings (gear) → Appearance → Light / Dark** to switch the entire
 interface and point-cloud canvas. Light mode uses a white canvas and contrasting
 point-label colors for inspection and figures. The choice is saved automatically
-and shared by Viewer, Point clouds and Train.
+and shared by **Scans**, **Samples** and **Train**.
 
 ## Demos
 
@@ -110,11 +110,11 @@ The core viewer and ground algorithms work without Python or a GPU. Detection an
 
 | Workspace | What to do |
 | --- | --- |
-| **Open / Viewer** | Open or drop a recording. Add a recordings folder to the source list, then play, pause or seek. |
+| **Scans** | Open or drop a recording, browse a recordings folder, or connect a live LiDAR through **Live**. |
 | **Align / Ground** | Adjust the scan's orientation and vertical offset, set the expected ground Z, and inspect the selected method's classification. |
 | **Objects** | Select learned detection or geometric clustering; adjust targets, confidence or cluster settings. |
 | **ROI** | Draw in 2D and edit directly on the canvas. Right-click a region for details, rename, duplicate or delete. |
-| **Point clouds** | Open a file or dataset folder, step through samples and inspect point labels or annotated boxes. Delete unwanted samples with undo support. |
+| **Samples** | Open a file or dataset folder, step through samples and inspect point labels or annotated boxes. Delete unwanted samples with undo support. |
 | **Train** | Connect labeled data to LitePT or CenterPoint/MMDetection3D training projects; configure parameters, check setup and monitor jobs. |
 
 **Space** play/pause · **←/→** previous/next · **Ctrl+O** open · **R** draw ROI · **Ctrl+E** export current ROI frame · **Ctrl+S** save profile

@@ -4607,7 +4607,7 @@ void BuildDatasetPanel(ViewerState & state)
 {
   const float s=state.ui_layout.scale;
   const auto root=CurrentDatasetRoot(state);
-  SectionTitle("Point clouds");
+  SectionTitle("Samples");
   if(!state.dataset_review_path[0]) {const auto path=root.u8string();if(path.size()<state.dataset_review_path.size()) std::copy(path.begin(),path.end(),state.dataset_review_path.begin());}
   ImGui::SetNextItemWidth(-1);
   if(ImGui::InputText("##DatasetPath",state.dataset_review_path.data(),state.dataset_review_path.size(),ImGuiInputTextFlags_EnterReturnsTrue)) {
@@ -4920,14 +4920,14 @@ void BuildViewerHeader(ViewerState & state, ViewerState & studio, bool dataset_i
 
   ImGui::SameLine(0, 2.f * gap);
   ImGui::BeginDisabled(state.review_window && !state.studio_parent);
-  if (action("##ViewerWorkspace", UiIcon::Cloud, "Viewer", !state.review_window, true) && state.studio_parent)
+  if (action("##ViewerWorkspace", UiIcon::Cloud, "Scans", !state.review_window, true) && state.studio_parent)
     state.studio_parent->review_active = false;
-  TraceUi("review_back");Tip("Recordings and live data. Return with playback and camera preserved.");
+  TraceUi("review_back");Tip("View LiDAR recordings and live scans.");
   ImGui::EndDisabled();
   ImGui::SameLine();
-  if (action("##PointsWorkspace", UiIcon::Eye, "Point clouds", state.review_window, true) && !state.review_window)
+  if (action("##PointsWorkspace", UiIcon::Eye, "Samples", state.review_window, true) && !state.review_window)
     state.open_point_review = true;
-  TraceUi("open_dataset");Tip("Browse point cloud files and labels in the same window.");
+  TraceUi("open_dataset");Tip("Review point cloud samples and labels.");
   ImGui::SameLine();
   if (action("##Training", UiIcon::Play, "Train", studio.open_training, true))
     studio.open_training = true;
@@ -4955,7 +4955,7 @@ void BuildViewerHeader(ViewerState & state, ViewerState & studio, bool dataset_i
         if (dataset_input) {
           shortcut("Delete", "Delete sample");
           shortcut("Ctrl+Z", "Restore sample");
-          shortcut("Escape", "Return to viewer");
+          if (state.studio_parent) shortcut("Escape", "Return to Scans");
         } else {
           shortcut("Ctrl+S", "Save profile");
           shortcut("Ctrl+E", "Export ROI points");
