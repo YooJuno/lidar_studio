@@ -98,27 +98,35 @@ GLuint CreatePointProgram()
         // depth buffer keeps the nearest return; no sort or CPU image copy.
         float bearing=(sensor.x==0.0 ? -90.0*sign(sensor.y) : -degrees(atan(sensor.y,sensor.x)))
           -u_panorama_yaw;
+        float delta;
+        if (u_panorama_four_views) {
+          // One instance per point goes to the closest heading. The other
+          // reaches the adjacent pane only within its angular coverage.
+          float angle=mod(bearing+45.0,360.0);
+          int sector=min(3,int(angle/90.0)); // Front, Right, Rear, Left.
+          delta=angle-45.0-90.0*float(sector);
+          if (gl_InstanceID==1) {
+            int side=delta<0.0 ? -1 : 1;
+            delta-=90.0*float(side);
+            if (abs(delta)>u_panorama_view.z*0.5) {
+              gl_Position=vec4(2,2,2,1);
+              return;
+            }
+            sector=(sector+side+4)%4;
+          }
+          v_panorama_pane=ivec2(int(sector==1 || sector==2),int(sector==0 || sector==2));
+        } else {
+          delta=mod(bearing-u_panorama_view.x+180.0,360.0)-180.0;
+        }
         float horizontal=length(sensor.xy);
         float elevation=horizontal==0.0 ? 90.0*sign(sensor.z) : degrees(atan(sensor.z,horizontal));
-        vec2 projected;
-        projected.y=2.0*(elevation-u_panorama_view.y)/u_panorama_view.w;
+        vec2 projected=vec2(2.0*delta/u_panorama_view.z,2.0*(elevation-u_panorama_view.y)/u_panorama_view.w);
         if (u_panorama_four_views) {
           if (abs(projected.y)>1.0) {
             gl_Position=vec4(2,2,2,1);
             return;
           }
-          // Assign every return to one half-open 90-degree sector, then
-          // map it into the corresponding quadrant of the same viewport.
-          float angle=mod(bearing+45.0,360.0);
-          int sector=min(3,int(angle/90.0)); // Front, Right, Rear, Left.
-          bool right=sector==1 || sector==2;
-          bool upper=sector==0 || sector==2;
-          v_panorama_pane=ivec2(int(right),int(upper));
-          projected.x=angle/90.0-float(sector)-0.5;
-          projected=vec2(projected.x,projected.y*0.5)+vec2(right ? 0.5 : -0.5,upper ? 0.5 : -0.5);
-        } else {
-          float delta=mod(bearing-u_panorama_view.x+180.0,360.0)-180.0;
-          projected.x=2.0*delta/u_panorama_view.z;
+          projected=projected*0.5+vec2(v_panorama_pane)-0.5;
         }
         gl_Position=vec4(projected,2.0*v_range/(v_range+1.0)-1.0,1.0);
       } else {

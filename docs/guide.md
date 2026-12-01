@@ -54,7 +54,7 @@ BIN 파일이나 단일 bag 폴더를 뷰어에 드래그해 열 수도 있습�
 캔버스 왼쪽 위 **3D / 2D / Panorama**에서 **Panorama**를 선택합니다. 또는 `lidar_studio INPUT --panorama`로 시작합니다.
 
 - **360° 보기.** 정면은 가운데, 왼쪽·오른쪽은 각각 화면의 왼쪽·오른쪽이며 후방에서 이어집니다.
-- **4 views.** 앞·뒤·왼쪽·오른쪽을 각각 90도씩 2×2로 펼칩니다. 방향은 고정되고 상하 이동과 확대는 네 화면에 함께 적용됩니다. 다시 누르면 360° 보기의 가로 위치와 확대 상태로 돌아갑니다.
+- **4 views.** 앞·뒤·왼쪽·오른쪽을 각각 100°씩 2×2로 펼칩니다. 앞 화면은 정면 기준 −50°~+50°를 표시하며, 이웃한 화면끼리 10°씩 겹칩니다. 상하 이동과 확대는 네 화면에 함께 적용됩니다. 다시 누르면 360° 보기의 가로 위치와 확대 상태로 돌아갑니다.
 - **세로:** 포인트의 실제 고도각입니다. 링 번호가 없는 BIN·NPY·PCD도 지원하며, 각도가 불균일한 센서에 가상의 링 번호를 부여하지 않습니다.
 - **드래그 / 휠 / F:** 이동 / 커서 기준 확대 / 현재 스캔 전체 각도 범위로 복귀. 재생·프레임 이동 중에는 시점을 유지하며 3D·2D 카메라는 별도로 보존합니다.
 - **View → Color by**에서 **Distance**, **Intensity**, **Height**, **Uniform** 중 하나를 고릅니다. 거리 색상은 가까운 구간에 더 넓게 배분합니다. 우측 색상표 눈금에서 색이 나타내는 실제 거리(m)를 확인할 수 있고, 분류된 지면은 차분한 산호색으로 표시합니다. 포인트 라벨 표시가 켜져 있으면 **Point labels**를 선택할 수 있으며, `C`로 거리 색상과 마지막 포인트 색상을 전환합니다. [SemanticKITTI 거리 영상 뷰어](https://github.com/PRBonn/semantic-kitti-api/blob/master/auxiliary/laserscanvis.py#L73-L95)
@@ -62,7 +62,7 @@ BIN 파일이나 단일 bag 폴더를 뷰어에 드래그해 열 수도 있습�
 
 **Align → Yaw**를 바꾸면 두 보기 모두에서 정렬된 정면을 기준으로 포인트와 검출 박스의 방향이 바뀝니다. 예를 들어 +90°는 센서 정면을 왼쪽으로 돌립니다. 거리와 고도각은 센서 원점에서 계산하며 Pitch, Roll, IMU 레벨링, Z offset과 독립적입니다. 라벨링 데이터셋은 파일에 저장된 좌표계를 사용합니다.
 
-표시 ROI와 지면/장애물 표시 설정은 유지합니다. **Objects**의 검출 결과는 파노라마에서도 윤곽, 클래스, 점수와 추적 ID로 표시됩니다. 경계를 가로지르는 박스는 맞닿은 두 영역에 표시됩니다. ROI 박스 편집은 **2D**에서 합니다. 같은 화면 픽셀에는 가까운 반사점이 우선합니다. 투영 좌표의 기준은 [SemanticKITTI spherical range projection](https://github.com/PRBonn/semantic-kitti-api/blob/master/auxiliary/laserscan.py)과 같습니다.
+표시 ROI와 지면/장애물 표시 설정은 유지합니다. **Objects**의 검출 결과는 파노라마에서도 윤곽, 클래스, 점수와 추적 ID로 표시됩니다. 4분할의 겹치는 영역에서는 같은 검출 결과와 추적 ID를 양쪽 화면에서 볼 수 있습니다. ROI 박스 편집은 **2D**에서 합니다. 같은 화면 픽셀에는 가까운 반사점이 우선합니다. 투영 좌표의 기준은 [SemanticKITTI spherical range projection](https://github.com/PRBonn/semantic-kitti-api/blob/master/auxiliary/laserscan.py)과 같습니다.
 
 ## 실시간 LiDAR · IMU
 

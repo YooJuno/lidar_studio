@@ -36,7 +36,7 @@ Check per-stage latency, inspect scene and class breakdowns, and identify failur
 
 ## Highlights
 
-- **Point clouds, easy to explore.** Switch between 3D, rotatable 2D and a range panorama with a continuous **360°** view or four **90° directional** panes. Both panorama layouts follow the aligned heading. Browse BIN, NPY, PCD and LiDAR PCAP recordings and review labels.
+- **Point clouds, easy to explore.** Switch between 3D, rotatable 2D and a range panorama with a continuous **360°** view or four **100° directional** panes with 10° of overlap. Both panorama layouts follow the aligned heading. Browse BIN, NPY, PCD and LiDAR PCAP recordings and review labels.
 - **Direct Ethernet recording.** Connect a supported Hesai, Velodyne, Livox, Ouster or RoboSense LiDAR and view or record its UDP stream with no ROS setup.
 - **Visual ground segmentation.** Choose **FugSeg, GSeg3D, Patchwork++, Patchwork, LineFit, Fast grid, Grid, RANSAC or TerraSeg Small**. Tune parameters and show all points, ground only or obstacles only. Align scans manually or use IMU leveling.
 - **Clustering for obstacle analysis.** Group points with **Euclidean 3D** or **Projected XY** clustering, adjust distance and vertical separation, and inspect cluster boxes.

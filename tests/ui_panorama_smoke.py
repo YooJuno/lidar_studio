@@ -33,7 +33,9 @@ def main():
         # A far return comes LAST at exactly the same direction. The depth
         # buffer must retain the 10 m return in the distance palette.
         points.extend([point(-120,0,2),point(-60,0,5),point(30,0,10),point(30,0,60),(0,0,0,.5)])
-        points.extend([point(0,0,10),point(180,0,2),point(-90,0,20),point(90,0,5),point(44.8,6,10)])
+        points.extend([point(0,0,10),point(180,0,2),point(-90,0,20),point(90,0,5)])
+        points.extend([point(44.8,6,10),point(44.8,6,60),point(-44.8,6,10),
+                       point(49.8,9,10),point(50.2,12,10)])
         (clouds/f'{frame:04d}.bin').write_bytes(b''.join(struct.pack('<4f',*p) for p in points))
     env=dict(os.environ,XDG_CONFIG_HOME=str(out/'settings'),LIDAR_VIEWER_UI_TRACE='1')
     saved=out/'settings/lidar_viewer/profiles/default.cfg'
@@ -94,6 +96,8 @@ def main():
                 c.click('panorama_four_views')
                 sectors=capture(x,window,out/'07_four_views.png')
                 left_center,right_center=660,1276
+                def sector_x(center,delta):
+                    return round(center+616*delta/100)
                 def sector_y(top,elevation=0):
                     return round(top+359*(.5-(elevation+2.5)/39))
                 top,bottom=sector_y(72),sector_y(431)
@@ -104,10 +108,20 @@ def main():
                       color_close(sectors.getpixel(rear),image.getpixel((bearing_pixel(-120),py))) and
                       color_close(sectors.getpixel(left),image.getpixel((bearing_pixel(-90),py))) and
                       color_close(sectors.getpixel(right),image.getpixel((bearing_pixel(-60),py))))
-                seam_y=sector_y(72,6)
+                upper_overlap=sector_y(72,6);lower_overlap=sector_y(431,6)
+                check('overlap_shows_returns_in_each_adjacent_pane_with_near_depth',
+                      all(color_close(sectors.getpixel(position),expected) for position in [
+                          (sector_x(left_center,44.8),upper_overlap),
+                          (sector_x(right_center,44.8-90),lower_overlap),
+                          (sector_x(left_center,-44.8),upper_overlap),
+                          (sector_x(left_center,-44.8+90),lower_overlap)]))
+                seam_y=sector_y(72,9)
                 check('point_sprite_is_clipped_at_the_quadrant_boundary',
                       color_close(sectors.getpixel((966,seam_y)),expected) and
                       not color_close(sectors.getpixel((969,seam_y)),expected))
+                check('front_overlap_stops_at_50_degrees',
+                      not color_close(sectors.getpixel((966,sector_y(72,12))),expected) and
+                      color_close(sectors.getpixel((sector_x(right_center,50.2-90),sector_y(431,12))),expected))
                 c.click('tab_Align');c.enter('##Yaw',90)
                 rotated=capture(x,window,out/'08_four_views_yaw.png')
                 check('positive_yaw_moves_sensor_front_to_the_left_pane',

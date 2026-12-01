@@ -47,20 +47,30 @@ void TestBoxProjection()
 
   view = PanoramaView{};
   view.elevation_deg = 0;
-  view.horizontal_fov = 90;
-  const auto diagonal = MeasurePanoramaBox(BoxCorners({9, -11, -1}, {11, -9, 1}), {10, -10, 0});
+  view.horizontal_fov = kPanoramaSectorFovDeg;
+  const auto diagonal = MeasurePanoramaBox(BoxCorners({9.5, -10.5, -1}, {10.5, -9.5, 1}), {10, -10, 0});
   Check(diagonal.has_value(), "Could not measure a box spanning two sectors");
   const auto front_edge = ProjectPanoramaBox(view, *diagonal);
+  const PanoramaBoxAngles outside_front{50.5f, -.25f, .25f, -1, 1};
+  Check(ProjectPanoramaBox(view, outside_front).count == 0,
+    "A detection beyond the front pane's 50-degree edge was projected into it");
   view.center_deg = kPanoramaSectors[1].bearing_deg;
   const auto right_edge = ProjectPanoramaBox(view, *diagonal);
-  Check(front_edge.count == 1 && front_edge.rects[0].left < 1 && front_edge.rects[0].right > 1 &&
-    right_edge.count == 1 && right_edge.rects[0].left < 0 && right_edge.rects[0].right > 0,
-    "A box spanning the front/right boundary did not project into both panes");
+  Check(front_edge.count == 1 && front_edge.rects[0].right < 1 &&
+    right_edge.count == 1 && right_edge.rects[0].left > 0,
+    "The front/right overlap failed to show the complete detection in both panes");
+  Check(ProjectPanoramaBox(view, outside_front).count == 1,
+    "A detection beyond the front pane's edge was also missing from the right pane");
   view.center_deg = kPanoramaSectors[3].bearing_deg;
   const auto aligned_left = ProjectPanoramaBox(PanoramaSensorView(view, 90), front, {10, 0, 0});
   Check(aligned_left.count == 1 && Near((aligned_left.rects[0].left+aligned_left.rects[0].right)*.5f,.5f),
     "Positive Align yaw did not move the sensor-forward box to the left pane");
+  const PanoramaBoxAngles rear_left_diagonal{-135.f, -2, 2, -1, 1};
+  Check(ProjectPanoramaBox(view, rear_left_diagonal).count == 1,
+    "A detection near the rear/left boundary is missing from the left pane");
   view.center_deg = kPanoramaSectors[2].bearing_deg;
+  Check(ProjectPanoramaBox(view, rear_left_diagonal).count == 1,
+    "A negative bearing near the rear/left boundary is missing from the rear pane");
   const auto rear_pane = ProjectPanoramaBox(view, rear, {-10, 0, 0});
   Check(rear_pane.count == 1 && Near((rear_pane.rects[0].left+rear_pane.rects[0].right)*.5f,.5f),
     "The two edges of a rear box did not reunite in the rear pane");

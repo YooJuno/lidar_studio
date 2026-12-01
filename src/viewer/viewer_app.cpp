@@ -5352,7 +5352,8 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
         SectionTitle("Navigation");
         ImGui::Checkbox("Angle grid", &state.grid_settings.enabled);
         auto & p = state.camera.panorama;
-        ImGui::TextDisabled("%.0f° wide  /  %.1f° high", p.four_views ? 90.f : p.horizontal_fov, p.vertical_fov);
+        ImGui::TextDisabled("%.0f° wide  /  %.1f° high",
+          p.four_views ? lidar_viewer::kPanoramaSectorFovDeg : p.horizontal_fov, p.vertical_fov);
         ImGui::TextDisabled("%s",p.four_views ? "Drag vertically  |  Scroll to zoom" : "Drag to pan  |  Scroll to zoom");
         if (ImGui::Button("Fit scan [F]", {-1, 0})) ResetCameraToFrame(state);
         TraceUi("panorama_reset");
@@ -6469,7 +6470,7 @@ void DrawPanoramaDetections(ImDrawList & draw, const ViewerState & state)
     panes[i] = canvas;
     if (panorama.four_views) {
       view.center_deg = sectors[i].bearing_deg;
-      view.horizontal_fov = 90;
+      view.horizontal_fov = lidar_viewer::kPanoramaSectorFovDeg;
       panes[i] = PanoramaPaneRect(canvas,sectors[i]);
     }
     projections[i] = lidar_viewer::PanoramaSensorView(view,yaw);
@@ -7141,6 +7142,8 @@ int RunViewer(int argc, char ** argv)
       const auto & display = state.DisplayedFrame();
       const auto visible = VisiblePoints(state);
       const auto & p=state.camera.panorama;
+      const bool four_views = panorama && p.four_views;
+      const float horizontal_fov = four_views ? lidar_viewer::kPanoramaSectorFovDeg : p.horizontal_fov;
       const int color_mode = panorama && p.color_mode==0 ? 4 :
         state.dataset_show_labels && display.annotations && !display.annotations->point_labels.empty()
         ? 3 : state.color_mode;
@@ -7153,8 +7156,8 @@ int RunViewer(int argc, char ** argv)
         panorama_cache.Release();
       } else if (panorama_cache.CanReuse(bounds, fb_width, fb_height, visible.count)) {
         paint = panorama_cache.Prepare({bounds, state.vao, state.point_upload_revision,
-          visible.first, visible.count, color_mode, ui::IsLight(), p.four_views, panorama_yaw,
-          {p.center_deg, p.elevation_deg, p.horizontal_fov, p.vertical_fov},
+          visible.first, visible.count, color_mode, ui::IsLight(), four_views, panorama_yaw,
+          {p.center_deg, p.elevation_deg, horizontal_fov, p.vertical_fov},
           {state.camera.point_size, color_mode == 4 ? p.range_max : 0,
            color_mode == 1 ? state.height_color_min : 0, color_mode == 1 ? state.height_color_max : 0},
           state.roi_frame.rotation, {sensor_translation.x, sensor_translation.y, sensor_translation.z}});
@@ -7173,10 +7176,10 @@ int RunViewer(int argc, char ** argv)
         glUniform1i(panorama_loc,panorama);
         Mat4 mvp;
         if (panorama) {
-          glUniform4f(panorama_view_loc,p.center_deg,p.elevation_deg,p.horizontal_fov,p.vertical_fov);
-          glUniform1i(panorama_four_views_loc,p.four_views);
+          glUniform4f(panorama_view_loc,p.center_deg,p.elevation_deg,horizontal_fov,p.vertical_fov);
+          glUniform1i(panorama_four_views_loc,four_views);
           glUniform1f(panorama_yaw_loc,panorama_yaw);
-          if (p.four_views) glUniform2f(panorama_split_loc,canvas_x+canvas_w*.5f,canvas_y+canvas_h*.5f);
+          if (four_views) glUniform2f(panorama_split_loc,canvas_x+canvas_w*.5f,canvas_y+canvas_h*.5f);
           glUniformMatrix3fv(sensor_rotation_loc,1,GL_TRUE,state.roi_frame.rotation.data());
           glUniform3f(sensor_translation_loc,sensor_translation.x,sensor_translation.y,sensor_translation.z);
           glUniform1f(range_max_loc,p.range_max);
@@ -7206,7 +7209,10 @@ int RunViewer(int argc, char ** argv)
         glUniform1f(min_height_loc,state.height_color_min);
         glUniform1f(max_height_loc,state.height_color_max);
         glBindVertexArray(state.vao);
-        glDrawArrays(GL_POINTS,static_cast<GLint>(visible.first),static_cast<GLsizei>(visible.count));
+        const auto first_point = static_cast<GLint>(visible.first);
+        const auto point_count = static_cast<GLsizei>(visible.count);
+        if (four_views) glDrawArraysInstanced(GL_POINTS,first_point,point_count,2);
+        else glDrawArrays(GL_POINTS,first_point,point_count);
         if (!panorama) {
           if (state.grid.dirty) RebuildGrid(state);
           RenderGrid(state, mvp);

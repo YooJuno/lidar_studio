@@ -29,7 +29,9 @@ struct PanoramaSector
   bool right, lower;
 };
 
-// Bearing order matches the point shader's 90-degree sector assignment.
+// Neighbouring headings are 90 degrees apart, leaving a 10-degree overlap.
+inline constexpr float kPanoramaSectorFovDeg = 100.f;
+// Bearing order matches the point shader's 90-degree heading assignment.
 inline constexpr std::array<PanoramaSector, 4> kPanoramaSectors{{
   {"Front", 0, false, false}, {"Right", 90, true, true},
   {"Rear", 180, true, false}, {"Left", -90, false, true},
