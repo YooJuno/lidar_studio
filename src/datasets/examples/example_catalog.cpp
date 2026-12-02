@@ -25,6 +25,18 @@ constexpr ExampleFile hdl32_files[]{
 constexpr ExampleFile at128_files[]{
 #include "example_at128.inc"
 };
+constexpr ExampleFile urban_roadside_scans[]{
+#include "example_urban_rsi2.inc"
+};
+constexpr ExampleFile boreas_traffic[]{
+#include "example_boreas_traffic.inc"
+};
+constexpr ExampleFile boreas_pedestrians[]{
+#include "example_boreas_pedestrians.inc"
+};
+constexpr ExampleFile boreas_winter[]{
+#include "example_boreas_winter.inc"
+};
 constexpr auto urban_source="TAS Lab, Hong Kong Polytechnic University";
 constexpr auto urban_license="CC BY-NC-SA 4.0 (non-commercial)";
 constexpr auto hdl32_url="https://huggingface.co/datasets/polyutaslab/UrbanV2X/resolve/71a5320fd03b42026fd2b6154ae9e84653c9de08/hkstp_s_01/lidar/hdl32/";
@@ -32,6 +44,10 @@ constexpr auto xt32_url="https://huggingface.co/datasets/polyutaslab/UrbanV2X/re
 constexpr auto at128_url="https://huggingface.co/datasets/polyutaslab/UrbanV2X/resolve/71a5320fd03b42026fd2b6154ae9e84653c9de08/hkstp_s_02/lidar/at128p/";
 constexpr auto ouster_url="https://data.ouster.io/sdk-samples/Rev-06-fw23/";
 constexpr auto ouster_license="CC BY-NC-SA 2.0 (non-commercial)";
+constexpr auto boreas_source="Autonomous Space Robotics Lab, University of Toronto";
+constexpr auto boreas_objects_url="https://boreas.s3.us-west-2.amazonaws.com/boreas-objects-v1/lidar/";
+constexpr auto heightfusion_source="Bingwen Wang et al. / Figshare";
+constexpr auto figshare_url="https://ndownloader.figshare.com/files/";
 constexpr DisplayAlignment xt32_mount{-178.28761f,.30224f,21.37109f};
 constexpr DisplayAlignment hdl32_mount{1.99441f,.04641f,.15235f};
 constexpr DisplayAlignment at128_mount{90.57078f,.71492f,-.09157f};
@@ -54,17 +70,60 @@ constexpr ExampleFile os2_files[]{
   {"lidar.pcap",425779826,"508cddfcc3c67b553161f13b55970a9d41f6c2b1cb71defc7562243926f04177",nullptr,"OS2-128_Rev-06_fw23_Urban-Drive_Dual-Returns.pcap"},
   {"lidar.json",7138,"3bc686fd6659b9a935578bf280cff361a71063c087ad18b71bc3e44d75ec3bca",nullptr,"OS2-128_Rev-06_fw23_Urban-Drive_Dual-Returns.json"}
 };
+constexpr ExampleFile lcas_zip{"lcas_simple_data.zip",27231471,
+  "1ee5f82bcbb6dea7247c279a817fc539d5b28b26594e307546df9b6adac59b00"};
+constexpr ExampleFile lcas_scans[]{
+#include "example_lcas.inc"
+};
+constexpr ExampleFile heightfusion_intersection_zip{"heightfusion-intersection-6701.zip",1197634243,
+  "9c857335b584387b9c0620058b2fdce5e3d1d942b456bcb0083e902d8966ef1e",nullptr,nullptr,"70201500"};
+constexpr ExampleFile heightfusion_intersection_scans[]{
+#include "example_heightfusion_intersection.inc"
+};
+constexpr ExampleFile heightfusion_road_zip{"heightfusion-road-6693.zip",520638109,
+  "45f03ace20758a85fb2c4b2860d5d8684cea760b1a37746ee0b2e43531909387",nullptr,nullptr,"70202919"};
+constexpr ExampleFile heightfusion_road_scans[]{
+#include "example_heightfusion_road.inc"
+};
 }
 
 std::uint64_t ExampleDefinition::TotalBytes() const {
   std::uint64_t bytes=0;for(std::size_t i=0;i<count;++i) bytes+=files[i].bytes;return bytes;
 }
 
-const std::array<ExampleDefinition,10> & DrivingExamples() {
-  static const std::array<ExampleDefinition,10> examples{{
+const std::array<ExampleDefinition,17> & DrivingExamples() {
+  static const std::array<ExampleDefinition,17> examples{{
     {ExampleKind::Quick,"driving-v1","Quick preview | 6 frames","Patchwork++ public sample",
       "https://raw.githubusercontent.com/url-kaist/patchwork-plusplus/3e6903a1d5537a4cc2ace897b0bbb98a92d6014c/data/",DrivingExampleFiles().data(),6,"Quick preview",0,"example",
       "Patchwork++","Sample scans","","",0,6,"example_quick"},
+    {ExampleKind::BoreasTraffic,"boreas-toronto-traffic-v1","Boreas | Toronto road traffic",boreas_source,boreas_objects_url,
+      boreas_traffic,std::size(boreas_traffic),"Velodyne Alpha Prime",128,"example-boreas-traffic",
+      "Boreas Objects","Toronto road traffic","CC BY 4.0","360 deg / vehicle-mounted",9.64,std::size(boreas_traffic),"example_boreas_traffic",
+      false,nullptr,0,{90.f,0.f,0.f,2.2f},"LiDAR to published Applanix heading; local road height"},
+    {ExampleKind::BoreasPedestrians,"boreas-toronto-pedestrians-v1","Boreas | Toronto pedestrian crowds",boreas_source,boreas_objects_url,
+      boreas_pedestrians,std::size(boreas_pedestrians),"Velodyne Alpha Prime",128,"example-boreas-pedestrians",
+      "Boreas Objects","Toronto pedestrian crowds","CC BY 4.0","360 deg / vehicle-mounted",9.64,std::size(boreas_pedestrians),"example_boreas_pedestrians",
+      false,nullptr,0,{90.f,0.f,0.f,2.2f},"LiDAR to published Applanix heading; local road height"},
+    {ExampleKind::BoreasWinter,"boreas-toronto-winter-v1","Boreas | Snow-covered drive",boreas_source,
+      "https://boreas.s3.us-west-2.amazonaws.com/boreas-2021-01-26-11-22/lidar/",
+      boreas_winter,std::size(boreas_winter),"Velodyne Alpha Prime",128,"example-boreas-winter",
+      "Boreas","Snow-covered drive","CC BY 4.0","360 deg / vehicle-mounted",9.64,std::size(boreas_winter),"example_boreas_winter",
+      false,nullptr,0,{42.604f,0.f,0.f,2.1f},"LiDAR to published Applanix heading; local road height"},
+    {ExampleKind::UrbanRoadside,"urbanv2x-roundabout-rsi2-v1","UrbanV2X | Hong Kong roundabout",urban_source,
+      "https://huggingface.co/datasets/polyutaslab/UrbanV2X/resolve/71a5320fd03b42026fd2b6154ae9e84653c9de08/hkstp_l_01/roadside/rsi2/lidar/",
+      urban_roadside_scans,std::size(urban_roadside_scans),"Innovusion Jaguar",300,"example-urban-roundabout",
+      "UrbanV2X","Hong Kong roundabout",urban_license,"100 x 40 deg / fixed roadside",10,std::size(urban_roadside_scans),"example_urban_roundabout",
+      false,nullptr,0,{0.f,-72.14f,179.67f,5.f},"Local road-plane leveling (estimated from the recorded roundabout)",false,-1.f},
+    {ExampleKind::HeightFusionIntersection,"heightfusion-intersection-6701-v1","HeightFusion++ | Roadside intersection",heightfusion_source,
+      figshare_url,&heightfusion_intersection_zip,1,"RoboSense solid-state LiDAR",125,"example-heightfusion-intersection",
+      "HeightFusion++","Roadside intersection","CC BY 4.0","120 deg / fixed roadside",10,
+      std::size(heightfusion_intersection_scans),"example_heightfusion_intersection",true,
+      heightfusion_intersection_scans,std::size(heightfusion_intersection_scans),{0.f,0.f,0.f,.2f},"Publisher axes; estimated road height",true},
+    {ExampleKind::HeightFusionRoad,"heightfusion-road-6693-v1","HeightFusion++ | Mid-block road",heightfusion_source,
+      figshare_url,&heightfusion_road_zip,1,"RoboSense blind-spot LiDAR",32,"example-heightfusion-road",
+      "HeightFusion++","Mid-block road","CC BY 4.0","360 x 90 deg / fixed roadside",10,
+      std::size(heightfusion_road_scans),"example_heightfusion_road",true,
+      heightfusion_road_scans,std::size(heightfusion_road_scans),{0.f,0.f,0.f,.3f},"Publisher axes; estimated road height",true},
     {ExampleKind::Urban30,"urbanv2x-xt32-30s-v1","UrbanV2X XT32 | 300 frames | 0:30",urban_source,
       xt32_url,urban_files,300,"Hesai XT32",32,"example-xt32","UrbanV2X","Hong Kong Science Park",urban_license,"360 deg",10,300,"example_xt32",
       false,nullptr,0,xt32_mount,"LiDAR to published IMU axes"},
@@ -89,6 +148,11 @@ const std::array<ExampleDefinition,10> & DrivingExamples() {
       ouster_url,&os1_zip,1,"Ouster OS1-128",128,"example-os1","Ouster SDK","Urban drive / low bandwidth",ouster_license,"360 deg",10,258,"example_os1",true,os1_files,std::size(os1_files)},
     {ExampleKind::OusterOs2,"ouster-os2-urban-v1","Ouster OS2-128 | Urban drive | 201 frames","Ouster",
       ouster_url,&os2_zip,1,"Ouster OS2-128",128,"example-os2","Ouster SDK","Urban drive / long range",ouster_license,"360 deg / dual returns",10,201,"example_os2",true,os2_files,std::size(os2_files)},
+    {ExampleKind::LcasPeople,"lcas-pedestrians-v1","L-CAS | Indoor pedestrians","Lincoln Centre for Autonomous Systems, University of Lincoln",
+      "https://raw.githubusercontent.com/yzrobot/cloud_annotation_tool/58f50a581abc8a6da2d4aecd74b21c9f495c6ca2/",
+      &lcas_zip,1,"Velodyne VLP-16",16,"example-lcas-people","L-CAS People","Indoor pedestrians",
+      "CC BY-NC-SA 4.0 (non-commercial)","360 deg",9.54,std::size(lcas_scans),"example_lcas_people",
+      true,lcas_scans,std::size(lcas_scans),{0.f,.72f,1.55f,.95f},"Local floor-plane leveling (estimated from the recording)",true},
   }};
   return examples;
 }

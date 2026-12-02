@@ -310,6 +310,11 @@ FrameData LoadDatasetFrame(const FrameHandle & handle, bool preserve_source_inte
   auto frame = handle.format == InputFormat::Numpy ? Numpy(handle.path, preserve_source_intensity, raw_reflectivity) :
     handle.format == InputFormat::DatasetXyzi ? BinaryXyzi(handle.path) :
     Pcd(handle.path, preserve_source_intensity, raw_reflectivity);
+  if(handle.format==InputFormat::Pcd && !handle.dataset_sample) {
+    if(!raw_reflectivity.empty())
+      frame.source_intensities=std::make_shared<const std::vector<float>>(std::move(raw_reflectivity));
+    return frame;
+  }
   auto annotation=std::make_shared<DatasetAnnotations>();
   const auto root=handle.path.parent_path();
   const auto sample=handle.dataset_sample;

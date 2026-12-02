@@ -821,6 +821,11 @@ void ResetTracking(ViewerState & state, bool new_sequence=false)
   ++state.tracking_session;state.tracking_revision=0;state.visible_tracks.clear();
 }
 
+bool IsScanSequenceFrame(const FrameHandle & frame)
+{
+  return !frame.dataset_sample && (frame.format==InputFormat::KittiXyzi || frame.format==InputFormat::Pcd);
+}
+
 void TrackCurrentDetections(ViewerState & state)
 {
   if (!state.tracking_params.enabled || state.detector_completed!=state.detector_revision) return;
@@ -828,7 +833,7 @@ void TrackCurrentDetections(ViewerState & state)
   if (state.live_mode) source="live:"+state.live_source;
   else if (!state.frames.empty()) {
     const auto & handle=state.frames[state.current_index];
-    source=(handle.format==InputFormat::KittiXyzi ? handle.path.parent_path() : handle.path).u8string();
+    source=(IsScanSequenceFrame(handle) ? handle.path.parent_path() : handle.path).u8string();
   }
   const bool new_recording=!state.tracking_source.empty() && state.tracking_source!=source;
   if (state.tracking_model!=state.algorithm_config.detection.model || state.tracking_frame_id!=state.base_frame.frame_id ||
@@ -1071,20 +1076,23 @@ void BuildFileGroups(ViewerState & state)
 
   std::size_t first_index = 0;
   while (first_index < state.frames.size()) {
-    const fs::path current_path = state.frames[first_index].path;
+    const auto & first = state.frames[first_index];
+    const auto & current_path = first.path;
     std::size_t last_index = first_index;
     while ((last_index + 1) < state.frames.size() && state.frames[last_index + 1].path == current_path) {
       ++last_index;
     }
-    if (state.frames[first_index].format==InputFormat::KittiXyzi) {
-      while (last_index+1<state.frames.size() && state.frames[last_index+1].format==InputFormat::KittiXyzi &&
-          state.frames[last_index+1].path.parent_path()==current_path.parent_path()) ++last_index;
+    const bool scan_sequence = IsScanSequenceFrame(first);
+    if (scan_sequence) {
+      const auto directory = current_path.parent_path();
+      while (last_index+1<state.frames.size() && state.frames[last_index+1].format==first.format &&
+          !state.frames[last_index+1].dataset_sample && state.frames[last_index+1].path.parent_path()==directory) ++last_index;
     }
-    if(state.frames[first_index].dataset_sample) {
+    if(first.dataset_sample) {
       while(last_index+1<state.frames.size() && state.frames[last_index+1].dataset_sample) ++last_index;
     }
-    const auto display_path=state.frames[first_index].dataset_sample ? state.frames[first_index].dataset_sample->root :
-      state.frames[first_index].format==InputFormat::KittiXyzi && last_index>first_index ? current_path.parent_path() : current_path;
+    const auto display_path=first.dataset_sample ? first.dataset_sample->root :
+      scan_sequence && last_index>first_index ? current_path.parent_path() : current_path;
 
     state.file_groups.push_back({
       display_path,
@@ -1571,6 +1579,14 @@ bool CompleteGeometry(ViewerState & state)
   }
 }
 
+float InitialGroundOffset(const ViewerState & state, const FrameHandle & handle, const FrameData & frame)
+{
+  if (handle.format!=InputFormat::KittiXyzi) return 0.f;
+  const auto * example=lidar_viewer::FindExampleProfile(state.dataset_profile);
+  // Vertical example presets are defined in the original sensor coordinates.
+  return example && example->default_alignment.z_m!=0.f ? 0.f : frame.ground_z;
+}
+
 void LoadFrameByIndex(ViewerState & state, std::size_t index, bool defer_terraseg=false)
 {
   if (state.frames.empty()) {
@@ -1586,10 +1602,8 @@ void LoadFrameByIndex(ViewerState & state, std::size_t index, bool defer_terrase
     next_base = LoadFrame(state.frames[next_index]);
     StoreFrameInCache(state, next_index, next_base);
   }
-  float offset = state.global_ground_offset;
-  if (!state.alignment_initialized) {
-    offset = state.frames[next_index].format == InputFormat::KittiXyzi ? next_base.ground_z : 0.f;
-  }
+  const float offset=state.alignment_initialized ? state.global_ground_offset :
+    InitialGroundOffset(state,state.frames[next_index],next_base);
   frames::ApplyGlobalAlignment(next_base, offset);
   if (state.alignment_initialized && next_index!=state.current_index+1) ++state.ground_sequence;
   if (state.async_geometry) {
@@ -1678,8 +1692,11 @@ std::optional<double> EstimateInputFps(const ViewerState & state)
     return std::nullopt;
   }
 
-  if (state.frames.size() <= 1 && state.frames.front().format == InputFormat::KittiXyzi) {
-    return std::nullopt;
+  const auto & first=state.frames.front();
+  if (IsScanSequenceFrame(first)) {
+    if (state.frames.size() <= 1) return std::nullopt;
+    const auto * example=lidar_viewer::FindExampleAtPath(first.path);
+    if (example && example->frame_rate>0) return example->frame_rate;
   }
 
   switch (state.frames.front().format) {
@@ -1728,16 +1745,21 @@ std::vector<FrameHandle> ResolveViewerInput(const fs::path & path,const std::str
   if (lidar_viewer::IsIncompleteExample(path))
     throw std::runtime_error("Finish the example download under Open before opening its recording");
   const auto * example=lidar_viewer::FindExampleAtPath(path);
-  if (example && example->archive && fs::is_directory(path)) {
+  if (example && fs::is_directory(path) && (example->archive || fs::path(example->files[0].name).extension()==".pcd")) {
+    const auto * members=example->archive ? example->archive_members : example->files;
+    const auto count=example->archive ? example->archive_member_count : example->count;
     std::vector<FrameHandle> scans;
     scans.reserve(example->scan_count);
-    for (std::size_t i=0;i<example->archive_member_count;++i) {
+    for (std::size_t i=0;i<count;++i) {
       if (load) load->CheckCancelled();
-      const auto file=path/example->archive_members[i].name;
-      if (file.extension()==".pcap") return ResolveInputFrames(file,topic,imu_topic,load);
-      if (file.extension()!=".bin") continue;
+      const auto file=path/members[i].name;
+      const auto extension=file.extension();
+      if (extension==".pcap") return ResolveInputFrames(file,topic,imu_topic,load);
+      if (extension!=".bin" && extension!=".pcd") continue;
+      if (!example->archive && !fs::is_regular_file(file)) continue;
       FrameHandle scan;
       scan.path=file;
+      if (extension==".pcd") scan.format=InputFormat::Pcd;
       scan.label=FileDisplayName(file);
       scans.push_back(std::move(scan));
     }
@@ -1799,7 +1821,7 @@ void OpenBagSource(ViewerState & state, std::size_t index, bool reload = false)
       load->Stage(lidar_viewer::InputLoadStage::ReadingFirstFrame);
       result.first_frame = LoadFrame(result.frames.front());
       load->Stage(lidar_viewer::InputLoadStage::PreparingDisplay);
-      result.ground_offset=result.frames.front().format==InputFormat::KittiXyzi ? result.first_frame.ground_z : 0.f;
+      result.ground_offset=InitialGroundOffset(*prepared,result.frames.front(),result.first_frame);
       frames::ApplyGlobalAlignment(result.first_frame,result.ground_offset);
       // Commit the first scan before waiting for the optional CUDA model.
       ApplyCalibration(*prepared,&result.first_frame,result.ground_offset,true,true);
@@ -2527,6 +2549,7 @@ void SaveSettings(ViewerState & state)
   out << "gseg3d_ground_inlier_threshold_m=" << state.algorithm_config.ground_removal.gseg3d_ground_inlier_threshold_m << '\n';
   out << "gseg3d_cell_size_x_m=" << state.algorithm_config.ground_removal.gseg3d_cell_size_x_m << '\n';
   out << "gseg3d_cell_size_y_m=" << state.algorithm_config.ground_removal.gseg3d_cell_size_y_m << '\n';
+  out << "gseg3d_cuda_seed_radius_m=" << state.algorithm_config.ground_removal.gseg3d_cuda_seed_radius_m << '\n';
   out << "gseg3d_cuda_cell_size_m=" << state.algorithm_config.ground_removal.gseg3d_cuda_cell_size_m << '\n';
   out << "gseg3d_ground_height_m=" << state.algorithm_config.ground_removal.gseg3d_ground_height_m << '\n';
   out << "gseg3d_max_ground_height_deviation_m=" << state.algorithm_config.ground_removal.gseg3d_max_ground_height_deviation_m << '\n';
@@ -2686,6 +2709,9 @@ void LoadSettingsFile(ViewerState & state, const fs::path & path)
       } else if (key == "gseg3d_cell_size_y_m") {
         state.algorithm_config.ground_removal.gseg3d_cell_size_y_m =
           std::clamp(ParseFiniteFloat(value), 0.1f, 5.0f);
+      } else if (key == "gseg3d_cuda_seed_radius_m") {
+        state.algorithm_config.ground_removal.gseg3d_cuda_seed_radius_m =
+          std::clamp(ParseFiniteFloat(value), 1.f, 160.f);
       } else if (key == "gseg3d_cuda_cell_size_m") {
         state.algorithm_config.ground_removal.gseg3d_cuda_cell_size_m =
           std::clamp(ParseFiniteFloat(value), 0.1f, 5.0f);
@@ -2858,8 +2884,10 @@ void LoadSettingsFile(ViewerState & state, const fs::path & path)
 void LoadSettings(ViewerState & state)
 {
   const auto app_scale=state.ui_scale;
-  if(const auto * example=lidar_viewer::FindExampleProfile(state.dataset_profile))
+  if(const auto * example=lidar_viewer::FindExampleProfile(state.dataset_profile)) {
     state.calibration=example->default_alignment;
+    if(example->default_ground_z) state.algorithm_config.ground_removal.gseg3d_ground_height_m=*example->default_ground_z;
+  }
   state.display_roi={};state.selected_display_roi=0;state.display_roi_pending=false;
   state.detector_model_loaded=false;
   state.ground_view=ViewerState::GroundView::All;
@@ -4706,7 +4734,8 @@ void BuildExampleChooser(ViewerState & state, float scale, bool input_busy,
     if(state.example_kind!=kind) {state.example_kind=kind;state.example_dataset.reset();state.example_pending=false;state.example_cache_kind.reset();state.example_cache_info={};}
   };
   const auto label_for=[](const lidar_viewer::ExampleDefinition & entry) {
-    return std::string(entry.sensor)+"  |  "+entry.scene;
+    if(!entry.channels) return std::string(entry.sensor);
+    return std::string(entry.scene)+"  |  "+entry.sensor;
   };
   const auto size_for=[](std::uint64_t bytes) {
     char label[32];
@@ -5511,9 +5540,11 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
       ImGui::SameLine();
       if (ImGui::Button(example ? "Example default" : "Reset all",{half,0})) {
         state.calibration=example ? example->default_alignment : CalibrationSettings{};
+        if(example && example->default_ground_z)
+          state.algorithm_config.ground_removal.gseg3d_ground_height_m=*example->default_ground_z;
         state.imu_level_enabled=false;reprocess=true;
       }
-      TraceUi("align_reset_all");Tip(example ? "Restore this example's display rotation and Z offset." :
+      TraceUi("align_reset_all");Tip(example ? "Restore this example's alignment and any preset ground reference." :
         "Turn off IMU correction and reset display angles and height. Sensor mounting settings are preserved.");
       if (state.base_frame.imu && !state.base_frame.imu->topic.empty()) {
         const auto & imu=*state.base_frame.imu;

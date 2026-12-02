@@ -12,8 +12,11 @@ Choose **Open → Examples** below the **Scans** canvas to download and open rea
 
 | Dataset | Sensors | Recording |
 | --- | --- | --- |
-| UrbanV2X | Velodyne HDL-32E, Hesai XT32 and AT128P | 30 or 60 seconds of outdoor driving |
+| Boreas / Boreas Objects | Velodyne Alpha Prime | Toronto traffic, pedestrian crowds, and a snow-covered drive |
+| HeightFusion++ | RoboSense solid-state and blind-spot LiDARs | Fixed views of a busy intersection and a mid-block road, about two minutes each |
+| UrbanV2X | Velodyne HDL-32E, Hesai XT32 and AT128P, Innovusion Jaguar | Outdoor driving and a fixed view of a Hong Kong roundabout |
 | Ouster SDK | OS0-128, OS1-128 and OS2-128 | 20–26 seconds of urban driving, with calibration |
+| L-CAS People | Velodyne VLP-16 | Two indoor pedestrians over 172 scans |
 | Patchwork++ | Velodyne | Six-scan preview, 12 MB |
 
 Downloads show progress. Cached recordings reopen offline and can be deleted in the app. [Example sources, licenses and KITTI instructions](docs/examples.md).
@@ -168,8 +171,8 @@ Class and score changes filter cached predictions without repeating inference. D
 Original LiDAR Studio code is licensed under [MIT](LICENSE), copyright 2026 Yoo Junho.
 Files with their own license headers and third-party components keep those terms;
 see [third-party notices](THIRD_PARTY_NOTICES.md). Pretrained models retain their
-original licenses. KITTI-derived demo media and UrbanV2X examples have separate
-noncommercial data licenses; they are not covered by the application's MIT license.
+original licenses. Public recordings and KITTI-derived demo media retain their
+[source data licenses](docs/examples.md).
 
 Developer: **Yoo Junho** · [juno980220@naver.com](mailto:juno980220@naver.com) · [Issues](https://github.com/YooJuno/lidar_studio/issues).
 

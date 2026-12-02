@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -17,8 +18,12 @@ struct ExampleFile {
   const char * sha256;
   const char * xyzi_sha256{nullptr};
   const char * archive_name{nullptr};
+  const char * download_name{nullptr};
 };
-enum class ExampleKind {Quick,Urban30,Urban60,Velodyne30,Velodyne60,At12830,At12860,OusterOs0,OusterOs1,OusterOs2};
+enum class ExampleKind {
+  Quick,Urban30,Urban60,Velodyne30,Velodyne60,At12830,At12860,OusterOs0,OusterOs1,OusterOs2,
+  LcasPeople,BoreasTraffic,BoreasPedestrians,BoreasWinter,UrbanRoadside,HeightFusionIntersection,HeightFusionRoad
+};
 struct ExampleDefinition {
   ExampleKind kind;const char * id;const char * title;const char * source;
   const char * base_url;const ExampleFile * files;std::size_t count;
@@ -35,10 +40,12 @@ struct ExampleDefinition {
   std::size_t archive_member_count{0};
   DisplayAlignment default_alignment{};
   const char * alignment_reference{nullptr};
+  bool archive_member_subset{false};
+  std::optional<float> default_ground_z{};
   std::uint64_t TotalBytes() const;
   bool IsExampleVariant(const ExampleDefinition & other) const {return files==other.files;}
 };
-const std::array<ExampleDefinition,10> & DrivingExamples();
+const std::array<ExampleDefinition,17> & DrivingExamples();
 const ExampleDefinition & DrivingExample(ExampleKind kind);
 const ExampleDefinition * FindExampleProfile(std::string_view profile);
 const std::array<ExampleFile,6> & DrivingExampleFiles();

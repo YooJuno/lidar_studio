@@ -1,5 +1,10 @@
 #include "lidar_viewer/example_dataset.hpp"
 #include "lidar_viewer/platform.hpp"
+#include "../src/datasets/examples/example_archive.hpp"
+
+#include <archive.h>
+#include <archive_entry.h>
+
 #include <atomic>
 #include <chrono>
 #include <fstream>
@@ -23,6 +28,63 @@ void Finish(ExampleDataset & dataset) {
   }
 }
 void NoPartials(const fs::path & folder) {for(const auto & entry:fs::directory_iterator(folder)) Check(entry.path().extension()!=".part","A partial file survived");}
+
+void WriteArchive(const fs::path & path,std::initializer_list<const char *> names) {
+  const std::unique_ptr<struct archive,decltype(&archive_write_free)> zip(archive_write_new(),archive_write_free);
+  Check(zip && archive_write_set_format_zip(zip.get())==ARCHIVE_OK,"Cannot configure ZIP fixture");
+#ifdef _WIN32
+  const auto opened=archive_write_open_filename_w(zip.get(),path.c_str());
+#else
+  const auto opened=archive_write_open_filename(zip.get(),path.c_str());
+#endif
+  Check(opened==ARCHIVE_OK,"Cannot write ZIP fixture");
+  for(const auto * name:names) {
+    const std::unique_ptr<struct archive_entry,decltype(&archive_entry_free)> entry(archive_entry_new(),archive_entry_free);
+    Check(entry!=nullptr,"Cannot create ZIP fixture entry");
+    archive_entry_set_pathname(entry.get(),name);
+    archive_entry_set_filetype(entry.get(),AE_IFREG);
+    archive_entry_set_perm(entry.get(),0644);
+    archive_entry_set_size(entry.get(),3);
+    Check(archive_write_header(zip.get(),entry.get())==ARCHIVE_OK && archive_write_data(zip.get(),"PCD",3)==3,
+      "Cannot write ZIP fixture entry");
+  }
+  Check(archive_write_close(zip.get())==ARCHIVE_OK,"Cannot close ZIP fixture");
+}
+
+void CheckArchiveExtraction(const fs::path & temporary) {
+  const auto strict=temporary/"strict.zip", subset=temporary/"subset.zip", duplicate=temporary/"duplicate.zip";
+  WriteArchive(strict,{"scan.pcd"});
+  WriteArchive(subset,{"readme.txt","publisher/scan.pcd","../outside.txt"});
+  WriteArchive(duplicate,{"publisher/scan.pcd","publisher/scan.pcd"});
+  const ExampleFile flat{"0001.pcd",3,nullptr,nullptr,"scan.pcd"};
+  const ExampleFile nested{"0001.pcd",3,nullptr,nullptr,"publisher/scan.pcd"};
+  const ExampleFile traversal{"0001.pcd",3,nullptr,nullptr,"../outside.txt"};
+  const auto keep_running=[] {return true;};
+  const auto extract=[&](const fs::path & source,const fs::path & stage,const ExampleFile & member,bool allow_subset) {
+    fs::create_directory(stage);
+    UnpackExampleArchive(source,stage,&member,1,keep_running,allow_subset);
+  };
+  const auto stage=temporary/"strict-stage";
+  extract(strict,stage,flat,false);
+  Check(fs::file_size(stage/flat.name)==3,"Strict archive could not extract its flat member");
+  const auto accepted=temporary/"subset-stage";
+  extract(subset,accepted,nested,true);
+  const auto file=accepted/nested.name;
+  std::string contents;
+  {std::ifstream input(file);input>>contents;}
+  Check(contents=="PCD" && std::distance(fs::directory_iterator(accepted),fs::directory_iterator{})==1 &&
+    !fs::exists(temporary/"outside.txt"),"Subset did not isolate its allowlisted member");
+  const auto reject=[&](const fs::path & source,const char * stage_name,const ExampleFile & member,bool allow_subset) {
+    try {extract(source,temporary/stage_name,member,allow_subset);}
+    catch(const std::runtime_error &) {return;}
+    throw std::runtime_error("ZIP fixture unexpectedly passed archive validation");
+  };
+  reject(subset,"strict-unlisted",flat,false);
+  reject(subset,"strict-nested",nested,false);
+  reject(subset,"unsafe-manifest",traversal,true);
+  reject(duplicate,"duplicate-listed",nested,true);
+  reject(strict,"missing-listed",nested,true);
+}
 }
 int main(int argc,char ** argv) {
   const auto temporary=TemporaryDirectory("lidar-example-");
@@ -36,31 +98,45 @@ int main(int argc,char ** argv) {
       DrivingExampleDirectory(ExampleKind::Urban30)!=DrivingExampleDirectory(ExampleKind::Urban60),"Example caches overlap");
     for(const auto & example:DrivingExamples()) {
       if(example.kind==ExampleKind::Quick) continue;
+      Check(example.channels>0 && example.frame_rate>0 && example.scan_count>0,"Missing sensor or playback metadata");
       if(example.archive) {
-        Check(example.count==1 && example.scan_count>=200 && example.archive_members && example.archive_member_count>=2,
+        Check(example.count==1 && example.archive_members && example.archive_member_count>0,
           "Missing archive example files or real playback count");
         Check(fs::path(example.files[0].name).extension()==".zip" &&
           std::strlen(example.files[0].sha256)==64,"Invalid source archive");
         std::set<std::string> names;
+        std::size_t scan_files=0;
         for(std::size_t i=0;i<example.archive_member_count;++i) {
           const auto & member=example.archive_members[i];
           Check(fs::path(member.name).filename()==fs::path(member.name) &&
             names.insert(member.name).second && member.bytes && std::strlen(member.sha256)==64,
             "Invalid or unsafe replay archive member");
+          const auto extension=fs::path(member.name).extension();
+          if(extension==".bin" || extension==".pcd") ++scan_files;
         }
+        Check(scan_files==example.scan_count || (scan_files==0 && names.count("lidar.pcap") && names.count("lidar.json")),
+          "Archive playback count or packet calibration disagrees with the manifest");
         continue;
       }
-      Check(example.channels==32 || example.channels==128,"Missing sensor channel information");
-      Check(example.count==300 || example.count==600,"Unexpected driving sample length");
+      Check(example.count==example.scan_count,"Unexpected sequence length");
       std::set<std::string> names;std::uint64_t prior=0;
       for(std::size_t i=0;i<example.count;++i) {
         const auto & file=example.files[i];
         Check(fs::path(file.name).filename()==fs::path(file.name) && names.insert(file.name).second,"Unsafe or duplicate scan path");
-        Check(file.bytes%24==0 && file.bytes>0 && std::strlen(file.sha256)==64 && file.xyzi_sha256 && std::strlen(file.xyzi_sha256)==64,"Invalid six-column scan manifest");
+        Check(file.bytes>0 && std::strlen(file.sha256)==64,"Missing scan size or checksum");
+        const auto extension=fs::path(file.name).extension();
+        if(extension==".pcd") {
+          Check(!file.xyzi_sha256,"PCD must retain its original bytes");
+          if(i>0) Check(std::string_view(example.files[i-1].name)<file.name,"Unordered PCD scans");
+          continue;
+        }
+        Check(extension==".bin" && file.bytes%24==0 && file.xyzi_sha256 && std::strlen(file.xyzi_sha256)==64,
+          "Invalid six-column scan manifest");
         const auto stamp=std::stoull(fs::path(file.name).stem().string());
         Check(!prior || (stamp>prior && stamp-prior>90000 && stamp-prior<110000),"Manifest is not consecutive 10 Hz scans");prior=stamp;
       }
     }
+    CheckArchiveExtraction(temporary);
     Check(IsDrivingExample(DrivingExampleDirectory(ExampleKind::Urban30)/long_drive.files[0].name),"Long example not recognized");
     Check(!IsDrivingExample(temporary/long_drive.files[0].name),"Unrelated data treated as an example");
     Check(argc==2,"Pass the upstream sample directory");const fs::path source=fs::u8path(argv[1]);std::atomic<int> transfers{0};
@@ -142,6 +218,6 @@ int main(int argc,char ** argv) {
       DeleteExampleCache(ExampleKind::Urban30);
       Check(fs::exists(short_cache/"exports/points.npy") && !fs::exists(short_cache/name) && !fs::exists(short_cache/(std::string(name)+".123-456.part")),"Deleting downloads removed an export or left a download fragment");
     }
-    fs::remove_all(temporary);std::cout<<"Example cache, repair, cancel, retry and integrity checks passed\n";
+    fs::remove_all(temporary);std::cout<<"Example archive, cache, repair, cancel, retry and integrity checks passed\n";
   } catch(const std::exception & error) {std::cerr<<error.what()<<'\n';fs::remove_all(temporary);return 1;}
 }

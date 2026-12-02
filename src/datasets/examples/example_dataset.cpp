@@ -144,7 +144,7 @@ public:
     handle_.reset(curl_easy_init());if(!handle_) throw std::runtime_error("Cannot create HTTPS download session");
   }
   void Fetch(const ExampleDefinition & example,const ExampleFile & file,const fs::path & path,const std::function<bool(std::uint64_t)> & progress) {
-    const std::string url=std::string(example.base_url)+file.name;
+    const std::string url=std::string(example.base_url)+(file.download_name ? file.download_name : file.name);
     Write write{std::ofstream(path,std::ios::binary),file,progress};if(!write.output) throw std::runtime_error("Cannot create example download file");
     auto * curl=handle_.get();curl_easy_reset(curl);std::array<char,CURL_ERROR_SIZE> error{};
     curl_easy_setopt(curl,CURLOPT_URL,url.c_str());curl_easy_setopt(curl,CURLOPT_ERRORBUFFER,error.data());
@@ -254,7 +254,8 @@ struct ExampleDataset::Impl {
       prefix+=".extract.part";
       if(!fs::create_directory(prefix)) throw std::runtime_error("Cannot create example staging directory");
       ArchiveStage stage{std::move(prefix)};
-      UnpackExampleArchive(zip.path,stage.path,begin,example.archive_member_count,[this]{return Continue();});
+      UnpackExampleArchive(zip.path,stage.path,begin,example.archive_member_count,[this]{return Continue();},
+        example.archive_member_subset);
       for(auto member=begin;member!=end;++member) {
         if(!Continue()) return;
         if(!Matches(stage.path/member->name,*member))
