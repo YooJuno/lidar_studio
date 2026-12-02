@@ -200,6 +200,13 @@ const FrameData & FrameOrEmpty(const std::shared_ptr<const FrameData> & frame)
 struct ViewerState
 {
   enum class GroundView {All, Ground, Obstacles};
+  struct ObjectSettings
+  {
+    lidar_viewer::algorithms::DetectionParams detection;
+    lidar_viewer::algorithms::ClusteringParams clustering;
+    lidar_viewer::TrackingParams tracking;
+    int method;
+  };
   struct BagLoadResult
   {
     std::vector<FrameHandle> frames;
@@ -477,6 +484,7 @@ struct ViewerState
   bool detector_model_loaded{false};
   bool detector_retry{false}, detector_cli_override{false};
   int object_method{3}; // Last selected method while object analysis is disabled.
+  std::optional<ObjectSettings> session_object_settings;
   std::string dataset_profile{"default"};
   std::unordered_map<std::size_t, FrameData> frame_cache;
   std::deque<std::size_t> frame_cache_order;
@@ -495,6 +503,24 @@ struct ViewerState
   std::uint64_t geometry_ground_config{0}, geometry_input_config{0};
   std::uint64_t submitted_ground_config{0}, submitted_input_config{0};
 };
+
+void RememberObjectSettings(ViewerState & state)
+{
+  if (state.review_window || state.dataset_profile=="dataset" || state.base_frame.annotations) return;
+  state.session_object_settings=ViewerState::ObjectSettings{state.algorithm_config.detection,
+    state.algorithm_config.clustering,state.tracking_params,state.object_method};
+}
+
+void ApplyObjectSettings(ViewerState & state, const std::optional<ViewerState::ObjectSettings> & settings)
+{
+  if (!settings || state.review_window || state.dataset_profile=="dataset") return;
+  state.algorithm_config.detection=settings->detection;
+  state.algorithm_config.clustering=settings->clustering;
+  state.tracking_params=settings->tracking;
+  state.object_method=settings->method;
+  // Obstacle clustering consumes the ground segmentation output.
+  if (settings->clustering.enabled) state.ground_removal_enabled=true;
+}
 
 bool GeometryPending(const ViewerState & state)
 {
@@ -976,8 +1002,10 @@ void ApplyDetectorResult(ViewerState & state, lidar_viewer::DetectorResult resul
 
 bool UpdateDetector(ViewerState & state)
 {
-  if (!state.algorithm_config.detection.enabled || state.pending_detection_frame) return false;
-  if (!state.detector_input || state.detector_input->empty()) {
+  // Input preparation is asynchronous. Only a prepared empty scan counts as
+  // a missing observation for the tracker.
+  if (!state.algorithm_config.detection.enabled || state.pending_detection_frame || !state.detector_input) return false;
+  if (state.detector_input->empty()) {
     if (state.detector_completed!=state.detector_revision) {
       state.detector_completed=state.detector_revision;state.full_detections.clear();TrackCurrentDetections(state);FilterDetections(state);
     }
@@ -1792,9 +1820,11 @@ void OpenBagSource(ViewerState & state, std::size_t index, bool reload = false)
     staged.dataset_profile = profile;
     staged.detector_cli_override=state.detector_cli_override;
     if (change_profile) {
+      if (!state.frames.empty() || state.live_mode) RememberObjectSettings(state);
       staged.calibration = {0, 0, 0, 0};
       staged.algorithm_config = lidar_viewer::LoadPipelineConfig(AlgorithmsConfigPath());
       LoadSettings(staged);
+      ApplyObjectSettings(staged,state.session_object_settings);
       SetProjectionMode(staged,state.camera.projection_mode);
       if (state.bag_sensor_height_override) staged.calibration.z_m = *state.bag_sensor_height_override;
       if (state.imu_level_cli_override) staged.imu_level_enabled = true;
@@ -2029,6 +2059,7 @@ void InspectDrivingExample(ViewerState & state)
 void ClearDeletedExampleInput(ViewerState & state,const fs::path & directory)
 {
   if(!state.frames.empty() && state.frames.front().path.parent_path()==directory) {
+    RememberObjectSettings(state);
     if(state.frame_reader) state.frame_reader->CancelPending();
     state.prefetch_future={};CancelGeometry(state);state.prefetched_index.reset();state.requested_frame.reset();
     state.manual_frame_target.reset();
@@ -2323,6 +2354,7 @@ void ConnectLive(ViewerState & state)
   state.live_saved_pcap.clear();
   const std::string profile = state.live_using_ros ? "rosbag" : "direct-lidar";
   if (state.dataset_profile != profile) {
+    if (!state.frames.empty() || state.live_mode) RememberObjectSettings(state);
     state.dataset_profile = profile;
     state.calibration = {};
     state.roi = {};
@@ -2331,6 +2363,7 @@ void ConnectLive(ViewerState & state)
     state.ground_removal_enabled = false;
     state.algorithm_config = lidar_viewer::LoadPipelineConfig(AlgorithmsConfigPath());
     LoadSettings(state);
+    ApplyObjectSettings(state,state.session_object_settings);
     if (state.bag_sensor_height_override) state.calibration.z_m = *state.bag_sensor_height_override;
     if (state.imu_level_cli_override) state.imu_level_enabled = true;
   }
@@ -5782,10 +5815,12 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
       if (enabled) state.object_method=detection.enabled ? ObjectMethodForModel(detection.model) :
         (clustering.mode=="euclidean_3d" ? 1 : 2);
       const bool toggled=ImGui::Checkbox("Enable objects",&enabled);
+      bool object_settings_changed=toggled;
       TraceUi("object_enable");
       if (kObjectModels[state.object_method]) {
         ImGui::SameLine(ImGui::GetWindowContentRegionMax().x-65*s);ImGui::BeginDisabled(!enabled);
         if (ImGui::Checkbox("IDs",&state.tracking_params.enabled)) {
+          object_settings_changed=true;
           ResetTracking(state);TrackCurrentDetections(state);FilterDetections(state);
         }
         TraceUi("tracking_ids");
@@ -5794,6 +5829,7 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
       ImGui::TextDisabled("Method");ImGui::SetNextItemWidth(-1);
       const bool method_changed=ImGui::Combo("##ObjectMethod",&state.object_method,
         "CenterPoint tiny (fast)\0Euclidean 3D (clusters)\0Projected XY (clusters)\0AWML ShortRange (quality)\0CenterPoint base\0TransFusion LiDAR\0");
+      object_settings_changed|=method_changed;
       TraceUi("object_method");
       const char * model=kObjectModels[state.object_method];
       const bool learned=model!=nullptr;
@@ -5913,7 +5949,7 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
         }
         TraceUi("object_score");
         Tip("Type a score from 0.10 to 1.00, or use -/+ for 0.01 steps (Ctrl: 0.10). Filters cached results without rerunning inference. Scores are not calibrated probabilities.");
-        if (filter_changed) FilterDetections(state);
+        if (filter_changed) {object_settings_changed=true;FilterDetections(state);}
         if (detection.min_confidence<DetectorPresetScore(detection.model)) {
           ImGui::TextColored(ui::WarningColor(),"Low-confidence candidates visible");
           Tip("Lower scores increase false positives. The starting score depends on the selected model.");
@@ -5945,14 +5981,14 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
           Tip("Motion is relative to the leveled LiDAR. Sensor movement affects the speed and trail. Tracking uses acquisition times when available.");
           bool reset=false;
           ImGui::SetNextItemWidth(-1);
-          ImGui::SliderFloat("##TrackHold",&state.tracking_params.max_missed_s,.1f,2.f,"Keep ID for: %.1f s");
+          object_settings_changed|=ImGui::SliderFloat("##TrackHold",&state.tracking_params.max_missed_s,.1f,2.f,"Keep ID for: %.1f s");
           TraceUi("tracking_hold");
           Tip("Retain the ID when detections disappear. Newly confirmed IDs show shorter predictions. The est. label marks a predicted position.");
           ImGui::SetNextItemWidth(-1);
-          ImGui::SliderInt("##TrackConfirm",&state.tracking_params.confirmation_hits,1,10,"Confirm after: %d hits");
+          object_settings_changed|=ImGui::SliderInt("##TrackConfirm",&state.tracking_params.confirmation_hits,1,10,"Confirm after: %d hits");
           TraceUi("tracking_confirm");
-          ImGui::Checkbox("Motion trails",&state.tracking_params.show_trails);
-          ImGui::SameLine();ImGui::Checkbox("Speed",&state.tracking_params.show_speed);
+          object_settings_changed|=ImGui::Checkbox("Motion trails",&state.tracking_params.show_trails);
+          ImGui::SameLine();object_settings_changed|=ImGui::Checkbox("Speed",&state.tracking_params.show_speed);
           if (ImGui::Button("Reset tracks")) reset=true;
           TraceUi("tracking_reset");
           if (reset) {ResetTracking(state);TrackCurrentDetections(state);FilterDetections(state);}
@@ -5986,6 +6022,7 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
         refresh_objects|=ImGui::SliderFloat("##ClusterVerticalGap",&clustering.max_vertical_gap_m,.1f,2.5f,"Vertical gap: %.2f m",ImGuiSliderFlags_AlwaysClamp);
         ImGui::EndDisabled();
       }
+      if (object_settings_changed || refresh_objects) RememberObjectSettings(state);
       end_tab();
     }
     ImGui::EndTabBar();
@@ -6603,10 +6640,77 @@ void DrawPanoramaDetections(ImDrawList & draw, const ViewerState & state)
   }
 }
 
+std::optional<ImVec4> VisibleDetectionBounds(const lidar_viewer::algorithms::Detection & detection,
+  const Mat4 & mvp, const lidar_viewer::UiRect & canvas)
+{
+  using ClipPoint = std::array<double,4>;
+  constexpr unsigned plane_count=6;
+  const auto distance=[](const ClipPoint & point, unsigned plane) {
+    return point[3]+(plane%2==0 ? point[plane/2] : -point[plane/2]);
+  };
+  const auto corners=ObjectBoxCorners(detection.bounds,detection.oriented_bounds);
+  std::array<ClipPoint,8> clip;
+  std::array<unsigned,8> outside{};
+  unsigned outside_every_corner=(1u<<plane_count)-1;
+  unsigned outside_any_corner=0;
+  for (std::size_t i=0;i<corners.size();++i) {
+    const auto & m=mvp.m;
+    const double x=corners[i].x,y=corners[i].y,z=corners[i].z;
+    for (std::size_t row=0;row<4;++row) {
+      clip[i][row]=m[row]*x+m[row+4]*y+m[row+8]*z+m[row+12];
+      if (!std::isfinite(clip[i][row])) return std::nullopt;
+    }
+    for (unsigned plane=0;plane<plane_count;++plane)
+      if (distance(clip[i],plane)<0) outside[i]|=1u<<plane;
+    outside_every_corner&=outside[i];
+    outside_any_corner|=outside[i];
+  }
+  if (outside_every_corner) return std::nullopt;
+
+  ImVec4 bounds{canvas.x+canvas.w,canvas.y+canvas.h,canvas.x,canvas.y};
+  const auto include=[&](const ClipPoint & a, const ClipPoint & b, double t) {
+    const double w=a[3]+t*(b[3]-a[3]);
+    if (w<=1e-5) return;
+    const auto x=static_cast<float>(std::clamp((a[0]+t*(b[0]-a[0]))/w,-1.,1.));
+    const auto y=static_cast<float>(std::clamp((a[1]+t*(b[1]-a[1]))/w,-1.,1.));
+    const float px=canvas.x+(x+1)*.5f*canvas.w,py=canvas.y+(1-y)*.5f*canvas.h;
+    bounds.x=std::min(bounds.x,px);bounds.z=std::max(bounds.z,px);
+    bounds.y=std::min(bounds.y,py);bounds.w=std::max(bounds.w,py);
+  };
+  for (std::size_t i=0;i<clip.size();++i)
+    if (!outside[i]) include(clip[i],clip[i],0);
+
+  // Project only the visible part of each box edge. This also finds edges
+  // that cross the view when neither endpoint is on-screen.
+  if (outside_any_corner) {
+    for (unsigned i=0;i<clip.size();++i) for (unsigned axis:{1u,2u,4u}) {
+      if (i&axis) continue;
+      const unsigned j=i|axis;
+      const unsigned planes=outside[i]|outside[j];
+      if (!planes || (outside[i]&outside[j])) continue;
+      double begin=0,end=1;
+      for (unsigned plane=0;plane<plane_count;++plane) {
+        const unsigned bit=1u<<plane;
+        if (!(planes&bit)) continue;
+        const double a=distance(clip[i],plane),b=distance(clip[j],plane);
+        const double t=a/(a-b);
+        if (outside[i]&bit) begin=std::max(begin,t);
+        else end=std::min(end,t);
+      }
+      if (begin>end) continue;
+      if (outside[i]) include(clip[i],clip[j],begin);
+      if (outside[j]) include(clip[i],clip[j],end);
+    }
+  }
+  if (bounds.x>=bounds.z || bounds.y>=bounds.w) return std::nullopt;
+  return bounds;
+}
+
 void RenderDetectionLabels(const ViewerState & state,const Mat4 & mvp)
 {
   if (!state.algorithm_config.detection.enabled || state.ground_view==ViewerState::GroundView::Ground) return;
   const auto & canvas=state.ui_layout.viewport;
+  if (canvas.w<=0 || canvas.h<=0) return;
   // Scene labels belong below dialogs and panels, even when their 3D anchor
   // projects behind an open About/settings window.
   auto * draw=ImGui::GetBackgroundDrawList();
@@ -6630,18 +6734,8 @@ void RenderDetectionLabels(const ViewerState & state,const Mat4 & mvp)
         previous=p;
       }
     }
-    const auto & m=mvp.m;
-    float left=std::numeric_limits<float>::max(),right=-left,top=left,bottom=-left;
-    for (const auto & p:ObjectBoxCorners(detection.bounds,detection.oriented_bounds)) {
-      const float w=m[3]*p.x+m[7]*p.y+m[11]*p.z+m[15];if(w<=1e-5f) continue;
-      const float z=(m[2]*p.x+m[6]*p.y+m[10]*p.z+m[14])/w;if(z < -1 || z>1) continue;
-      const float x=canvas.x+((m[0]*p.x+m[4]*p.y+m[8]*p.z+m[12])/w+1)*.5f*canvas.w;
-      const float y=canvas.y+(1-(m[1]*p.x+m[5]*p.y+m[9]*p.z+m[13])/w)*.5f*canvas.h;
-      left=std::min(left,x);right=std::max(right,x);top=std::min(top,y);bottom=std::max(bottom,y);
-    }
-    // In a top view, projecting the box's 3D top-center still lands in its
-    // middle. Anchor outside the complete projected silhouette instead.
-    if (left<=right) DrawDetectionBadge(*draw,state,detection,track,canvas,{left,top,right,bottom},labels);
+    if (const auto bounds=VisibleDetectionBounds(detection,mvp,canvas))
+      DrawDetectionBadge(*draw,state,detection,track,canvas,*bounds,labels);
   }
   draw->PopClipRect();
 }

@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 import time
 import traceback
-from ui_gl_smoke import X11, capture, settings_inventory
+from ui_gl_smoke import X11, capture, changed_pixels, settings_inventory
 from ui_controls import Controls
 
 
@@ -51,7 +51,7 @@ def main():
     out=Path(tempfile.mkdtemp(prefix='tracking-',dir=args.output.resolve()))
     private=out/'private';(private/'build').mkdir(parents=True);shutil.copytree(repo/'config',private/'config');(private/'python').mkdir()
     profile=private/'config/profiles/rosbag.cfg'
-    profile.write_text('ground_removal_enabled=0\nclustering_enabled=0\ndetection_enabled=1\ndetection_model=tiny\ndetection_min_score=.5\nroi_count=0\nimu_level_enabled=0\ncalibration_z_m=0\ntracking_enabled=1\n')
+    profile.write_text('ground_removal_enabled=0\nclustering_enabled=0\ndetection_enabled=0\ndetection_model=tiny\ndetection_min_score=.5\nroi_count=0\nimu_level_enabled=0\ncalibration_z_m=0\ntracking_enabled=1\n')
     (private/'python/detector_worker.py').write_text('''import os,struct,sys,time
 from pathlib import Path
 root=Path(__file__).parent
@@ -68,6 +68,9 @@ sink.write(r.pack(b'LDR1',0,0,0,20)+b'CPUExecutionProvider');sink.flush()
 while True:
  tag,rev,count,score=q.unpack(exact(q.size));data=exact(count*12);index=round(struct.unpack_from('<f',data)[0])
  boxes=[[-3+index*.1,2,.9,.7,.6,1.8,0,.9,4],[3-index*.1,2,.9,.7,.6,1.8,0,.9,4]]
+ if index<0:
+  # The new source has a central person and two geometrically offscreen cars.
+  boxes=[[0,2,.9,.7,.6,1.8,0,.94,4],[90,2,.9,4,2,1.8,0,.91,0],[-90,2,.9,4,2,1.8,0,.92,0]]
  if index in [4,5]:boxes[0][7]=.40
  if index==6:boxes.pop(0)
  if index==7:
@@ -79,10 +82,22 @@ while True:
     viewer=private/'build/lidar_viewer';shutil.copy2(args.viewer.resolve(),viewer)
     bag=out/'recordings/fixture';target=bag.with_name('other');bag.parent.mkdir()
     write_fixture(bag);write_fixture(target)
+    kitti=out/'kitti'/'000000.bin';kitti.parent.mkdir()
+    points=[(-19.,0.,.1,1.)]
+    points.extend((x*.2,y*.2,.1,.4) for x in range(-15,16) for y in range(-15,16))
+    kitti.write_bytes(b''.join(struct.pack('<4f',*point) for point in points))
+    target_profile=private/'config/profiles/kitti.cfg'
+    # A straight view along Y keeps both cars outside the 3D viewport too.
+    target_profile.write_text('ground_removal_enabled=0\nclustering_enabled=1\ndetection_enabled=0\n'
+                              'calibration_yaw_deg=0\ncalibration_z_m=0\n'
+                              'camera_yaw_rad=0\ncamera_pitch_rad=.55\ncamera_distance=20\n')
+    chooser=out/'chooser';chooser.mkdir()
+    picker=chooser/'zenity'
+    picker.write_text('#!/bin/sh\nprintf "%s\\n" "$LIDAR_TEST_OPEN"\n');picker.chmod(0o755)
     config=out/'settings/lidar_viewer';config.mkdir(parents=True)
     (config/'detector.cfg').write_text(f'python={os.sys.executable}\nmodel_dir={private}\nprovider=cpu\n')
     (config/'data_folders.cfg').write_text(f'folder "{bag.parent}"\n')
-    env=dict(os.environ,XDG_CONFIG_HOME=str(out/'settings'),LIDAR_VIEWER_TRACKING_TRACE='1',LIDAR_VIEWER_DETECTOR_TRACE='1',LIDAR_VIEWER_UI_TRACE='1',LIDAR_VIEWER_CATALOG_TRACE='1',GSETTINGS_BACKEND='memory',NO_AT_BRIDGE='1')
+    env=dict(os.environ,PATH=str(chooser)+os.pathsep+os.environ['PATH'],LIDAR_TEST_OPEN=str(kitti),XDG_CONFIG_HOME=str(out/'settings'),LIDAR_VIEWER_TRACKING_TRACE='1',LIDAR_VIEWER_DETECTOR_TRACE='1',LIDAR_VIEWER_UI_TRACE='1',LIDAR_VIEWER_CATALOG_TRACE='1',GSETTINGS_BACKEND='memory',NO_AT_BRIDGE='1')
     log_path=out/'viewer.log';before=settings_inventory(repo);result={'status':'started','checks':{},'output':str(out)};process=x11=window=None
     def log():return log_path.read_text(errors='replace')
     def tracks(after=0):
@@ -102,8 +117,9 @@ while True:
     try:
         x11=X11();subprocess.run(['xrdb','-merge'],input='Xft.dpi: 96\n',text=True,check=True)
         with log_path.open('wb') as stream:
-            process=subprocess.Popen([str(viewer),str(bag),'--2d','--detect'],cwd=private,env=env,stdout=stream,stderr=subprocess.STDOUT)
+            process=subprocess.Popen([str(viewer),str(bag),'--2d'],cwd=private,env=env,stdout=stream,stderr=subprocess.STDOUT)
             wait(lambda:x11.viewer_window() is not None);window=x11.viewer_window();x11.focus(window);x11.resize(window,1600,960);c=Controls(x11,window,log_path)
+            c.click('tab_Objects');c.click('object_enable')
             wait(lambda:len(tracks())==2);initial=tracks();ids={t[1] for t in initial};left=min(initial,key=lambda t:t[-1])[1]
             for index in range(1,13):
                 x11.key(window,'Right');wait(lambda:any(int(f[0])==index for f in frames()))
@@ -187,6 +203,36 @@ while True:
             wait(lambda: len(new_tracks())>=2)
             check('new_recording_restarts_ids_and_drops_old_predictions',set(new_tracks())=={('1','0'),('2','0')})
             check('switching_recordings_reuses_the_detector_worker',len((private/'python/starts.txt').read_text().splitlines())==1)
+            c.click('tab_Objects')
+            c.enter('object_score',.73)
+            c.click('object_targets_clear');c.click('object_target_3')
+            switch=len(log())
+            c.click('open_input');c.click('open_input_file')
+            wait(lambda: f'Opened point cloud: "{kitti}"' in log()[switch:])
+            check('profile_switch_keeps_learned_method_and_detects_first_paused_scan',
+                  wait(lambda: re.search(r'Detector frame 0 revision \d+ boxes 1 full 3',log()[switch:])))
+            check('profile_switch_reuses_the_active_worker',len((private/'python/starts.txt').read_text().splitlines())==1)
+            c.click('tab_Objects');c.chord('s')
+            saved=out/'settings/lidar_viewer/profiles/kitti.cfg'
+            effective=(saved if saved.exists() else target_profile).read_text()
+            check('profile_switch_keeps_targets_score_and_tracking',
+                  all(line in effective.splitlines() for line in
+                      ('detection_enabled=1','detection_model=tiny','detection_classes=8','tracking_enabled=1')) and
+                  abs(float(re.search(r'^detection_min_score=(.+)$',effective,re.M)[1])-.73)<1e-5)
+            check('profile_switch_starts_new_tracks_with_the_new_scan',
+                  {(t[1],t[4]) for t in tracks(switch)}=={(1,0),(2,0),(3,0)})
+            for view in ('2D','3D'):
+                c.click('camera_'+view)
+                # Use the same paused scan and cached detections in both captures.
+                person_only=capture(x11,window,out/f'03_{view}_person_only.png')
+                request_count=len(frames())
+                c.click('object_target_0')
+                c.rect('object_target_0')
+                with_offscreen=capture(x11,window,out/f'04_{view}_offscreen_cars.png')
+                check(f'{view}_offscreen_cars_do_not_add_edge_badges',
+                      changed_pixels(person_only,with_offscreen,(355,132,1580,785))==0)
+                check(f'{view}_target_filter_reuses_cached_inference',len(frames())==request_count)
+                c.click('object_target_0')
             check('original_profiles_unchanged',before==settings_inventory(repo));result['status']='passed'
     except Exception as error:
         result.update(status='failed',error=str(error),traceback=traceback.format_exc())
