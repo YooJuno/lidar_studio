@@ -12,6 +12,15 @@
       "default-features": false
     },
     "openssl",
+    "zlib",
+    {
+      "name": "hdf5",
+      "default-features": false,
+      "features": [
+        "hl",
+        "zlib"
+      ]
+    },
     {
       "name": "libarchive",
       "default-features": false

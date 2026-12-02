@@ -2,6 +2,7 @@
 #include "lidar_viewer/platform.hpp"
 #include "lidar_viewer/settings_io.hpp"
 #include "example_archive.hpp"
+#include "movin_clip.hpp"
 #include <curl/curl.h>
 #include <openssl/evp.h>
 #include <algorithm>
@@ -149,6 +150,11 @@ public:
     auto * curl=handle_.get();curl_easy_reset(curl);std::array<char,CURL_ERROR_SIZE> error{};
     curl_easy_setopt(curl,CURLOPT_URL,url.c_str());curl_easy_setopt(curl,CURLOPT_ERRORBUFFER,error.data());
     curl_easy_setopt(curl,CURLOPT_FOLLOWLOCATION,1L);curl_easy_setopt(curl,CURLOPT_MAXREDIRS,3L);
+    std::string range;
+    if(const auto * clip=example.movin_clip) {
+      range=std::to_string(clip->archive_offset)+"-"+std::to_string(clip->archive_offset+file.bytes-1);
+      curl_easy_setopt(curl,CURLOPT_RANGE,range.c_str());
+    }
 #if LIBCURL_VERSION_NUM >= 0x075500
     curl_easy_setopt(curl,CURLOPT_PROTOCOLS_STR,"https");curl_easy_setopt(curl,CURLOPT_REDIR_PROTOCOLS_STR,"https");
 #else
@@ -166,6 +172,11 @@ public:
     curl_easy_setopt(curl,CURLOPT_WRITEFUNCTION,Receive);curl_easy_setopt(curl,CURLOPT_WRITEDATA,&write);
     curl_easy_setopt(curl,CURLOPT_NOPROGRESS,0L);curl_easy_setopt(curl,CURLOPT_XFERINFOFUNCTION,Progress);curl_easy_setopt(curl,CURLOPT_XFERINFODATA,&write);
     const auto result=curl_easy_perform(curl);write.output.close();
+    if(example.movin_clip) {
+      long status=0;curl_easy_getinfo(curl,CURLINFO_RESPONSE_CODE,&status);
+      if(status==200) throw std::runtime_error("MOVIN source did not honor the requested byte range");
+      if(result==CURLE_OK && status!=206) throw std::runtime_error("Unexpected response for MOVIN byte range");
+    }
     if(result!=CURLE_OK) throw std::runtime_error(error[0] ? error.data() : curl_easy_strerror(result));
     if(!write.output || write.count!=file.bytes) throw std::runtime_error("Incomplete example download");
   }
@@ -245,17 +256,23 @@ struct ExampleDataset::Impl {
       if(!Continue()) return;
       fs::remove(directory/kArchiveReady);
       auto prefix=TemporaryPrefix(directory.parent_path(),archive);
-      auto zip_path=prefix;zip_path+=".part";
-      PartialFile zip{std::move(zip_path)};
+      auto download_path=prefix;download_path+=".part";
+      PartialFile download{std::move(download_path)};
       std::unique_ptr<CurlSession> session;
-      if(!Fetch(example,archive,0,zip.path,session)) return;
+      if(!Fetch(example,archive,0,download.path,session)) return;
       Report(0,archive.bytes);
       {std::lock_guard<std::mutex> lock(mutex);progress.stage=ExampleStage::Preparing;}
       prefix+=".extract.part";
       if(!fs::create_directory(prefix)) throw std::runtime_error("Cannot create example staging directory");
       ArchiveStage stage{std::move(prefix)};
-      UnpackExampleArchive(zip.path,stage.path,begin,example.archive_member_count,[this]{return Continue();},
-        example.archive_member_subset);
+      const auto keep_running=[this]{return Continue();};
+      if(const auto * clip=example.movin_clip) {
+        ConvertMovinClip(download.path,stage.path,clip->hdf5_bytes,clip->hdf5_sha256,clip->first_frame,
+          begin,example.archive_member_count,keep_running);
+      } else {
+        UnpackExampleArchive(download.path,stage.path,begin,example.archive_member_count,keep_running,
+          example.archive_member_subset);
+      }
       for(auto member=begin;member!=end;++member) {
         if(!Continue()) return;
         if(!Matches(stage.path/member->name,*member))

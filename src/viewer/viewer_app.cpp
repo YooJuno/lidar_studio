@@ -1612,7 +1612,7 @@ float InitialGroundOffset(const ViewerState & state, const FrameHandle & handle,
   if (handle.format!=InputFormat::KittiXyzi) return 0.f;
   const auto * example=lidar_viewer::FindExampleProfile(state.dataset_profile);
   // Vertical example presets are defined in the original sensor coordinates.
-  return example && example->default_alignment.z_m!=0.f ? 0.f : frame.ground_z;
+  return example && (example->default_alignment.z_m!=0.f || example->movin_clip) ? 0.f : frame.ground_z;
 }
 
 void LoadFrameByIndex(ViewerState & state, std::size_t index, bool defer_terraseg=false)
@@ -1788,6 +1788,7 @@ std::vector<FrameHandle> ResolveViewerInput(const fs::path & path,const std::str
       FrameHandle scan;
       scan.path=file;
       if (extension==".pcd") scan.format=InputFormat::Pcd;
+      scan.binary_has_source_intensity=!example->movin_clip;
       scan.label=FileDisplayName(file);
       scans.push_back(std::move(scan));
     }
@@ -4767,7 +4768,7 @@ void BuildExampleChooser(ViewerState & state, float scale, bool input_busy,
     if(state.example_kind!=kind) {state.example_kind=kind;state.example_dataset.reset();state.example_pending=false;state.example_cache_kind.reset();state.example_cache_info={};}
   };
   const auto label_for=[](const lidar_viewer::ExampleDefinition & entry) {
-    if(!entry.channels) return std::string(entry.sensor);
+    if(entry.kind==lidar_viewer::ExampleKind::Quick) return std::string(entry.sensor);
     return std::string(entry.scene)+"  |  "+entry.sensor;
   };
   const auto size_for=[](std::uint64_t bytes) {

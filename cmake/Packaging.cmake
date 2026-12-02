@@ -130,7 +130,11 @@ install(FILES "${dear_imgui_SOURCE_DIR}/LICENSE.txt"
   DESTINATION "${resource_destination}/third-party-licenses" RENAME Dear-ImGui-MIT.txt)
 if(APPLE)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
-  install(CODE "set(lidar_fixup_dirs \"${PCL_LIBRARY_DIRS};${CMAKE_PREFIX_PATH}/lib\")")
+  set(lidar_fixup_dirs ${PCL_LIBRARY_DIRS})
+  foreach(prefix IN LISTS CMAKE_PREFIX_PATH)
+    list(APPEND lidar_fixup_dirs "${prefix}/lib")
+  endforeach()
+  install(CODE "set(lidar_fixup_dirs \"${lidar_fixup_dirs}\")")
   install(CODE "set(lidar_sign_python \"${Python3_EXECUTABLE}\")\nset(lidar_sign_script \"${CMAKE_CURRENT_SOURCE_DIR}/tools/sign_macos_bundle.py\")")
   install(CODE [[
     include(BundleUtilities)

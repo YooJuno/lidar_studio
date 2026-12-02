@@ -73,6 +73,7 @@ struct FrameHandle
   std::shared_ptr<const lidar_viewer::PcapSource> pcap_source{};
   std::uint64_t pcap_end_offset{0};
   std::uint8_t pcap_start_block{0}, pcap_end_block{0};
+  bool binary_has_source_intensity{true};
 };
 
 struct FrameData

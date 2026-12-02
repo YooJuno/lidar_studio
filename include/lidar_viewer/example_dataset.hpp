@@ -22,7 +22,13 @@ struct ExampleFile {
 };
 enum class ExampleKind {
   Quick,Urban30,Urban60,Velodyne30,Velodyne60,At12830,At12860,OusterOs0,OusterOs1,OusterOs2,
-  LcasPeople,BoreasTraffic,BoreasPedestrians,BoreasWinter,UrbanRoadside,HeightFusionIntersection,HeightFusionRoad
+  LcasPeople,BoreasTraffic,BoreasPedestrians,BoreasWinter,UrbanRoadside,HeightFusionIntersection,HeightFusionRoad,Movin
+};
+struct MovinExampleClip {
+  std::uint64_t archive_offset;
+  std::uint64_t hdf5_bytes;
+  const char * hdf5_sha256;
+  std::size_t first_frame;
 };
 struct ExampleDefinition {
   ExampleKind kind;const char * id;const char * title;const char * source;
@@ -42,10 +48,11 @@ struct ExampleDefinition {
   const char * alignment_reference{nullptr};
   bool archive_member_subset{false};
   std::optional<float> default_ground_z{};
+  const MovinExampleClip * movin_clip{nullptr};
   std::uint64_t TotalBytes() const;
   bool IsExampleVariant(const ExampleDefinition & other) const {return files==other.files;}
 };
-const std::array<ExampleDefinition,17> & DrivingExamples();
+const std::array<ExampleDefinition,18> & DrivingExamples();
 const ExampleDefinition & DrivingExample(ExampleKind kind);
 const ExampleDefinition * FindExampleProfile(std::string_view profile);
 const std::array<ExampleFile,6> & DrivingExampleFiles();

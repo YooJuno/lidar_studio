@@ -219,7 +219,7 @@ std::vector<FrameHandle> ResolveFramesFromFile(const fs::path & file_path)
   throw std::runtime_error("Unsupported .bin format: " + file_path.string());
 }
 
-FrameData LoadKittiFrame(const fs::path & file_path, FrameIntensity intensity)
+FrameData LoadKittiFrame(const fs::path & file_path, FrameIntensity intensity, bool has_source_intensity)
 {
   std::ifstream stream(file_path, std::ios::binary);
   if (!stream) {
@@ -235,6 +235,7 @@ FrameData LoadKittiFrame(const fs::path & file_path, FrameIntensity intensity)
   }
 
   FrameData frame;
+  frame.has_source_intensity=has_source_intensity;
   const std::size_t count = static_cast<std::size_t>(size) / sizeof(KittiPoint);
   frame.points.resize(count);
 
@@ -386,5 +387,5 @@ FrameData LoadFrame(const FrameHandle & handle, FrameIntensity intensity, FrameR
   if (handle.format == InputFormat::OusterLegacyContainer) {
     return LoadOusterLegacyFrame(handle,intensity);
   }
-  return LoadKittiFrame(handle.path,intensity);
+  return LoadKittiFrame(handle.path,intensity,handle.binary_has_source_intensity);
 }

@@ -18,12 +18,18 @@ endif()
 target_link_libraries(lidar_viewer_live PRIVATE ${example_curl_library})
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 find_package(LibArchive REQUIRED)
+find_package(ZLIB REQUIRED)
+find_package(HDF5 REQUIRED MODULE COMPONENTS C HL)
 add_library(lidar_viewer_example STATIC
   src/datasets/examples/example_archive.cpp
   src/datasets/examples/example_catalog.cpp
-  src/datasets/examples/example_dataset.cpp)
+  src/datasets/examples/example_dataset.cpp
+  src/datasets/examples/movin_clip.cpp)
 target_include_directories(lidar_viewer_example PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(lidar_viewer_example PRIVATE ${example_curl_library} OpenSSL::Crypto Threads::Threads)
+target_include_directories(lidar_viewer_example SYSTEM PRIVATE ${HDF5_INCLUDE_DIRS})
+target_compile_options(lidar_viewer_example PRIVATE ${HDF5_DEFINITIONS})
+target_link_libraries(lidar_viewer_example PRIVATE ${example_curl_library} OpenSSL::Crypto Threads::Threads
+  ${HDF5_HL_LIBRARIES} ${HDF5_LIBRARIES} ZLIB::ZLIB)
 if(TARGET LibArchive::LibArchive)
   target_link_libraries(lidar_viewer_example PRIVATE LibArchive::LibArchive)
 else()

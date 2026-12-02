@@ -26,7 +26,7 @@ The third-party algorithm adapters retain their upstream attribution.
 PCL (BSD-3-Clause), Dear ImGui (MIT), GLFW (Zlib), GLEW (its BSD/MIT/SGI
 notices), nanoflann (BSD-2-Clause), Eigen (MPL-2.0 and accompanying notices),
 Boost (BSL-1.0), curl (curl license), libarchive (BSD and accompanying
-notices) and OpenSSL (Apache-2.0) retain their
+notices), HDF5 (BSD-style and accompanying notices), zlib (Zlib) and OpenSSL (Apache-2.0) retain their
 upstream licenses. Bundled runtimes and Python packages retain their own
 notices, including Python, NumPy, ONNX and ONNX Runtime.
 
@@ -54,6 +54,9 @@ its noncommercial model terms during setup.
 - UrbanV2X driving examples: CC BY-NC-SA 4.0, credited in `docs/examples.md`.
   The app downloads these separately; they are not licensed under MIT.
 - Ouster SDK recordings: CC BY-NC-SA 2.0, downloaded from Ouster.
+- MOVIN indoor motion: CC BY-NC 4.0 for non-commercial research and education.
+  The app downloads the selected data from the authors' archive and converts
+  it locally. See `docs/examples.md` for the authors and source.
 - Patchwork++ sample scans: retain the source repository's applicable terms
   and attribution described in `docs/examples.md`.
 

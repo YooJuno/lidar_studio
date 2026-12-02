@@ -17,6 +17,7 @@ Choose **Open → Examples** below the **Scans** canvas to download and open rea
 | UrbanV2X | Velodyne HDL-32E, Hesai XT32 and AT128P, Innovusion Jaguar | Outdoor driving and a fixed view of a Hong Kong roundabout |
 | Ouster SDK | OS0-128, OS1-128 and OS2-128 | 20–26 seconds of urban driving, with calibration |
 | L-CAS People | Velodyne VLP-16 | Two indoor pedestrians over 172 scans |
+| MOVIN | SOS LAB ML-X | One minute of indoor human motion at 20 Hz |
 | Patchwork++ | Velodyne | Six-scan preview, 12 MB |
 
 Downloads show progress. Cached recordings reopen offline and can be deleted in the app. [Example sources, licenses and KITTI instructions](docs/examples.md).
@@ -95,7 +96,7 @@ The macOS download is **ad-hoc signed, not Apple-notarized**; macOS may block it
 <summary>Build from source on Ubuntu</summary>
 
 ```bash
-sudo apt install cmake g++ libglfw3-dev libglew-dev libpcl-dev libnanoflann-dev libcurl4-openssl-dev libssl-dev libarchive-dev zenity
+sudo apt install cmake g++ libglfw3-dev libglew-dev libpcl-dev libnanoflann-dev libcurl4-openssl-dev libssl-dev libarchive-dev libhdf5-dev zlib1g-dev zenity
 git clone --recursive https://github.com/YooJuno/lidar_studio.git
 cd lidar_studio
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLIDAR_VIEWER_ENABLE_CUDA=OFF -DLIDAR_VIEWER_ENABLE_ROSBAG=OFF

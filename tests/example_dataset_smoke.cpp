@@ -98,12 +98,18 @@ int main(int argc,char ** argv) {
       DrivingExampleDirectory(ExampleKind::Urban30)!=DrivingExampleDirectory(ExampleKind::Urban60),"Example caches overlap");
     for(const auto & example:DrivingExamples()) {
       if(example.kind==ExampleKind::Quick) continue;
-      Check(example.channels>0 && example.frame_rate>0 && example.scan_count>0,"Missing sensor or playback metadata");
+      Check((example.channels>0 || example.movin_clip) && example.frame_rate>0 && example.scan_count>0,
+        "Missing sensor or playback metadata");
       if(example.archive) {
         Check(example.count==1 && example.archive_members && example.archive_member_count>0,
           "Missing archive example files or real playback count");
-        Check(fs::path(example.files[0].name).extension()==".zip" &&
+        Check(fs::path(example.files[0].name).extension()==(example.movin_clip ? ".deflate" : ".zip") &&
           std::strlen(example.files[0].sha256)==64,"Invalid source archive");
+        if(const auto * clip=example.movin_clip) {
+          Check(clip->archive_offset>0 && clip->hdf5_bytes>0 && std::strlen(clip->hdf5_sha256)==64,
+            "Invalid MOVIN source metadata");
+          Check(example.frame_rate==20 && example.scan_count==1200,"Wrong MOVIN playback length");
+        }
         std::set<std::string> names;
         std::size_t scan_files=0;
         for(std::size_t i=0;i<example.archive_member_count;++i) {
@@ -113,6 +119,10 @@ int main(int argc,char ** argv) {
             "Invalid or unsafe replay archive member");
           const auto extension=fs::path(member.name).extension();
           if(extension==".bin" || extension==".pcd") ++scan_files;
+          if(const auto * clip=example.movin_clip) {
+            Check(extension==".bin" && member.bytes%16==0 &&
+              std::stoull(fs::path(member.name).stem().string())==clip->first_frame+i,"Invalid MOVIN scan sequence");
+          }
         }
         Check(scan_files==example.scan_count || (scan_files==0 && names.count("lidar.pcap") && names.count("lidar.json")),
           "Archive playback count or packet calibration disagrees with the manifest");

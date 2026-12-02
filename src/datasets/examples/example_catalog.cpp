@@ -75,6 +75,14 @@ constexpr ExampleFile lcas_zip{"lcas_simple_data.zip",27231471,
 constexpr ExampleFile lcas_scans[]{
 #include "example_lcas.inc"
 };
+// Byte range of test/162_F/lidar/locomotion.h5 in the publisher's ZIP.
+constexpr ExampleFile movin_download{"movin-locomotion.deflate",29348399,
+  "410fe7a124fd5bc4f26f809138574f961a23aa261964fb30a5ef29f9bb7c45ed",nullptr,nullptr,"1"};
+constexpr MovinExampleClip movin_clip{947,71807504,
+  "038c0f14f2ccd81dd767bed9cad798fcb2a859c444653b7bd071d92245ea3408",1915};
+constexpr ExampleFile movin_scans[]{
+#include "example_movin.inc"
+};
 constexpr ExampleFile heightfusion_intersection_zip{"heightfusion-intersection-6701.zip",1197634243,
   "9c857335b584387b9c0620058b2fdce5e3d1d942b456bcb0083e902d8966ef1e",nullptr,nullptr,"70201500"};
 constexpr ExampleFile heightfusion_intersection_scans[]{
@@ -91,11 +99,16 @@ std::uint64_t ExampleDefinition::TotalBytes() const {
   std::uint64_t bytes=0;for(std::size_t i=0;i<count;++i) bytes+=files[i].bytes;return bytes;
 }
 
-const std::array<ExampleDefinition,17> & DrivingExamples() {
-  static const std::array<ExampleDefinition,17> examples{{
+const std::array<ExampleDefinition,18> & DrivingExamples() {
+  static const std::array<ExampleDefinition,18> examples{{
     {ExampleKind::Quick,"driving-v1","Quick preview | 6 frames","Patchwork++ public sample",
       "https://raw.githubusercontent.com/url-kaist/patchwork-plusplus/3e6903a1d5537a4cc2ace897b0bbb98a92d6014c/data/",DrivingExampleFiles().data(),6,"Quick preview",0,"example",
       "Patchwork++","Sample scans","","",0,6,"example_quick"},
+    {ExampleKind::Movin,"movin-ml-x-60s-v1","MOVIN | SOS LAB ML-X","MOVIN and KAIST / Jang et al.",
+      "https://www.dropbox.com/scl/fi/ab394n5p1ovijn01bkbz2/MOVIN_dataset.zip?rlkey=zufn5t6apewrsgt5vi0f30fi7&dl=",
+      &movin_download,1,"SOS LAB ML-X",0,"example-movin-ml-x","MOVIN","Indoor human motion",
+      "CC BY-NC 4.0 (research and education)","120 x 35 deg / person points only",20,std::size(movin_scans),"example_movin",
+      true,movin_scans,std::size(movin_scans),{},"Publisher coordinates rotated to Z-up",false,{},&movin_clip},
     {ExampleKind::BoreasTraffic,"boreas-toronto-traffic-v1","Boreas | Toronto road traffic",boreas_source,boreas_objects_url,
       boreas_traffic,std::size(boreas_traffic),"Velodyne Alpha Prime",128,"example-boreas-traffic",
       "Boreas Objects","Toronto road traffic","CC BY 4.0","360 deg / vehicle-mounted",9.64,std::size(boreas_traffic),"example_boreas_traffic",
