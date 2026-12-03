@@ -47,10 +47,16 @@ std::string RuntimeArchive(const std::filesystem::path & target,const std::files
 #ifdef _WIN32
   archive_entry_set_pathname(entry,"python/python.exe");
 #else
-  archive_entry_set_pathname(entry,"python/bin/python3");
+  archive_entry_set_pathname(entry,"python/bin/python3.12");
 #endif
   archive_entry_set_filetype(entry,AE_IFREG);archive_entry_set_perm(entry,0755);archive_entry_set_size(entry,static_cast<la_int64_t>(bytes.size()));
   Check(archive_write_header(archive,entry)==ARCHIVE_OK && archive_write_data(archive,bytes.data(),bytes.size())==static_cast<la_ssize_t>(bytes.size()),"Cannot write runtime fixture");
+#ifndef _WIN32
+  archive_entry_clear(entry);archive_entry_set_pathname(entry,"python/bin/python3");
+  archive_entry_set_filetype(entry,AE_IFLNK);archive_entry_set_perm(entry,0777);archive_entry_set_size(entry,0);
+  archive_entry_set_symlink(entry,"python3.12");
+  Check(archive_write_header(archive,entry)==ARCHIVE_OK,"Cannot write runtime fixture symlink");
+#endif
   archive_entry_free(entry);Check(archive_write_close(archive)==ARCHIVE_OK,"Cannot close runtime fixture archive");archive_write_free(archive);output.close();
   std::ifstream file(target,std::ios::binary);const std::string payload{std::istreambuf_iterator<char>(file),{}};
   std::array<unsigned char,EVP_MAX_MD_SIZE> digest{};unsigned count=0;

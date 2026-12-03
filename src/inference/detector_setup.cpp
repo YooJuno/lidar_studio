@@ -1,6 +1,7 @@
 #include "lidar_viewer/detector_setup.hpp"
 #include "lidar_viewer/platform.hpp"
 #include "lidar_viewer/training_job.hpp"
+#include "runtime_archive.hpp"
 #include <boost/property_tree/json_parser.hpp>
 #include <curl/curl.h>
 #include <openssl/evp.h>
@@ -173,15 +174,12 @@ struct DetectorSetup::Impl {
 #ifdef _WIN32
     const fs::path executable="python.exe";
     const std::string manifest_key="windows_x64";
-    const std::string tar="tar.exe";
 #elif defined(__linux__)
     const fs::path executable="bin/python3";
     const std::string manifest_key="linux_x64";
-    const std::string tar="tar";
 #else
     const fs::path executable="bin/python3";
     const std::string manifest_key="macos_arm64";
-    const std::string tar="/usr/bin/tar";
 #endif
     const auto runtime=data/"app-runtime",python=runtime/executable;
     if(fs::is_regular_file(python)) return python;
@@ -204,7 +202,8 @@ struct DetectorSetup::Impl {
     TemporaryFolder temporary{data/(".runtime-"+std::to_string(ProcessId())+"-"+
       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))};
     if(!fs::create_directory(temporary.path)) throw std::runtime_error("Cannot prepare private model runtime folder");
-    RunCommand({tar,"-xzf",archive.u8string(),"-C",temporary.path.u8string()},log);
+    (void)log;
+    inference::ExtractRuntimeArchive(archive,temporary.path,[this]{Check();});
     if(!fs::is_regular_file(temporary.path/"python"/executable)) throw std::runtime_error("Downloaded runtime has no Python executable");
     Check();fs::rename(temporary.path/"python",runtime);return python;
 #else
