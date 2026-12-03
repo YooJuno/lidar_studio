@@ -418,6 +418,7 @@ FrameData LoadDatasetFrame(const FrameHandle & handle, bool preserve_source_inte
     }
     const auto manual=sample ? sample->labels : fs::path{};
     for(const auto & file:{manual,root/"draft_segment.npy",root/"weak_segment.npy"}) {
+      if(sample && sample->format==DatasetSample::Format::SemanticKitti && !sample->labels.empty()) break;
       if(file.empty() || !fs::is_regular_file(file)) continue;
       if(file.extension()==".label") continue; // Already decoded by the native dataset adapter.
       Array values(file);

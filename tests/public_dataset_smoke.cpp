@@ -23,6 +23,7 @@ int main() {
     const std::vector<KittiPoint> scan{{1,2,3,42},{4,5,6,84},{std::numeric_limits<float>::quiet_NaN(),0,0,99}};
     Binary(semantic/"velodyne/000000.bin",scan);
     Binary<std::uint32_t>(semantic/"labels/000000.label",{(7u<<16)|40u,(123u<<16)|30u,(42u<<16)|10u});
+    Text(semantic/"velodyne/draft_segment.npy","A draft sidecar must never override supplied native labels");
     Text(semantic/"voxels/000000.bin","not a point cloud");
     auto review=lidar_viewer::ResolveDatasetFrames(root/"semantic",nullptr,true);
     Check(review.size()==1 && review[0].dataset_sample->source=="SemanticKITTI","Native SemanticKITTI indexing failed");
