@@ -5900,7 +5900,7 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
           transfusion ? "Autoware TransFusion v2.1" : "Autoware CenterPoint tiny v4.1");
         if(sigma) ImGui::TextWrapped("Mean boxes from the uncertainty-trained head. Uses XYZ; no reflectivity required.");
         Tip(detection.model=="short_range" || short_v4 ?
-          "Original AWML model; XY range +/-51.2 m. Uses the full gravity-aligned scan before ground/ROI filtering. Ground height and IMU alignment must be correct." :
+          "Original close-range model; XY range +/-51.2 m. Uses the full gravity-aligned scan before ground/ROI filtering. Ground height and IMU alignment must be correct." :
           transfusion ? "Uses the original reflectivity from the full aligned scan. XY range +/-92.16 m." :
           "Original Autoware model; XY range +/-76.8 m. Uses the full gravity-aligned scan before ground/ROI filtering. Ground height and IMU alignment must be correct.");
         const auto model_status=state.detector ? state.detector->Status() : lidar_viewer::DetectorStatus{};

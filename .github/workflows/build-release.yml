@@ -385,6 +385,9 @@ jobs:
             -DLIDAR_STUDIO_BUNDLED_DETECTOR="$PWD/build-detector"
       - name: Build
         run: cmake --build build --config Release --parallel 2
+      - name: Verify private Windows runtime and original optional models
+        if: runner.os == 'Windows'
+        run: python3 tests/optional_models_smoke.py --native-dir build/Release --output build/test_artifacts/optional-models
       - name: Test
         run: ctest --test-dir build --build-config Release --output-on-failure
       - name: Package

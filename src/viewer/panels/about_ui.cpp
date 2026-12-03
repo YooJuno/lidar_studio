@@ -29,7 +29,8 @@ std::vector<Document> LicenseDocuments() {
   add("GSeg3D / BSD-3-Clause",ProjectResourcePath("third_party/ground_segmentation/LICENSE.txt"));
   add("Patchwork++ / BSD-2-Clause",ProjectResourcePath("third_party/patchwork_plusplus/LICENSE"));
   const auto data=DetectorSetup::DataDirectory();
-  for(const char * folder:{"centerpoint-tiny-v4.1","centerpoint-shortrange-v2.0.0"}) {
+  for(const char * folder:{"centerpoint-tiny-v4.1","centerpoint-shortrange-v2.0.0","centerpoint-base-v4.1",
+      "centerpoint-sigma-v4.1","centerpoint-shortrange-v4.1","transfusion-lidar-v2.1"}) {
     add(std::string(folder)+" / model card",data/folder/"MODEL_CARD.md");
     add(std::string(folder)+" / license",data/folder/"LICENSE");
   }
