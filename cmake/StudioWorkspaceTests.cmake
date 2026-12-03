@@ -4,6 +4,11 @@ add_test(NAME processing_average_smoke_test COMMAND processing_average_smoke_tes
 add_executable(dataset_smoke_test "${CMAKE_CURRENT_SOURCE_DIR}/tests/dataset_smoke.cpp")
 target_link_libraries(dataset_smoke_test PRIVATE lidar_viewer_export)
 add_test(NAME dataset_smoke_test COMMAND dataset_smoke_test)
+add_executable(public_dataset_smoke_test "${CMAKE_CURRENT_SOURCE_DIR}/tests/public_dataset_smoke.cpp")
+target_link_libraries(public_dataset_smoke_test PRIVATE lidar_viewer_export)
+add_test(NAME public_dataset_smoke_test COMMAND public_dataset_smoke_test)
+add_executable(lidar_studio_io_benchmark "${CMAKE_CURRENT_SOURCE_DIR}/tools/benchmark_io.cpp")
+target_link_libraries(lidar_studio_io_benchmark PRIVATE lidar_viewer_export)
 if(Python3_Interpreter_FOUND)
   add_test(NAME perception_report_compare_smoke_test COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/perception_report_compare_smoke.py")

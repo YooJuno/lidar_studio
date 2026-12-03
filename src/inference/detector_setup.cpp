@@ -23,6 +23,9 @@
 namespace lidar_viewer {
 namespace fs=std::filesystem;
 namespace {
+#if (defined(__APPLE__) && defined(__aarch64__)) || (defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))) || (defined(__linux__) && defined(__x86_64__))
+#define LIDAR_STANDALONE_RUNTIME 1
+#endif
 struct Canceled {};
 class SetupLock {
 public:
@@ -166,12 +169,26 @@ struct DetectorSetup::Impl {
   }
   fs::path Python(const fs::path & root,const fs::path & data,const fs::path & log) {
     if(!prepared_python.empty()) return prepared_python;
-#if defined(__APPLE__) && defined(__aarch64__)
-    const auto runtime=data/"app-runtime",python=runtime/"bin/python3";
+#ifdef LIDAR_STANDALONE_RUNTIME
+#ifdef _WIN32
+    const fs::path executable="python.exe";
+    const std::string manifest_key="windows_x64";
+    const std::string tar="tar.exe";
+#elif defined(__linux__)
+    const fs::path executable="bin/python3";
+    const std::string manifest_key="linux_x64";
+    const std::string tar="tar";
+#else
+    const fs::path executable="bin/python3";
+    const std::string manifest_key="macos_arm64";
+    const std::string tar="/usr/bin/tar";
+#endif
+    const auto runtime=data/"app-runtime",python=runtime/executable;
     if(fs::is_regular_file(python)) return python;
     boost::property_tree::ptree manifest;
-    boost::property_tree::read_json((root/"lidar_detection/runtime.json").string(),manifest);
-    const auto url=manifest.get<std::string>("macos_arm64.url"),sha=manifest.get<std::string>("macos_arm64.sha256");
+    std::ifstream manifest_file(root/"lidar_detection/runtime.json");
+    boost::property_tree::read_json(manifest_file,manifest);
+    const auto url=manifest.get<std::string>(manifest_key+".url"),sha=manifest.get<std::string>(manifest_key+".sha256");
     if(sha.size()!=64) throw std::runtime_error("Invalid model runtime checksum manifest");
     const auto archive=data/"app-runtime.tar.gz";
     if(Sha256(archive)!=sha) {
@@ -179,6 +196,7 @@ struct DetectorSetup::Impl {
       try {
         Download(url,partial);Report("Verifying private runtime");
         if(Sha256(partial)!=sha) throw std::runtime_error("Runtime checksum mismatch; retry the download");
+        if(fs::exists(archive)) fs::remove(archive); // Windows rename cannot replace a damaged cached file.
         fs::rename(partial,archive);
       } catch(...) {std::error_code error;fs::remove(partial,error);throw;}
     }
@@ -186,13 +204,12 @@ struct DetectorSetup::Impl {
     TemporaryFolder temporary{data/(".runtime-"+std::to_string(ProcessId())+"-"+
       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))};
     if(!fs::create_directory(temporary.path)) throw std::runtime_error("Cannot prepare private model runtime folder");
-    RunCommand({"/usr/bin/tar","-xzf",archive.u8string(),"-C",temporary.path.u8string()},log);
-    if(!fs::is_regular_file(temporary.path/"python/bin/python3")) throw std::runtime_error("Downloaded runtime has no Python executable");
+    RunCommand({tar,"-xzf",archive.u8string(),"-C",temporary.path.u8string()},log);
+    if(!fs::is_regular_file(temporary.path/"python"/executable)) throw std::runtime_error("Downloaded runtime has no Python executable");
     Check();fs::rename(temporary.path/"python",runtime);return python;
 #else
     (void)root;(void)data;(void)log;
-    // Other platforms keep using their supported Python installation. The
-    // helper validates its version and reports any missing runtime in the UI.
+    // Architectures outside the distributed packages retain the Python fallback.
 #ifdef _WIN32
     return "python";
 #else
@@ -209,10 +226,14 @@ struct DetectorSetup::Impl {
       const SetupLock installation_lock(data/".setup-lock");
       const auto log=config/"detector-setup.log",status=config/"detector-setup-progress.json";
       {std::error_code error;fs::remove(status,error);}
-#if defined(__APPLE__) && defined(__aarch64__)
+#ifdef LIDAR_STANDALONE_RUNTIME
+#ifdef _WIN32
+      const auto bundled=root.parent_path()/"detector/runtime/python.exe";
+#else
       const auto bundled = root.parent_path()/"detector/runtime/bin/python3";
+#endif
       fs::path existing;
-      if (model=="base" || model=="transfusion") {
+      if (model=="base" || model=="transfusion" || model=="sigma" || model=="short_range_v4") {
         std::ifstream configured(config/"detector.cfg");
         for (std::string line; std::getline(configured,line);) {
           if (!line.empty() && line.back()=='\r') line.pop_back();
@@ -228,7 +249,7 @@ struct DetectorSetup::Impl {
       Report("Preparing model runtime");
       std::vector<std::string> arguments{python.u8string(),"-E","-s","-B","-u",script.u8string(),"--progress-file",status.u8string()};
       if (model!="all") arguments.insert(arguments.end(),{"--model",model});
-#if defined(__APPLE__) && defined(__aarch64__)
+#ifdef LIDAR_STANDALONE_RUNTIME
       // Packages go into the app-owned standalone interpreter, never system Python.
       arguments.insert(arguments.end(),{"--runtime-python",python.u8string()});
       if (!reuse_runtime) arguments.push_back("--install-packages");

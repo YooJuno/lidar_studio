@@ -26,12 +26,25 @@ class Model:
     downsample: int
     default_score: float  # conservative application preset; not vendor calibration
     files: tuple  # local name, URL, SHA-256
+    variance: bool = False
 
     @property
     def fused_name(self):return self.folder+'-portable-v2.onnx'
 
 
 MODELS={
+    'short_range_v4':Model('short_range_v4','Autoware ShortRange v4.1','centerpoint-shortrange-v4.1',
+        (-51.2,-51.2,-3.),(51.2,51.2,5.),(.16,.16,8.),640,64000,10,4,.35,(
+            ('pts_voxel_encoder.onnx',AUTOWARE_URL+'short_range/pts_voxel_encoder.onnx','2226334c931a4335e49a15bdf82e124c91022a778a92c55de496f03f629de6c7'),
+            ('pts_backbone_neck_head.onnx',AUTOWARE_URL+'short_range/pts_backbone_neck_head.onnx','c41d509c6523da69863bfb63d1cc66420952924b6ed4e0d49461f0ceb31b14b9'),
+            ('MODEL_CARD.md',AUTOWARE_URL+'README.md','3cbb8f0f196ef999d3406d88b0d349b808e3d826e2a02a3860dcce94762fc4cf'),
+            ('ml_package.param.yaml',AUTOWARE_URL+'short_range/ml_package.param.yaml','25556ed14780b2ccd1a3587fe2402db5aee7cf78d99771072013060678fa6370'))),
+    'sigma':Model('sigma','CenterPoint Sigma / Autoware v4.1','centerpoint-sigma-v4.1',
+        (-76.8,-76.8,-4.),(76.8,76.8,6.),(.32,.32,10.),480,40000,9,1,.35,(
+            ('pts_voxel_encoder.onnx',AUTOWARE_URL+'sigma/pts_voxel_encoder.onnx','18e8fca2921383e01674538f843481cc6f71c3cd6def061db4e7ca48ffe39866'),
+            ('pts_backbone_neck_head.onnx',AUTOWARE_URL+'sigma/pts_backbone_neck_head.onnx','cf26d50e75bf9f34da384abf3bfae86353d3b972d6b10185ba3996867df4e2c1'),
+            ('MODEL_CARD.md',AUTOWARE_URL+'README.md','3cbb8f0f196ef999d3406d88b0d349b808e3d826e2a02a3860dcce94762fc4cf'),
+            ('ml_package.param.yaml',AUTOWARE_URL+'sigma/ml_package.param.yaml','35f58d4c26bc5f9046bc40c22ea2115ec03d7f7534ae60a34e90c6cdfa39bb1c')),True),
     'tiny':Model('tiny','CenterPoint tiny / Autoware v4.1','centerpoint-tiny-v4.1',
         (-76.8,-76.8,-4.),(76.8,76.8,6.),(.32,.32,10.),480,40000,9,2,.35,(
             ('pts_voxel_encoder.onnx',AUTOWARE_URL+'tiny/pts_voxel_encoder.onnx','2c53465715c1fd2e9dc5727ef3fca74f4cdf0538f74286b0946e219d0ca5693b'),

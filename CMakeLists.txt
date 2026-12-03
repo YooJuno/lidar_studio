@@ -169,6 +169,7 @@ add_library(lidar_viewer_export STATIC
   src/roi/roi_export.cpp
   src/io/pointcloud/data_io.cpp
   src/datasets/dataset.cpp
+  src/datasets/public_dataset.cpp
   src/datasets/dataset_curation.cpp
   src/training/training_job.cpp)
 target_include_directories(lidar_viewer_export PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -256,8 +257,15 @@ if(BUILD_TESTING)
   find_package(Python3 QUIET COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
     add_executable(detector_setup_smoke_test tests/detector_setup_smoke.cpp)
-    target_link_libraries(detector_setup_smoke_test PRIVATE lidar_viewer_detector_setup)
-    add_test(NAME detector_setup_smoke_test COMMAND detector_setup_smoke_test ${Python3_EXECUTABLE})
+    add_executable(detector_runtime_fixture tests/detector_runtime_fixture.cpp)
+    target_link_libraries(detector_setup_smoke_test PRIVATE lidar_viewer_detector_setup OpenSSL::Crypto)
+    if(TARGET LibArchive::LibArchive)
+      target_link_libraries(detector_setup_smoke_test PRIVATE LibArchive::LibArchive)
+    else()
+      target_include_directories(detector_setup_smoke_test PRIVATE ${LibArchive_INCLUDE_DIRS})
+      target_link_libraries(detector_setup_smoke_test PRIVATE ${LibArchive_LIBRARIES})
+    endif()
+    add_test(NAME detector_setup_smoke_test COMMAND detector_setup_smoke_test ${Python3_EXECUTABLE} $<TARGET_FILE:detector_runtime_fixture>)
     set_tests_properties(detector_setup_smoke_test PROPERTIES TIMEOUT 30)
     add_test(NAME detector_setup_installer_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_detector_setup.py)
     set_tests_properties(detector_setup_installer_test PROPERTIES ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")

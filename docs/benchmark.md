@@ -14,6 +14,12 @@ In Studio, open **Viewer → Open → Perception benchmark… → Run**, choose 
 
 For a scripted comparison, build the source checkout and use Python 3.10 or later. `--detector` uses the Studio detector installation and its execution provider.
 
+The detector picker also supports the optional **CenterPoint Sigma** and
+**Autoware ShortRange v4.1** checkpoints. Install them from Objects before a run;
+their command-line IDs are `sigma` and `short_range_v4`. [Native dataset browsing](datasets.md)
+and [loader/inference measurements](performance.md) cover additional inputs and
+performance tuning separately from the nuScenes scoring protocol.
+
 ```bash
 cmake --build build --target lidar_studio_benchmark --parallel
 python -m venv .venv-benchmark

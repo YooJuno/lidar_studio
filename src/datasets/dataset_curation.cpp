@@ -79,6 +79,7 @@ DatasetTrashEntry TrashDatasetSample(const FrameHandle & frame) {
     if(fs::is_regular_file(path)) candidates.insert(Inside(entry.root,fs::absolute(path)));
   };
   add(frame.path);add(sample.metadata);
+  add(sample.boxes); // KITTI per-frame labels move with the scan; shared calibration stays put.
   if(frame.path.filename()=="coord.npy") {
     for(const auto * name:{"intensity.npy","segment.npy","draft_segment.npy","weak_segment.npy","label_confidence.npy","ring.npy","point_time.npy","point_index.npy","source_cache_point_index.npy","meta.json","annotations.json"}) add(frame.path.parent_path()/name);
   } else {

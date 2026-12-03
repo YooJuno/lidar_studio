@@ -27,7 +27,7 @@ class InstallerTests(unittest.TestCase):
         digest=hashlib.sha256(b'validated model').hexdigest()
         self.models={name:SimpleNamespace(folder=name+'-model',title=name,
             files=[('model.onnx','https://models.example.test/'+name,digest)])
-            for name in ('tiny','short_range','base','transfusion')}
+            for name in ('tiny','short_range','base','transfusion','sigma','short_range_v4')}
         self.run=self.enter(patch.object(setup.subprocess,'run'))
         self.enter(patch.object(setup,'directories',return_value=(self.config,self.data)))
         self.enter(patch.object(setup,'MODELS',self.models))
@@ -102,6 +102,23 @@ class InstallerTests(unittest.TestCase):
         self.assertTrue(all(call.args[0][0]==str(python) for call in self.run.call_args_list))
         self.assertEqual(dict(line.split('=',1) for line in config.read_text().splitlines()),
             dict(original,transfusion_model_dir=str(self.data/'transfusion-model')))
+
+    def test_new_optional_models_reuse_runtime_and_preserve_existing_models(self):
+        python=self.root/'existing runtime/python';python.parent.mkdir();python.touch()
+        config=self.config/'detector.cfg'
+        config.write_text(f'python={python}\nprovider=cpu\nmodel_dir=/custom/tiny\nbase_model_dir=/custom/base\n')
+        for model in ('sigma','short_range_v4'):
+            with self.subTest(model=model), patch.object(sys,'argv',['setup','--model',model]), \
+                    patch.object(setup.urllib.request,'urlopen',side_effect=self.response) as download:
+                before=self.run.call_count;setup.main()
+                self.assertEqual(download.call_count,1)
+                self.assertEqual(self.run.call_count-before,2)
+                values=dict(line.split('=',1) for line in config.read_text().splitlines())
+                self.assertEqual(values['python'],str(python))
+                self.assertEqual(values['model_dir'],'/custom/tiny')
+                self.assertEqual(values['base_model_dir'],'/custom/base')
+                self.assertEqual(values[setup.MODEL_CONFIG_KEYS[model]],str(self.data/(model+'-model')))
+        self.assertIn('sigma_model_dir=',config.read_text())
 
     def test_failed_checksum_preserves_configuration_and_removes_partial(self):
         (self.config/'detector.cfg').write_text('previous working setup')

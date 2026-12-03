@@ -17,7 +17,7 @@ sys.path.insert(0,str(ROOT/'python'))
 from lidar_detection.models import DEFAULT_MODELS, MODELS, sha256_file
 
 MODEL_CONFIG_KEYS={'tiny':'model_dir','short_range':'short_range_model_dir','base':'base_model_dir',
-    'transfusion':'transfusion_model_dir'}
+    'transfusion':'transfusion_model_dir','sigma':'sigma_model_dir','short_range_v4':'short_range_v4_model_dir'}
 
 def directories():
     home=Path.home()
@@ -63,7 +63,7 @@ def main():
     selected=DEFAULT_MODELS if args.model=='all' else (args.model,)
     requested_python=args.runtime_python.expanduser().absolute() if args.runtime_python else None
     configured_python=Path(previous['python']).expanduser().absolute() if previous.get('python') else None
-    reuse_runtime=(args.model in ('base','transfusion') and not args.cuda and configured_python is not None
+    reuse_runtime=(args.model not in ('all',*DEFAULT_MODELS) and not args.cuda and configured_python is not None
         and configured_python.is_file() and requested_python in (None,configured_python))
     runtime_python=configured_python if reuse_runtime else requested_python
     if not runtime_python and not (3,10)<=sys.version_info[:2]<=(3,13):
@@ -123,7 +123,7 @@ def main():
     for variant,key in MODEL_CONFIG_KEYS.items():
         # Installing a single variant must not replace paths for other models.
         previous_path=previous.get(key)
-        if variant=='transfusion' and variant not in selected and not previous_path:
+        if variant not in DEFAULT_MODELS and variant not in selected and not previous_path:
             continue
         default_path=str(data/MODELS[variant].folder)
         if variant=='short_range' and not previous_path and previous.get('model_dir'):

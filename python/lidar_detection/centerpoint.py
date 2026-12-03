@@ -204,6 +204,11 @@ def decode(outputs,score_threshold=.35,model='tiny'):
     values={name.split('/')[-1]:value for name,value in outputs.items()}
     heatmap=values['heatmap'][0]
     if heatmap.shape!=(5,spec.grid//spec.downsample,spec.grid//spec.downsample):raise ValueError('Model head geometry does not match the selected model')
+    # Sigma appends log-variance channels after the mean regression channels.
+    # Studio displays the mean boxes; variance and velocity are not tracker inputs.
+    for name,channels in [('reg',2),('height',1),('dim',3),('rot',2)]:
+        expected=(1,channels*(2 if spec.variance else 1),*heatmap.shape[1:])
+        if values[name].shape!=expected:raise ValueError('Model regression schema does not match the selected model')
     step=spec.voxel[0]*spec.downsample;minimum=spec.minimum
     labels=np.argmax(heatmap,axis=0)
     logits=np.max(heatmap,axis=0)
@@ -211,9 +216,9 @@ def decode(outputs,score_threshold=.35,model='tiny'):
     ys,xs=np.nonzero(scores>=score_threshold)
     if not len(xs):return np.empty((0,9),np.float32)
     labels=labels[ys,xs];scores=scores[ys,xs]
-    reg=values['reg'][0,:,ys,xs];height=values['height'][0,0,ys,xs]
-    dimensions=values['dim'][0,:,ys,xs]
-    rotation=values['rot'][0,:,ys,xs]
+    reg=values['reg'][0,:2,ys,xs];height=values['height'][0,0,ys,xs]
+    dimensions=values['dim'][0,:3,ys,xs]
+    rotation=values['rot'][0,:2,ys,xs]
     norm=np.sqrt(np.square(rotation).sum(axis=1))
     keep=(norm>=np.array([.3,.3,.3,.3,0],np.float32)[labels])
     xs,ys,labels,scores,reg,height,dimensions,rotation=(v[keep] for v in [xs,ys,labels,scores,reg,height,dimensions,rotation])
@@ -226,7 +231,7 @@ def decode(outputs,score_threshold=.35,model='tiny'):
 
 
 class CenterPoint:
-    def __init__(self,folder,provider='auto',model='tiny',*,use_tf32=True):
+    def __init__(self,folder,provider='auto',model='tiny',*,use_tf32=True,cpu_threads=0):
         import onnxruntime as ort
         self.spec=get_model(model);self.model=model
         self.folder=Path(folder);verify_weights(self.folder,model)
@@ -240,7 +245,8 @@ class CenterPoint:
             providers=[('CUDAExecutionProvider',{'cudnn_conv_algo_search':'HEURISTIC',
                 'arena_extend_strategy':'kSameAsRequested','use_tf32':int(use_tf32),
                 'prefer_nhwc':int(model=='short_range' and use_tf32)}),*providers]
-        options=make_session_options(ort,cpu_only=providers==['CPUExecutionProvider'])
+        options=make_session_options(ort,cpu_only=providers==['CPUExecutionProvider'],cpu_threads=cpu_threads)
+        self.cpu_threads=options.intra_op_num_threads
         self.session=ort.InferenceSession(str(path),sess_options=options,providers=providers)
         self.provider=self.session.get_providers()[0]
         self.output_names=[value.name for value in self.session.get_outputs()]
@@ -256,4 +262,5 @@ class CenterPoint:
         stats.update(preprocess_ms=(prepared-started)*1000,inference_ms=(inferred-prepared)*1000,
             postprocess_ms=(time.perf_counter()-inferred)*1000,latency_ms=(time.perf_counter()-started)*1000,provider=self.provider,
             postprocess_backend=nms_backend_name())
+        stats['cpu_threads']=self.cpu_threads
         return boxes,stats

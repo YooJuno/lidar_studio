@@ -9,7 +9,7 @@ namespace lidar_viewer::algorithms
 {
 constexpr bool IsDetectorModel(std::string_view model)
 {
-  return model == "tiny" || model == "short_range" || model == "base" || model == "transfusion";
+  return model == "tiny" || model == "short_range" || model == "base" || model == "transfusion" || model == "sigma" || model == "short_range_v4";
 }
 
 enum DetectionClassId
@@ -28,6 +28,7 @@ struct DetectionParams
   bool enabled{false};
   std::string model{"short_range"};
   float min_confidence{0.50f};
+  int cpu_threads{0}; // 0 selects a bounded automatic pool; CUDA keeps its own pool.
   static constexpr std::uint32_t AllClasses = (1u << 5) - 1;
   std::uint32_t classes{AllClasses};
   bool Accepts(const Detection & detection) const {

@@ -43,7 +43,12 @@ release bundles include them; the app can also download verified originals
 into user storage. Model cards and training-data terms still apply. The
 project's MIT license grants no additional rights over third-party data.
 
-Autoware TransFusion LiDAR and TerraSeg Small weights are installed separately
+Autoware Base, Sigma, ShortRange v4.1 and TransFusion LiDAR weights are installed
+separately from checksum-pinned official releases and retain their Apache-2.0
+model cards and training-data terms. The private CPython runtime downloads on
+Windows x64, Linux x64 and macOS arm64 retain the Python Build Standalone notices.
+
+TerraSeg Small weights are installed separately
 from their pinned official releases. TerraSeg requires explicit acceptance of
 its noncommercial model terms during setup.
 

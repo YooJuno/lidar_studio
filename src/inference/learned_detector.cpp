@@ -66,11 +66,12 @@ void LearnedDetector::Stop() {
   if (impl_->thread.joinable()) impl_->thread.join();
   {std::lock_guard<std::mutex> lock(impl_->process_mutex);impl_->child.Close();}
 }
-void LearnedDetector::Start(const std::filesystem::path & root,const std::string & variant) {
+void LearnedDetector::Start(const std::filesystem::path & root,const std::string & variant,int cpu_threads) {
   if (!algorithms::IsDetectorModel(variant)) throw std::invalid_argument("Unknown detector model");
+  if(cpu_threads<0 || cpu_threads>64) throw std::invalid_argument("CPU thread count must be 0..64");
   Stop();
   const auto config=UserConfigurationDirectory()/"detector.cfg";
-  std::filesystem::path python,model,short_model,base_model,transfusion_model;std::string provider="auto",line;bool managed=false;
+  std::filesystem::path python,model,short_model,base_model,transfusion_model,sigma_model,short_v4_model;std::string provider="auto",line;bool managed=false;
   std::ifstream file(config);
   while (std::getline(file,line)) {
     if (!line.empty() && line.back()=='\r') line.pop_back();
@@ -81,6 +82,8 @@ void LearnedDetector::Start(const std::filesystem::path & root,const std::string
     else if (key=="short_range_model_dir") short_model=std::filesystem::u8path(value);
     else if (key=="base_model_dir") base_model=std::filesystem::u8path(value);
     else if (key=="transfusion_model_dir") transfusion_model=std::filesystem::u8path(value);
+    else if (key=="sigma_model_dir") sigma_model=std::filesystem::u8path(value);
+    else if (key=="short_range_v4_model_dir") short_v4_model=std::filesystem::u8path(value);
     else if (key=="provider" && value=="cpu") provider=value;
     else if (key=="managed_runtime") managed=value=="1";
   }
@@ -90,6 +93,8 @@ void LearnedDetector::Start(const std::filesystem::path & root,const std::string
   if (variant=="base") model=!base_model.empty() ? base_model : model_root.empty() ?
     std::filesystem::path{} : model_root/"centerpoint-base-v4.1";
   if (variant=="transfusion") model=transfusion_model;
+  if (variant=="sigma") model=sigma_model;
+  if (variant=="short_range_v4") model=short_v4_model;
   // Packaged Mac builds contain an offline, relocatable CPU runtime. Explicit
   // user configurations retain priority; a new Mac needs no setup command.
   const auto assets=root.parent_path()/"detector";
@@ -111,7 +116,7 @@ void LearnedDetector::Start(const std::filesystem::path & root,const std::string
     }
     impl_->status.configured=true;impl_->status.message="Loading "+std::string(bundled ? "bundled " : "")+variant+" model...";
   }
-  impl_->thread=std::thread([this,root,python,model,variant,provider,config,bundled] {
+  impl_->thread=std::thread([this,root,python,model,variant,provider,config,bundled,cpu_threads] {
 #ifndef _WIN32
     // A closed worker pipe must raise an error, never terminate the GUI.
     sigset_t blocked;sigemptyset(&blocked);sigaddset(&blocked,SIGPIPE);pthread_sigmask(SIG_BLOCK,&blocked,nullptr);
@@ -124,6 +129,7 @@ void LearnedDetector::Start(const std::filesystem::path & root,const std::string
         if (bundled) arguments.insert(arguments.end(),{"-E","-s"});
         arguments.insert(arguments.end(),{root/"detector_worker.py","--model-dir",model,
           "--provider",provider,"--model",variant,"--native-dir",ExecutablePath().parent_path()});
+        if(cpu_threads) arguments.insert(arguments.end(),{"--cpu-threads",std::to_string(cpu_threads)});
         impl_->child.Open(python,arguments,config.parent_path()/"detector.log");
       }
       auto ready=ReadReply(impl_->child,0);

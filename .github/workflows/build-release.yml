@@ -89,6 +89,13 @@ jobs:
             --model-dir "$XDG_DATA_HOME/lidar_viewer/detector/centerpoint-base-v4.1"
           python3 tools/setup_detector.py --model transfusion
           "$runtime" tests/test_transfusion.py
+          for model in sigma short_range_v4; do
+            python3 tools/setup_detector.py --model "$model"
+            folder=centerpoint-sigma-v4.1
+            if [ "$model" = short_range_v4 ]; then folder=centerpoint-shortrange-v4.1; fi
+            "$runtime" tests/test_centerpoint.py --require-native --provider cpu --model "$model" \
+              --model-dir "$XDG_DATA_HOME/lidar_viewer/detector/$folder"
+          done
       - name: Asynchronous detector playback and ROI GUI test
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'

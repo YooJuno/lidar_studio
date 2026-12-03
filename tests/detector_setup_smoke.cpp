@@ -1,8 +1,14 @@
 #include "lidar_viewer/detector_setup.hpp"
 #include "lidar_viewer/platform.hpp"
+#include <archive.h>
+#include <archive_entry.h>
+#include <openssl/evp.h>
+#include <array>
 #include <chrono>
 #include <fstream>
 #include <iostream>
+#include <iomanip>
+#include <sstream>
 #include <stdexcept>
 #include <thread>
 
@@ -27,12 +33,36 @@ template<class F> void Wait(F condition) {
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
 }
+std::string RuntimeArchive(const std::filesystem::path & target,const std::filesystem::path & executable) {
+  std::ifstream input(executable,std::ios::binary);
+  const std::string bytes{std::istreambuf_iterator<char>(input),{}};
+  Check(!bytes.empty(),"Runtime fixture executable missing");
+  std::ofstream output(target,std::ios::binary);
+  auto * archive=archive_write_new();archive_write_add_filter_gzip(archive);archive_write_set_format_pax_restricted(archive);
+  Check(archive_write_open(archive,&output,nullptr,[](struct archive *,void * context,const void * data,size_t count)->la_ssize_t {
+    auto & file=*static_cast<std::ofstream *>(context);file.write(static_cast<const char *>(data),static_cast<std::streamsize>(count));
+    return file ? static_cast<la_ssize_t>(count) : -1;
+  },nullptr)==ARCHIVE_OK,"Cannot create runtime fixture archive");
+  auto * entry=archive_entry_new();
+#ifdef _WIN32
+  archive_entry_set_pathname(entry,"python/python.exe");
+#else
+  archive_entry_set_pathname(entry,"python/bin/python3");
+#endif
+  archive_entry_set_filetype(entry,AE_IFREG);archive_entry_set_perm(entry,0755);archive_entry_set_size(entry,static_cast<la_int64_t>(bytes.size()));
+  Check(archive_write_header(archive,entry)==ARCHIVE_OK && archive_write_data(archive,bytes.data(),bytes.size())==static_cast<la_ssize_t>(bytes.size()),"Cannot write runtime fixture");
+  archive_entry_free(entry);Check(archive_write_close(archive)==ARCHIVE_OK,"Cannot close runtime fixture archive");archive_write_free(archive);output.close();
+  std::ifstream file(target,std::ios::binary);const std::string payload{std::istreambuf_iterator<char>(file),{}};
+  std::array<unsigned char,EVP_MAX_MD_SIZE> digest{};unsigned count=0;
+  Check(EVP_Digest(payload.data(),payload.size(),digest.data(),&count,EVP_sha256(),nullptr)==1,"Cannot hash runtime fixture");
+  std::ostringstream text;text<<std::hex<<std::setfill('0');for(unsigned i=0;i<count;++i) text<<std::setw(2)<<unsigned(digest[i]);return text.str();
+}
 }
 int main(int argc,char ** argv) {
   namespace fs=std::filesystem;using namespace lidar_viewer;
   fs::path root;
   try {
-    Check(argc==2,"Pass a Python interpreter");root=TemporaryDirectory("lidar-setup-test-")/fs::u8path("model space 한글");fs::create_directories(root);
+    Check(argc==3,"Pass a Python interpreter and the runtime fixture executable");root=TemporaryDirectory("lidar-setup-test-")/fs::u8path("model space 한글");fs::create_directories(root);
     Environment("XDG_CONFIG_HOME",(root/"settings").u8string());Environment("XDG_DATA_HOME",(root/"data").u8string());
     const auto config=UserConfigurationDirectory();fs::create_directories(config);
     const auto script=root/"setup 'literal'.py",mode=root/"mode",entered=root/"entered";
@@ -68,6 +98,23 @@ config=Path(os.environ['XDG_CONFIG_HOME'])/'lidar_viewer'
     std::ofstream(mode)<<"ready";setup.Start(root,script);Wait([&]{return !setup.Progress().Active();});
     Check(setup.Progress().stage==DetectorSetupStage::Ready && Read(config/"detector.cfg")=="new validated configuration","Retry did not publish the successful setup");
     Check(DetectorSetup::DataDirectory()==root/"data/lidar_viewer/detector","Data directory ignored its override");
+#if (defined(__APPLE__) && defined(__aarch64__)) || (defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))) || (defined(__linux__) && defined(__x86_64__))
+    const auto data=DetectorSetup::DataDirectory();
+    const auto digest=RuntimeArchive(data/"app-runtime.tar.gz",fs::u8path(argv[2]));
+    fs::create_directories(root/"lidar_detection");
+#ifdef _WIN32
+    const auto key="windows_x64";
+#elif defined(__linux__)
+    const auto key="linux_x64";
+#else
+    const auto key="macos_arm64";
+#endif
+    std::ofstream(root/"lidar_detection/runtime.json")<<"{\""<<key<<"\":{\"url\":\"https://invalid.example.test/unused\",\"sha256\":\""<<digest<<"\"}}";
+    DetectorSetup bootstrap;Check(bootstrap.Start(root,script),"Private runtime preparation did not start");
+    Wait([&]{return !bootstrap.Progress().Active();});
+    if(bootstrap.Progress().stage!=DetectorSetupStage::Ready) throw std::runtime_error(bootstrap.Progress().error+"\n"+bootstrap.Progress().log);
+    Check(Read(config/"detector.cfg")=="private validated configuration","Bootstrap did not execute the private interpreter with isolated package arguments");
+#endif
     fs::remove_all(root.parent_path());std::cout<<"Detector setup: background progress, exclusive install, cancellation, failure preservation and retry passed\n";return 0;
   } catch(const std::exception & error) {std::cerr<<error.what()<<'\n';if(!root.empty()) fs::remove_all(root.parent_path());return 1;}
 }

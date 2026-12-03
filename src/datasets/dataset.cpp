@@ -1,5 +1,6 @@
 #include "lidar_viewer/dataset.hpp"
 #include "lidar_viewer/roi.hpp"
+#include "public_dataset.hpp"
 #include <cmath>
 #include <boost/property_tree/json_parser.hpp>
 #include <algorithm>
@@ -88,7 +89,6 @@ FrameData Numpy(const fs::path & path, bool preserve_source_intensity, std::vect
     throw std::runtime_error("Point arrays must be float32/float64 N x 3 or N x 4");
   FrameData frame;frame.points.resize(array.rows);
   frame.has_source_intensity = array.columns == 4;
-  std::array<char,32> row{};
   const std::uint16_t endian=1;
   const bool packed=array.columns==4 && array.width==4 && !array.big && *reinterpret_cast<const unsigned char *>(&endian)==1;
   if(packed) {
@@ -96,12 +96,23 @@ FrameData Numpy(const fs::path & path, bool preserve_source_intensity, std::vect
     array.file.read(reinterpret_cast<char *>(frame.points.data()),static_cast<std::streamsize>(frame.points.size()*sizeof(KittiPoint)));
     if(!array.file) throw std::runtime_error("Truncated NumPy point payload");
   }
-  else for (auto & point:frame.points) {
-    array.file.read(row.data(),static_cast<std::streamsize>(array.columns*array.width));
-    point={static_cast<float>(Scalar(row.data(),array.width,'f',array.big)),
-      static_cast<float>(Scalar(row.data()+array.width,array.width,'f',array.big)),
-      static_cast<float>(Scalar(row.data()+2*array.width,array.width,'f',array.big)),
-      array.columns==4 ? static_cast<float>(Scalar(row.data()+3*array.width,array.width,'f',array.big)) : 1.f};
+  else {
+    // Convert bounded blocks instead of making one stream call per point.
+    const auto stride=array.columns*array.width;
+    constexpr std::size_t block_rows=16384;
+    std::vector<char> block(block_rows*stride);
+    for(std::size_t begin=0;begin<array.rows;begin+=block_rows) {
+      const auto count=std::min(block_rows,array.rows-begin);
+      array.file.read(block.data(),static_cast<std::streamsize>(count*stride));
+      if(!array.file) throw std::runtime_error("Truncated NumPy point payload");
+      for(std::size_t i=0;i<count;++i) {
+        const auto * data=block.data()+i*stride;
+        frame.points[begin+i]={static_cast<float>(Scalar(data,array.width,'f',array.big)),
+          static_cast<float>(Scalar(data+array.width,array.width,'f',array.big)),
+          static_cast<float>(Scalar(data+2*array.width,array.width,'f',array.big)),
+          array.columns==4 ? static_cast<float>(Scalar(data+3*array.width,array.width,'f',array.big)) : 1.f};
+      }
+    }
   }
   if(!array.file) throw std::runtime_error("Truncated point array: "+path.u8string());
   if (path.filename() != "coord.npy" || frame.has_source_intensity) return frame;
@@ -117,11 +128,17 @@ FrameData Numpy(const fs::path & path, bool preserve_source_intensity, std::vect
     throw std::runtime_error("Intensity array does not match coordinate count");
   frame.has_source_intensity = true;
   if (!legacy_intensity) raw_reflectivity.reserve(array.rows);
-  for (auto & point : frame.points) {
-    values.file.read(row.data(), static_cast<std::streamsize>(values.width));
-    const float value = static_cast<float>(Scalar(row.data(), values.width, values.type, values.big));
-    if (legacy_intensity) point.intensity = value;
-    else raw_reflectivity.push_back(value);
+  constexpr std::size_t block_rows=16384;
+  std::vector<char> block(block_rows*values.width);
+  for(std::size_t begin=0;begin<array.rows;begin+=block_rows) {
+    const auto count=std::min(block_rows,array.rows-begin);
+    values.file.read(block.data(),static_cast<std::streamsize>(count*values.width));
+    if(!values.file) throw std::runtime_error("Truncated intensity array");
+    for(std::size_t i=0;i<count;++i) {
+      const float value=static_cast<float>(Scalar(block.data()+i*values.width,values.width,values.type,values.big));
+      if(legacy_intensity) frame.points[begin+i].intensity=value;
+      else raw_reflectivity.push_back(value);
+    }
   }
   if (!values.file) throw std::runtime_error("Truncated intensity array");
   return frame;
@@ -156,19 +173,43 @@ FrameData Pcd(const fs::path & path, bool preserve_source_intensity, std::vector
   }
   if(selected[0]<0 || selected[1]<0 || selected[2]<0 || (format!="binary" && format!="ascii"))
     throw std::runtime_error("PCD needs x/y/z fields and binary or ascii data; binary_compressed is not supported");
-  FrameData frame;frame.points.reserve(points);std::vector<char> bytes(stride);std::vector<double> values(fields);
+  FrameData frame;frame.points.reserve(points);std::vector<char> bytes;std::vector<double> values(fields);
   frame.has_source_intensity = selected[3] >= 0;
   const bool save_reflectivity = preserve_source_intensity && !frame.has_source_intensity && reflectivity >= 0;
   if (save_reflectivity) {
     frame.has_source_intensity = true;
     raw_reflectivity.reserve(points);
   }
+  const std::uint16_t endian=1;
+  bool packed=format=="binary" && stride==sizeof(KittiPoint) && *reinterpret_cast<const unsigned char *>(&endian)==1;
+  for(std::size_t j=0;j<4 && packed;++j) {
+    const auto field=selected[j];
+    packed=field>=0 && offsets[static_cast<std::size_t>(field)]==j*4 && sizes[static_cast<std::size_t>(field)]==4 &&
+      types[static_cast<std::size_t>(field)]=='F' && counts[static_cast<std::size_t>(field)]==1;
+  }
+  if(packed) {
+    frame.points.resize(points);
+    file.read(reinterpret_cast<char *>(frame.points.data()),static_cast<std::streamsize>(points*sizeof(KittiPoint)));
+    if(!file) throw std::runtime_error("Truncated PCD data");
+    return frame;
+  }
+  const char * record=nullptr;
   const auto read_field = [&](std::size_t field) {
     return static_cast<float>(format == "binary" ?
-      Scalar(bytes.data() + offsets[field], sizes[field], types[field]) : values[columns[field]]);
+      Scalar(record + offsets[field], sizes[field], types[field]) : values[columns[field]]);
   };
+  // Keep memory bounded even for large PCD records; never retain a second cloud.
+  const auto block_rows=std::max<std::size_t>(1,1048576/stride);
+  if(format=="binary") bytes.resize(std::min(points,block_rows)*stride);
   for(std::size_t i=0;i<points;++i) {
-    if(format=="binary") {file.read(bytes.data(),static_cast<std::streamsize>(stride));if(!file) throw std::runtime_error("Truncated PCD data");}
+    if(format=="binary") {
+      if(i%block_rows==0) {
+        const auto count=std::min(points-i,block_rows);
+        file.read(bytes.data(),static_cast<std::streamsize>(count*stride));
+        if(!file) throw std::runtime_error("Truncated PCD data");
+      }
+      record=bytes.data()+(i%block_rows)*stride;
+    }
     else for(auto & value:values) if(!(file>>value)) throw std::runtime_error("Invalid ASCII PCD data");
     std::array<float,4> point{{0,0,0,1}};
     for (std::size_t j = 0; j < point.size(); ++j)
@@ -178,14 +219,24 @@ FrameData Pcd(const fs::path & path, bool preserve_source_intensity, std::vector
   }
   return frame;
 }
-FrameData BinaryXyzi(const fs::path & path)
+FrameData BinaryXyzi(const fs::path & path, bool with_ring=false)
 {
   const auto bytes=fs::file_size(path);
-  if(bytes%sizeof(KittiPoint) || bytes/sizeof(KittiPoint)>kMaxPoints)
-    throw std::runtime_error("BIN points must contain float32 XYZI records (16 bytes per point)");
-  FrameData frame;frame.points.resize(static_cast<std::size_t>(bytes/sizeof(KittiPoint)));
+  const auto stride=with_ring ? 20u : sizeof(KittiPoint);
+  if(bytes%stride || bytes/stride>kMaxPoints)
+    throw std::runtime_error(with_ring ? "nuScenes points must contain float32 XYZI + ring (20 bytes per point)" :
+      "BIN points must contain float32 XYZI records (16 bytes per point)");
+  FrameData frame;frame.points.resize(static_cast<std::size_t>(bytes/stride));
   std::ifstream input(path,std::ios::binary);
-  input.read(reinterpret_cast<char *>(frame.points.data()),static_cast<std::streamsize>(bytes));
+  if(with_ring) {
+    std::array<std::array<float,5>,16384> block{};
+    for(std::size_t begin=0;begin<frame.points.size();begin+=block.size()) {
+      const auto count=std::min(block.size(),frame.points.size()-begin);
+      input.read(reinterpret_cast<char *>(block.data()),static_cast<std::streamsize>(count*stride));
+      if(!input) throw std::runtime_error("Truncated nuScenes point cloud");
+      for(std::size_t i=0;i<count;++i) frame.points[begin+i]={block[i][0],block[i][1],block[i][2],block[i][3]};
+    }
+  } else input.read(reinterpret_cast<char *>(frame.points.data()),static_cast<std::streamsize>(bytes));
   if(!input) throw std::runtime_error("Cannot read BIN point cloud: "+path.u8string());
   return frame;
 }
@@ -213,7 +264,18 @@ void Add(std::vector<FrameHandle> & frames,const fs::path & root,const fs::path 
   }
   for(const auto & labels:{points.parent_path()/"segment.npy",root/"labels"/fs::u8path(points.stem().u8string()+".npy")})
     if(fs::is_regular_file(labels)) {sample->labels=labels;break;}
+  public_dataset::Describe(points,*sample);
   FrameHandle frame;frame.path=points;frame.format=points.extension()==".npy" ? InputFormat::Numpy : points.extension()==".bin" ? InputFormat::DatasetXyzi : InputFormat::Pcd;
+  if(sample->format==DatasetSample::Format::NuScenes) {
+    const auto name=points.filename().u8string();const auto separator=name.rfind("__");
+    if(separator!=std::string::npos) {
+      const auto end=name.find('.',separator+2);const auto stamp=name.substr(separator+2,end-separator-2);
+      if(stamp.size()>=15 && stamp.size()<=16 && stamp.find_first_not_of("0123456789")==std::string::npos) {
+        const auto micros=std::stoll(stamp);
+        if(micros<=std::numeric_limits<std::int64_t>::max()/1000) frame.bag_timestamp_ns=micros*1000;
+      }
+    }
+  }
   frame.label=sample->name;frame.dataset_sample=sample;frames.push_back(std::move(frame));
 }
 void AddFile(std::vector<FrameHandle> & frames,const fs::path & points)
@@ -246,6 +308,9 @@ void Scan(const fs::path & root,std::vector<FrameHandle> & frames,InputLoadState
 {
   if(load) load->CheckCancelled();
   if(depth>32) throw std::runtime_error("Dataset nesting exceeds 32 folders");
+  if(fs::is_directory(root/"samples/LIDAR_TOP")) {
+    Scan(root/"samples/LIDAR_TOP",frames,load,include_bin,depth+1);return;
+  }
   if(fs::is_regular_file(root/"metadata.json")) {
     const auto manifest=Json(root/"metadata.json");
     if(manifest.get<std::string>("schema","")=="lidar_studio.roi_dataset") {
@@ -265,32 +330,37 @@ void Scan(const fs::path & root,std::vector<FrameHandle> & frames,InputLoadState
   for(const auto & entry:fs::directory_iterator(root,fs::directory_options::skip_permission_denied)) {
     if(entry.is_symlink()) continue;
     if(entry.is_directory()) children.push_back(entry.path());
-    else if(entry.is_regular_file() && (IsDatasetFile(entry.path()) || (include_bin && entry.path().extension()==".bin"))) files.push_back(entry.path());
+    else if(entry.is_regular_file() && (IsDatasetFile(entry.path()) || ((include_bin || public_dataset::PointDirectory(root)) && entry.path().extension()==".bin"))) files.push_back(entry.path());
   }
   const auto by_name=[](const fs::path & a,const fs::path & b) {return NaturalLess(a.filename().u8string(),b.filename().u8string());};
   std::sort(files.begin(),files.end(),by_name);std::sort(children.begin(),children.end(),by_name);
   for(const auto & file:files) {
     if(load) load->CheckCancelled();
     const auto stem=file.stem().u8string();
-    if(stem=="intensity" || stem=="segment" || stem=="weak_segment" || stem=="ring" || stem=="point_time" || stem=="point_index" || stem=="draft_segment" || stem=="label_confidence" || stem=="source_cache_point_index") continue;
+    if(stem=="intensity" || stem=="reflectivity" || stem=="segment" || stem=="weak_segment" || stem=="ring" || stem=="point_time" || stem=="point_index" || stem=="draft_segment" || stem=="label_confidence" || stem=="source_cache_point_index") continue;
     if(file.extension()==".pcd" && fs::is_regular_file(file.parent_path()/fs::u8path(file.stem().u8string()+".npy"))) continue;
     AddFile(frames,file);
   }
   for(const auto & child:children) {
     const auto name=child.filename().u8string();
-    if(name==".lidar_studio_trash" || name=="labels" || name=="annotations" || name=="metadata" || name=="training" || name==".git" || name=="__pycache__") continue;
+    if(name==".lidar_studio_trash" || name=="labels" || name=="annotations" || name=="metadata" || name==".git" || name=="__pycache__" || name=="voxels" || name=="image_2" || name=="image_3" || name=="calib" || name=="label_2") continue;
+    // Native nuScenes trees contain camera/radar assets alongside LIDAR_TOP.
+    if((root.filename()=="samples" || root.filename()=="sweeps") && fs::is_directory(root/"LIDAR_TOP") && name!="LIDAR_TOP") continue;
+    if(name=="training" && !fs::is_directory(child/"velodyne")) continue;
+    if(name=="sweeps" && fs::is_directory(root/"samples/LIDAR_TOP")) continue; // Root opens keyframes; sweeps may be opened explicitly.
     Scan(child,frames,load,include_bin,depth+1);
   }
 }
 }  // namespace
 bool IsDatasetFile(const fs::path & path) {return path.extension()==".npy" || path.extension()==".pcd";}
+bool IsNativeDatasetDirectory(const fs::path & path) {return public_dataset::PointDirectory(path);}
 std::vector<FrameHandle> ResolveDatasetFrames(const fs::path & path,InputLoadState * load,bool include_bin)
 {
   if((path.filename()=="points" || path.filename()=="pointcloud") && fs::is_regular_file(path.parent_path()/"metadata.json"))
     return ResolveDatasetFrames(path.parent_path(),load,include_bin);
   std::vector<FrameHandle> frames;
   if(fs::is_regular_file(path)) {
-    if(!IsDatasetFile(path) && !(include_bin && path.extension()==".bin")) throw std::runtime_error("Choose an NPY, PCD or XYZI BIN point cloud");
+    if(!IsDatasetFile(path) && !((include_bin || public_dataset::PointDirectory(path.parent_path())) && path.extension()==".bin")) throw std::runtime_error("Choose an NPY, PCD or XYZI BIN point cloud");
     AddFile(frames,path);
   } else Scan(path,frames,load,include_bin);
   std::map<std::string,std::size_t> names;
@@ -302,15 +372,26 @@ std::vector<FrameHandle> ResolveDatasetFrames(const fs::path & path,InputLoadSta
   std::stable_sort(frames.begin(),frames.end(),[](const FrameHandle & a,const FrameHandle & b) {
     return a.label==b.label ? NaturalLess(a.path.generic_u8string(),b.path.generic_u8string()) : NaturalLess(a.label,b.label);
   });
+  // Scans runs perception on raw native clouds. Samples (include_bin) reviews
+  // their supplied labels without applying alignment or detection to annotations.
+  if(!include_bin) for(auto & frame:frames) {
+    const auto format=frame.dataset_sample->format;
+    if(format==DatasetSample::Format::Generic) continue;
+    frame.format=format==DatasetSample::Format::NuScenes ? InputFormat::NuScenesXyzir : InputFormat::KittiXyzi;
+    frame.dataset_sample.reset();
+  }
   return frames;
 }
 FrameData LoadDatasetFrame(const FrameHandle & handle, bool preserve_source_intensity)
 {
   std::vector<float> raw_reflectivity;
   auto frame = handle.format == InputFormat::Numpy ? Numpy(handle.path, preserve_source_intensity, raw_reflectivity) :
-    handle.format == InputFormat::DatasetXyzi ? BinaryXyzi(handle.path) :
+    (handle.format == InputFormat::DatasetXyzi || handle.format == InputFormat::NuScenesXyzir) ?
+    BinaryXyzi(handle.path,handle.format==InputFormat::NuScenesXyzir || (handle.dataset_sample &&
+      handle.dataset_sample->format==DatasetSample::Format::NuScenes)) :
     Pcd(handle.path, preserve_source_intensity, raw_reflectivity);
-  if(handle.format==InputFormat::Pcd && !handle.dataset_sample) {
+  frame.timestamp_ns=handle.bag_timestamp_ns;
+  if(!handle.dataset_sample) {
     if(!raw_reflectivity.empty())
       frame.source_intensities=std::make_shared<const std::vector<float>>(std::move(raw_reflectivity));
     return frame;
@@ -320,6 +401,7 @@ FrameData LoadDatasetFrame(const FrameHandle & handle, bool preserve_source_inte
   const auto sample=handle.dataset_sample;
   bool draft_metadata=false;
   try {
+    if(sample) public_dataset::ReadAnnotations(*sample,frame.points.size(),*annotation);
     if(sample && fs::is_regular_file(sample->metadata)) {
       const auto meta=Json(sample->metadata);
       const auto status=meta.get<std::string>("annotation_status","")+" "+meta.get<std::string>("label_type","")+" "+meta.get<std::string>("annotation.state","");
@@ -337,16 +419,22 @@ FrameData LoadDatasetFrame(const FrameHandle & handle, bool preserve_source_inte
     const auto manual=sample ? sample->labels : fs::path{};
     for(const auto & file:{manual,root/"draft_segment.npy",root/"weak_segment.npy"}) {
       if(file.empty() || !fs::is_regular_file(file)) continue;
+      if(file.extension()==".label") continue; // Already decoded by the native dataset adapter.
       Array values(file);
       if(values.rows!=frame.points.size() || values.columns!=1 || (values.type!='i' && values.type!='u'))
         throw std::runtime_error("Point labels must be N integers in the same order as points: "+file.u8string());
-      std::vector<std::int32_t> labels;labels.reserve(values.rows);std::array<char,8> bytes{};bool known=false;
-      for(std::size_t i=0;i<values.rows;++i) {
-        values.file.read(bytes.data(),static_cast<std::streamsize>(values.width));
+      std::vector<std::int32_t> labels;labels.reserve(values.rows);bool known=false;
+      constexpr std::size_t block_rows=16384;
+      std::vector<char> block(block_rows*values.width);
+      for(std::size_t begin=0;begin<values.rows;begin+=block_rows) {
+        const auto count=std::min(block_rows,values.rows-begin);
+        values.file.read(block.data(),static_cast<std::streamsize>(count*values.width));
         if(!values.file) throw std::runtime_error("Truncated point label array: "+file.u8string());
-        const auto value=Scalar(bytes.data(),values.width,values.type,values.big);
-        if(!std::isfinite(value) || value < -1 || value>65535) throw std::runtime_error("Label IDs must be -1 or 0..65535");
-        labels.push_back(static_cast<std::int32_t>(value));known|=value>=0;
+        for(std::size_t i=0;i<count;++i) {
+          const auto value=Scalar(block.data()+i*values.width,values.width,values.type,values.big);
+          if(!std::isfinite(value) || value < -1 || value>65535) throw std::runtime_error("Label IDs must be -1 or 0..65535");
+          labels.push_back(static_cast<std::int32_t>(value));known|=value>=0;
+        }
       }
       annotation->point_labels=std::move(labels);annotation->source=file.filename().u8string();annotation->draft=file!=manual || draft_metadata;
       if(known) break;
@@ -388,8 +476,11 @@ FrameData LoadDatasetFrame(const FrameHandle & handle, bool preserve_source_inte
   }
   if (!raw_reflectivity.empty())
     frame.source_intensities = std::make_shared<const std::vector<float>>(std::move(raw_reflectivity));
-  std::map<int,std::size_t> counts;for(const auto label:annotation->point_labels) ++counts[label];
-  for(const auto & entry:counts) annotation->label_counts.push_back(entry);
+  if(!annotation->point_labels.empty()) {
+    std::vector<std::size_t> counts(65537);
+    for(const auto label:annotation->point_labels) ++counts[static_cast<std::size_t>(label+1)];
+    for(std::size_t i=0;i<counts.size();++i) if(counts[i]) annotation->label_counts.emplace_back(static_cast<int>(i)-1,counts[i]);
+  }
   frame.annotations=std::move(annotation);return frame;
 }
 }  // namespace lidar_viewer

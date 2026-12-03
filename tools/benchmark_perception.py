@@ -21,7 +21,7 @@ from nuscenes_benchmark_data import prepare
 
 
 GROUND = ("fast_grid", "gseg3d", "fugseg", "patchworkpp", "patchwork_classic", "grid", "ransac", "terraseg", "linefit")
-DETECTORS = ("short_range", "tiny", "base", "transfusion")
+DETECTORS = ("short_range", "tiny", "base", "transfusion", "sigma", "short_range_v4")
 DEFAULT_GROUND = ("fast_grid", "fugseg", "gseg3d", "patchworkpp")
 DEFAULT_TRACKING = "studio:3:0.8"
 COMPARISON_PROTOCOL = "lidar-studio-nuscenes-local-v2"

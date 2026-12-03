@@ -52,6 +52,7 @@ enum class InputFormat
   Numpy,
   Pcd,
   DatasetXyzi,
+  NuScenesXyzir,
   LidarPcap,
 };
 

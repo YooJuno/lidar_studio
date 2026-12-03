@@ -257,8 +257,9 @@ struct BenchmarkWorkspace::Impl
     {"gseg3d", "GSeg3D", true}, {"patchworkpp", "Patchwork++", true},
     {"patchwork_classic", "Patchwork", false}, {"grid", "Grid", false},
     {"ransac", "RANSAC", false}, {"terraseg", "TerraSeg", false}, {"linefit", "LineFit", false}};
-  Method detectors[4]{{"short_range", "AWML ShortRange", false}, {"tiny", "CenterPoint tiny", false},
-    {"base", "CenterPoint base", false}, {"transfusion", "TransFusion", false}};
+  Method detectors[6]{{"short_range", "AWML ShortRange", false}, {"tiny", "CenterPoint tiny", false},
+    {"base", "CenterPoint base", false}, {"transfusion", "TransFusion", false}, {"sigma", "CenterPoint Sigma", false},
+    {"short_range_v4", "Autoware ShortRange v4.1", false}};
   bool compare_timeout = true;
 
   void Start()

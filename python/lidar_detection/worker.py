@@ -10,12 +10,12 @@ REQUEST=struct.Struct('<4sQIf')
 RESPONSE=struct.Struct('<4sQIfI')
 MAX_POINTS=4_000_000
 
-def create_detector(folder,provider,model):
+def create_detector(folder,provider,model,cpu_threads=0):
     if model=='transfusion':
         from .transfusion import TransFusion
-        return TransFusion(folder,provider)
+        return TransFusion(folder,provider,cpu_threads=cpu_threads)
     from .centerpoint import CenterPoint
-    return CenterPoint(folder,provider,model)
+    return CenterPoint(folder,provider,model,cpu_threads=cpu_threads)
 
 def read_exact(stream,count):
     result=bytearray(count)
@@ -49,7 +49,9 @@ def main():
     parser.add_argument('--provider',choices=['auto','cpu'],default='auto')
     parser.add_argument('--native-dir')
     parser.add_argument('--model',choices=MODELS,default='tiny')
+    parser.add_argument('--cpu-threads',type=int,default=0)
     args=parser.parse_args()
+    if not 0<=args.cpu_threads<=64:parser.error('--cpu-threads must be 0..64')
     request_magic,channels=(b'LDQ2',4) if args.model=='transfusion' else (b'LDQ1',3)
     source=sys.stdin.buffer;sink=sys.stdout.buffer
     # Some optional native libraries print diagnostic messages to stdout.
@@ -61,7 +63,7 @@ def main():
     with contextlib.redirect_stdout(sys.stderr):
         try:
             import numpy as np
-            detector=create_detector(args.model_dir,args.provider,args.model)
+            detector=create_detector(args.model_dir,args.provider,args.model,args.cpu_threads)
             reply(sink,b'LDR1',0,[],0,detector.provider)
         except Exception as error:
             reply(sink,b'LDE1',0,[],0,str(error));return 1
@@ -85,6 +87,8 @@ def main():
                     message+=f"; {stats['missing_reflectivity']} points skipped without reflectivity"
                 if stats.get('clipped_reflectivity'):
                     message+=f"; {stats['clipped_reflectivity']} reflectivity values clipped"
+                if detector.provider=='CPUExecutionProvider' and stats.get('cpu_threads'):
+                    message+=f"; {stats['cpu_threads']} CPU threads"
                 reply(sink,b'LDR1',revision,boxes,stats['latency_ms'],message)
             except Exception as error:
                 reply(sink,b'LDE1',revision,[],0,str(error))

@@ -44,7 +44,7 @@ Check per-stage latency, inspect scene and class breakdowns, and identify failur
 - **Direct Ethernet recording.** Connect a supported Hesai, Velodyne, Livox, Ouster or RoboSense LiDAR and view or record its UDP stream with no ROS setup.
 - **Visual ground segmentation.** Choose **FugSeg, GSeg3D, Patchwork++, Patchwork, LineFit, Fast grid, Grid, RANSAC or TerraSeg Small**. Tune parameters and show all points, ground only or obstacles only. Align scans manually or use IMU leveling.
 - **Clustering for obstacle analysis.** Group points with **Euclidean 3D** or **Projected XY** clustering, adjust distance and vertical separation, and inspect cluster boxes.
-- **Learned object detection.** Use **AWML ShortRange**, **CenterPoint tiny**, **CenterPoint base** or **TransFusion LiDAR** for people, bicycles, cars, trucks and buses. Filter classes and confidence, and see detections and tracking IDs in 3D, 2D or Panorama.
+- **Learned object detection.** Choose **AWML ShortRange**, **Autoware ShortRange v4.1**, **CenterPoint tiny**, **CenterPoint base**, **CenterPoint Sigma** or **TransFusion LiDAR** for people, bicycles, cars, trucks and buses. Install optional weights in **Objects**, filter classes and confidence, and see detections and tracking IDs in 3D, 2D or Panorama.
 - **ROI labeling and dataset export.** Draw, move, resize and rotate 3D boxes. Name and color regions, attach class-name hints and export cropped points with frame, ROI and coordinate metadata.
 
 Background loading and analysis keep the interface usable. Separate **Ground avg / Objects avg** indicators show recent processing times without rapidly changing labels.
@@ -121,6 +121,13 @@ The core viewer and ground algorithms work without Python or a GPU. Detection an
 | **Samples** | Open a file or dataset folder, step through samples and inspect point labels or annotated boxes. Delete unwanted samples with undo support. |
 | **Train** | Connect labeled data to LitePT or CenterPoint/MMDetection3D training projects; configure parameters, check setup and monitor jobs. |
 
+Open extracted **SemanticKITTI**, **KITTI Object** or **nuScenes** folders directly.
+**Scans** runs ground segmentation and detection on the source points; **Samples**
+loads SemanticKITTI semantic labels and KITTI calibrated 3D boxes for inspection.
+nuScenes five-float XYZI/ring files preserve original reflectivity and timestamps.
+Opening a nuScenes root selects keyframes; open `sweeps/LIDAR_TOP` for the full-rate
+stream. [Native dataset layouts and limitations](docs/datasets.md).
+
 **Space** play/pause · **←/→** previous/next · **Ctrl+O** open · **R** draw ROI · **Ctrl+E** export current ROI frame · **Ctrl+S** save profile
 
 ## ROI labeling and export
@@ -146,9 +153,20 @@ Supported models include **Hesai XT32, XT16, XT32M2X, AT128 / AT128P; Velodyne V
 
 **Mac downloads include the original tiny and AWML ShortRange models with a private CPU runtime.** Open a cloud, then enable a model in **Objects**; Homebrew and a separate Python installation are not required. The first model load can take a few seconds. An explicit user detector configuration takes priority over the built-in runtime.
 
-If the models are missing, choose **Objects → Install CPU models**. Preparation runs in the background with download progress, cancellation and retry. Both models load automatically after validation. Apple Silicon source builds also prepare their own Python runtime; no terminal or separate Python installation is needed. Linux/Windows setup uses an installed Python 3.10–3.13.
+If the models are missing, choose **Objects → Install CPU models**. Preparation runs in the background with download progress, cancellation and retry. Both models load automatically after validation. Apple Silicon source builds and Linux/Windows x64 builds prepare a private Python runtime automatically; no terminal or separate Python installation is needed.
 
 For the optional original Autoware Base weights, select **CenterPoint base** and choose **Install CenterPoint base**. The installer can reuse an existing model runtime.
+
+**CenterPoint Sigma** and **Autoware ShortRange v4.1** also install directly from
+**Objects**, using checksum-pinned original weights. Sigma displays the mean
+boxes from its variance-aware regression heads; predicted variance and velocity
+are not used by the Studio tracker. Autoware ShortRange v4.1 is a separate
+checkpoint from AWML ShortRange v2.0, with the same close-range pillar geometry.
+
+**Objects → Inference performance** adjusts the CPU thread pool for the current
+recording. **Auto** keeps the bounded default. Tune against the displayed object
+processing time; more threads do not always improve playback. CUDA keeps its own
+execution pool. [Repeatable performance checks](docs/performance.md).
 
 Select **Objects → TransFusion LiDAR → Install TransFusion LiDAR** for the optional Autoware ONNX model. It takes XYZ and raw 8-bit-scale reflectivity from the source. Its installer downloads about 165 MB of weights. [Autoware model card](https://huggingface.co/AutowareFoundation/lidar_transfusion).
 

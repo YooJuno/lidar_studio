@@ -327,6 +327,8 @@ std::vector<FrameHandle> ResolveInputFrames(
     return ResolveBagFrames(input, bag_topic, imu_topic, load);
   }
   if (lidar_viewer::IsDatasetFile(input)) return lidar_viewer::ResolveDatasetFrames(input,load);
+  if(input.extension()==".bin" && lidar_viewer::IsNativeDatasetDirectory(input.parent_path()))
+    return lidar_viewer::ResolveDatasetFrames(input,load);
   if (input.filename()=="metadata.json" && fs::is_regular_file(input))
     return lidar_viewer::ResolveDatasetFrames(input.parent_path(),load);
   if (fs::is_directory(input)) {
@@ -373,9 +375,9 @@ FrameData LoadFrame(const FrameHandle & handle, FrameIntensity intensity, FrameR
     FinalizeFrame(frame,intensity,false,DisplayIntensityRange::Byte);
     return frame;
   }
-  if (handle.format==InputFormat::Numpy || handle.format==InputFormat::Pcd || handle.format==InputFormat::DatasetXyzi) {
+  if (handle.format==InputFormat::Numpy || handle.format==InputFormat::Pcd || handle.format==InputFormat::DatasetXyzi || handle.format==InputFormat::NuScenesXyzir) {
     auto frame = lidar_viewer::LoadDatasetFrame(handle, intensity == FrameIntensity::DisplayNormalized);
-    FinalizeFrame(frame, intensity, true);
+    FinalizeFrame(frame, intensity, handle.format!=InputFormat::NuScenesXyzir);
     return frame;
   }
   if (handle.format == InputFormat::Ros2Bag) {

@@ -96,7 +96,7 @@ constexpr const char * kSettingsFileName = "lidar_viewer_settings.cfg";
 constexpr const char * kProfilesDir = "config/profiles";
 constexpr const char * kAlgorithmsConfigPath = "config/algorithms.yaml";
 constexpr const char * kDefaultInputPath = "dataset/gangnam/2019_10_04_12_28_25.bin";
-constexpr std::array<const char *, 6> kObjectModels{"tiny", nullptr, nullptr, "short_range", "base", "transfusion"};
+constexpr std::array<const char *, 8> kObjectModels{"tiny", nullptr, nullptr, "short_range", "base", "transfusion", "sigma", "short_range_v4"};
 
 int ObjectMethodForModel(const std::string & model)
 {
@@ -108,7 +108,7 @@ int ObjectMethodForModel(const std::string & model)
 
 float DetectorPresetScore(std::string_view model)
 {
-  if (model=="tiny") return .35f;
+  if (model=="tiny" || model=="sigma" || model=="short_range_v4") return .35f;
   if (model=="transfusion") return .25f;
   return .5f;
 }
@@ -849,7 +849,7 @@ void ResetTracking(ViewerState & state, bool new_sequence=false)
 
 bool IsScanSequenceFrame(const FrameHandle & frame)
 {
-  return !frame.dataset_sample && (frame.format==InputFormat::KittiXyzi || frame.format==InputFormat::Pcd);
+  return !frame.dataset_sample && (frame.format==InputFormat::KittiXyzi || frame.format==InputFormat::Pcd || frame.format==InputFormat::NuScenesXyzir);
 }
 
 void TrackCurrentDetections(ViewerState & state)
@@ -1015,7 +1015,7 @@ bool UpdateDetector(ViewerState & state)
     if (!state.detector) state.detector=std::make_unique<lidar_viewer::LearnedDetector>();
     state.object_average.Reset();
     state.detector_active_model=state.algorithm_config.detection.model;
-    state.detector->Start(lidar_viewer::ProjectResourcePath("python"),state.detector_active_model);
+    state.detector->Start(lidar_viewer::ProjectResourcePath("python"),state.detector_active_model,state.algorithm_config.detection.cpu_threads);
     state.detector_retry=false;state.detector_submitted=0;state.detector_error.clear();
   }
   if (state.detector_submitted!=state.detector_revision) {
@@ -1729,10 +1729,11 @@ std::optional<double> EstimateInputFps(const ViewerState & state)
 
   switch (state.frames.front().format) {
     case InputFormat::LidarPcap:
-    case InputFormat::Ros2Bag: {
+    case InputFormat::Ros2Bag:
+    case InputFormat::NuScenesXyzir: {
       std::vector<double> intervals;
       for (std::size_t i = 1; i < state.frames.size(); ++i) {
-        if (state.frames[i].path != state.frames[i - 1].path) {
+        if (first.format!=InputFormat::NuScenesXyzir && state.frames[i].path != state.frames[i - 1].path) {
           continue;
         }
         const auto delta = state.frames[i].bag_timestamp_ns - state.frames[i - 1].bag_timestamp_ns;
@@ -1740,9 +1741,8 @@ std::optional<double> EstimateInputFps(const ViewerState & state)
           intervals.push_back(static_cast<double>(delta) * 1e-9);
         }
       }
-      if (intervals.empty()) {
-        return std::nullopt;
-      }
+      if (intervals.empty()) return first.format==InputFormat::NuScenesXyzir ?
+        std::optional<double>(first.path.parent_path().parent_path().filename()=="samples" ? 2.0 : 20.0) : std::nullopt;
       const auto middle = intervals.begin() + static_cast<std::ptrdiff_t>(intervals.size() / 2);
       std::nth_element(intervals.begin(), middle, intervals.end());
       return 1.0 / *middle;
@@ -2628,6 +2628,7 @@ void SaveSettings(ViewerState & state)
   out << "clustering_vertical_gap_m=" << state.algorithm_config.clustering.max_vertical_gap_m << '\n';
   out << "detection_enabled=" << (state.algorithm_config.detection.enabled ? 1 : 0) << '\n';
   out << "detection_model=" << state.algorithm_config.detection.model << '\n';
+  out << "detection_cpu_threads=" << state.algorithm_config.detection.cpu_threads << '\n';
   out << "detection_min_score=" << state.algorithm_config.detection.min_confidence << '\n';
   out << "detection_classes=" << state.algorithm_config.detection.classes << '\n';
   out << "object_method=" << state.object_method << '\n';
@@ -2840,6 +2841,8 @@ void LoadSettingsFile(ViewerState & state, const fs::path & path)
       } else if (key == "detection_model") {
         if (!lidar_viewer::algorithms::IsDetectorModel(value)) throw std::invalid_argument("Unknown detector model");
         state.algorithm_config.detection.model=value;state.detector_model_loaded=true;
+      } else if(key=="detection_cpu_threads") {
+        state.algorithm_config.detection.cpu_threads=std::clamp(lidar_viewer::settings::ParseStrictInt(value),0,64);
       } else if (key == "detection_min_score") {
         state.algorithm_config.detection.min_confidence=std::clamp(ParseFiniteFloat(value),.1f,1.f);
       } else if (key == "detection_classes") {
@@ -4576,6 +4579,10 @@ void BuildDatasetReviewDialog(ViewerState & state)
   if(state.close_dataset_review) {ImGui::CloseCurrentPopup();state.close_dataset_review=false;ImGui::EndPopup();return;}
   ImGui::TextWrapped("Enter a file or folder path. Browse folder samples with Previous / Next or Left / Right.");
   ImGui::TextDisabled("NPY / PCD / XYZI BIN | point labels and 3D boxes | read-only");
+  ImGui::TextWrapped("Native datasets: SemanticKITTI sequences, KITTI Object training folders, nuScenes samples/LIDAR_TOP (XYZI + ring). Open the extracted folder directly.");
+  ImGui::TextLinkOpenURL("SemanticKITTI data","https://www.semantic-kitti.org/dataset.html");ImGui::SameLine();
+  ImGui::TextLinkOpenURL("KITTI Object data","https://www.cvlibs.net/datasets/kitti/eval_object.php?obj_benchmark=3d");ImGui::SameLine();
+  ImGui::TextLinkOpenURL("nuScenes data","https://www.nuscenes.org/nuscenes");
   ImGui::BeginDisabled(state.dataset_picker.Active());
   ImGui::SetNextItemWidth(-100*s);
   if(ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
@@ -4724,6 +4731,7 @@ void BuildDatasetPanel(ViewerState & state)
   TraceUi("dataset_list");ImGui::EndDisabled();
   if(editing) ImGui::TextDisabled("Updating dataset...");
   if(!sample) return;
+  if(sample->format!=lidar_viewer::DatasetSample::Format::Generic) ImGui::TextDisabled("%s",sample->source.c_str());
   ImGui::Text("Sample %zu / %zu  |  %zu points",selected+1,state.frames.size(),state.base_frame.points.size());
   TraceUi(("dataset_current_"+std::to_string(selected)).c_str());
   if(sample->source_frame) ImGui::TextDisabled("Frame %zu  |  %s coordinates",sample->source_frame,sample->coordinate_space.c_str());
@@ -5829,13 +5837,16 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
       }
       ImGui::TextDisabled("Method");ImGui::SetNextItemWidth(-1);
       const bool method_changed=ImGui::Combo("##ObjectMethod",&state.object_method,
-        "CenterPoint tiny (fast)\0Euclidean 3D (clusters)\0Projected XY (clusters)\0AWML ShortRange (quality)\0CenterPoint base\0TransFusion LiDAR\0");
+        "CenterPoint tiny (fast)\0Euclidean 3D (clusters)\0Projected XY (clusters)\0AWML ShortRange (quality)\0CenterPoint base\0TransFusion LiDAR\0CenterPoint Sigma\0Autoware ShortRange v4.1\0");
       object_settings_changed|=method_changed;
       TraceUi("object_method");
       const char * model=kObjectModels[state.object_method];
       const bool learned=model!=nullptr;
       const bool base_model=learned && std::string_view(model)=="base";
       const bool transfusion=learned && std::string_view(model)=="transfusion";
+      const bool sigma=learned && std::string_view(model)=="sigma";
+      const bool short_v4=learned && std::string_view(model)=="short_range_v4";
+      const bool optional_model=base_model || transfusion || sigma || short_v4;
       if (toggled || method_changed) {
         const bool was_detection=detection.enabled;
         const bool was_clustering=clustering.enabled;
@@ -5883,9 +5894,12 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
           TraceUi("object_status");
         }
         ImGui::TextDisabled("%s",detection.model=="short_range" ? "TIER IV AWML / ConvNeXt 2.0" :
+          short_v4 ? "Autoware ShortRange v4.1" :
           base_model ? "Autoware CenterPoint base v4.1" :
+          sigma ? "Autoware CenterPoint Sigma v4.1" :
           transfusion ? "Autoware TransFusion v2.1" : "Autoware CenterPoint tiny v4.1");
-        Tip(detection.model=="short_range" ?
+        if(sigma) ImGui::TextWrapped("Mean boxes from the uncertainty-trained head. Uses XYZ; no reflectivity required.");
+        Tip(detection.model=="short_range" || short_v4 ?
           "Original AWML model; XY range +/-51.2 m. Uses the full gravity-aligned scan before ground/ROI filtering. Ground height and IMU alignment must be correct." :
           transfusion ? "Uses the original reflectivity from the full aligned scan. XY range +/-92.16 m." :
           "Original Autoware model; XY range +/-76.8 m. Uses the full gravity-aligned scan before ground/ROI filtering. Ground height and IMU alignment must be correct.");
@@ -5909,21 +5923,35 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
             const bool retry=setup_progress.stage==lidar_viewer::DetectorSetupStage::Failed ||
               setup_progress.stage==lidar_viewer::DetectorSetupStage::Canceled;
             if(ImGui::Button(retry ? "Retry preparation" : base_model ? "Install CenterPoint base" :
+                sigma ? "Install CenterPoint Sigma" :
+                short_v4 ? "Install Autoware ShortRange v4.1" :
                 transfusion ? "Install TransFusion LiDAR" : "Install CPU models",{-1,0})) {
               if(!state.detector_setup) state.detector_setup=std::make_unique<lidar_viewer::DetectorSetup>();
               state.detector_setup_applied=false;
               state.detector_setup->Start(lidar_viewer::ProjectResourcePath("python"),
-                lidar_viewer::ProjectResourcePath("tools/setup_detector.py"),base_model || transfusion ? model : "all");
+                lidar_viewer::ProjectResourcePath("tools/setup_detector.py"),optional_model ? model : "all");
               UpdateDetectorSetup(state);
             }
             TraceUi("object_setup_install");
             ImGui::TextWrapped("%s",base_model ? "Downloads the optional base weights. Detection starts automatically when ready." :
+              sigma ? "Downloads the optional Sigma weights (20 MB). Detection starts automatically when ready." :
+              short_v4 ? "Downloads the optional ShortRange v4.1 weights (14 MB). Detection starts automatically when ready." :
               transfusion ? "Downloads the optional TransFusion weights. Detection starts automatically when ready." :
               "Downloads the tiny and ShortRange models once. Detection starts automatically when ready.");
             if(model_status.configured && ImGui::Button("Retry model",{-1,0})) state.detector_retry=true;
           }
           if(!setup_progress.log.empty() && ImGui::CollapsingHeader("Installation details"))
             ImGui::TextWrapped("%s",setup_progress.log.c_str());
+        }
+        if(ImGui::TreeNode("Inference performance")) {
+          ImGui::SetNextItemWidth(-1);
+          ImGui::SliderInt("##DetectorCpuThreads",&detection.cpu_threads,0,
+            std::min(64,std::max(1,static_cast<int>(std::thread::hardware_concurrency()))),
+            detection.cpu_threads==0 ? "Auto" : "%d CPU threads");
+          TraceUi("object_cpu_threads");
+          if(ImGui::IsItemDeactivatedAfterEdit()) {state.detector_retry=true;refresh_detector=true;}
+          Tip("0 selects an automatic pool. Tune for this computer; more threads may slow playback. Takes effect after release. CUDA inference keeps its own pool.");
+          ImGui::TreePop();
         }
         ImGui::Spacing();SectionTitle("Targets");
         const std::array<int,5> classes={3,4,0,2,1};

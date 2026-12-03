@@ -35,13 +35,15 @@ def _available_cpus():
     return getattr(os, "process_cpu_count", os.cpu_count)() or 2
 
 
-def make_session_options(ort, *, cpu_only):
+def make_session_options(ort, *, cpu_only, cpu_threads=0):
+    if not isinstance(cpu_threads,int) or not 0<=cpu_threads<=64:
+        raise ValueError('CPU thread count must be 0..64')
     options = ort.SessionOptions()
     options.inter_op_num_threads = 1
     options.intra_op_num_threads = 2
     if cpu_only:
         available = _available_cpus()
-        options.intra_op_num_threads = min(6, available, max(2, available // 2))
+        options.intra_op_num_threads = min(available,cpu_threads) if cpu_threads else min(6, available, max(2, available // 2))
         # Sleep between inference jobs instead of holding extra CPU cores.
         options.add_session_config_entry("session.intra_op.allow_spinning", "0")
     return options

@@ -10,15 +10,28 @@ from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'python'))
 from lidar_detection.centerpoint import pillarize,decode,rotated_iou,suppress,CenterPoint
 from lidar_detection.models import MODELS
 from lidar_detection.worker import read_into,reply,RESPONSE
 from lidar_detection.native import backend_name,nms_backend_name
+from lidar_detection.runtime_options import make_session_options
 from reference_centerpoint import pillarize as reference_pillarize,rotated_iou as reference_iou,autoware_nms
 
 class PrePostTests(unittest.TestCase):
+    def test_cpu_thread_tuning_respects_affinity_and_preserves_cuda_pool(self):
+        class Options:
+            def add_session_config_entry(self,*args):pass
+        ort=SimpleNamespace(SessionOptions=Options)
+        with patch('lidar_detection.runtime_options._available_cpus',return_value=8):
+            self.assertEqual(make_session_options(ort,cpu_only=True).intra_op_num_threads,4)
+            self.assertEqual(make_session_options(ort,cpu_only=True,cpu_threads=6).intra_op_num_threads,6)
+            self.assertEqual(make_session_options(ort,cpu_only=True,cpu_threads=64).intra_op_num_threads,8)
+            self.assertEqual(make_session_options(ort,cpu_only=False,cpu_threads=6).intra_op_num_threads,2)
+        for threads in (-1,65,'auto'):
+            with self.assertRaises(ValueError):make_session_options(ort,cpu_only=True,cpu_threads=threads)
     def test_native_and_numpy_match_frozen_features_bit_for_bit(self):
         rng=np.random.default_rng(71)
         dense=rng.normal([1,2,1],[.03,.03,.1],(6000,3)).astype(np.float32)
@@ -68,6 +81,19 @@ class PrePostTests(unittest.TestCase):
         np.testing.assert_allclose(box[:7],[.08,-6.24,.9,1.2,.6,1.8,-np.pi/2],atol=1e-5)
         self.assertEqual(int(box[8]),4)
         with self.assertRaises(ValueError):decode(arrays,.5,'tiny')
+    def test_sigma_decodes_mean_channels_and_excludes_log_variance(self):
+        arrays={name:np.full((1,ch,480,480),30,np.float32) for name,ch in [('heatmap',5),('reg',4),('height',2),('dim',6),('rot',4)]}
+        arrays['heatmap'][:]=-20;arrays['heatmap'][0,4,220,240]=2
+        arrays['reg'][0,:2,220,240]=[.25,.5];arrays['height'][0,0,220,240]=.9
+        arrays['dim'][0,:3,220,240]=np.log([.6,1.2,1.8]);arrays['rot'][0,:2,220,240]=[0,1]
+        box=decode(arrays,.35,'sigma')[0]
+        np.testing.assert_allclose(box[:7],[.08,-6.24,.9,1.2,.6,1.8,-np.pi/2],atol=1e-5)
+        self.assertEqual(int(box[8]),4)
+        with self.assertRaisesRegex(ValueError,'schema'):decode(arrays,.35,'base')
+    def test_autoware_short_range_v4_uses_short_range_geometry(self):
+        points=np.array([[1,2,3],[1.1,2.1,3.2]],np.float32)
+        a=pillarize(points,'short_range');b=pillarize(points,'short_range_v4')
+        np.testing.assert_array_equal(a[0],b[0]);np.testing.assert_array_equal(a[1],b[1])
     def test_scalar_clipping_matches_vector_reference(self):
         rng=np.random.default_rng(113)
         for _ in range(400):

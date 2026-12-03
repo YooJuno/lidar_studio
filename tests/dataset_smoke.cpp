@@ -98,6 +98,22 @@ int main()
     Check(raw_frame.annotations && raw_frame.points[0].z==-3 && raw_frame.points[1].intensity==1024,"Review BIN transformed stored coordinates or intensity");
     Check(lidar_viewer::ResolveDatasetFrames(root/"raw").empty(),"Review BIN changed normal bag/KITTI discovery");
     Check(ResolveInputFrames(root/"raw/sample.bin")[0].format==InputFormat::KittiXyzi,"Normal BIN format changed");
+    // Cross several block boundaries, including float64 conversion and paired
+    // big-endian labels. This catches tail-count and point/label offset errors.
+    fs::create_directory(root/"blocked");
+    std::vector<double> double_points;std::string big_labels;
+    for(std::size_t i=0;i<32771;++i) {
+      double_points.insert(double_points.end(),{double(i),double(i%17),-2.,double(i%256)});
+      big_labels.push_back(0);big_labels.push_back(static_cast<char>(i%31));
+    }
+    Npy(root/"blocked/coord.npy","<f8",32771,4,
+      {reinterpret_cast<const char *>(double_points.data()),double_points.size()*sizeof(double)});
+    Npy(root/"blocked/segment.npy",">u2",32771,1,big_labels);
+    const auto blocked=LoadFrame(lidar_viewer::ResolveDatasetFrames(root/"blocked")[0],FrameIntensity::Original);
+    Check(blocked.points.size()==32771 && blocked.annotations->point_labels.size()==32771,"Block conversion truncated its final partial block");
+    for(std::size_t i=0;i<blocked.points.size();++i) Check(blocked.points[i].x==float(i) &&
+      blocked.points[i].intensity==float(i%256) && blocked.annotations->point_labels[i]==int(i%31),
+      "Block conversion lost coordinates, raw intensity or big-endian labels");
     Text(root/"raw/broken.bin","bad");Reject([&]{LoadFrame(lidar_viewer::ResolveDatasetFrames(root/"raw/broken.bin",nullptr,true)[0]);});
     Reject([&]{lidar_viewer::ResolveDatasetFrames(root/"metadata.json");});
     fs::create_directory(root/"numbered");

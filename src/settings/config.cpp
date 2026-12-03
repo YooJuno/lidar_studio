@@ -193,7 +193,10 @@ void ApplyDetectionValue(
   const std::string & key,
   const std::string & value)
 {
-  if (key == "enabled") {
+  if (key == "cpu_threads") {
+    params.cpu_threads=ParseInt(value);
+    if(params.cpu_threads<0 || params.cpu_threads>64) throw std::invalid_argument("CPU thread count must be 0..64");
+  } else if (key == "enabled") {
     params.enabled = ParseBool(value);
   } else if (key == "min_confidence") {
     params.min_confidence = ParseFloat(value);

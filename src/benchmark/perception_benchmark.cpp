@@ -80,7 +80,7 @@ void PrintUsage()
     "       [--score FLOAT] [--track NAME:HITS:MISSED_SECONDS]...\n\n"
     "Ground methods: fast_grid, gseg3d, patchworkpp, patchwork_classic (patchwork),\n"
     "                fugseg, grid, ransac, terraseg, linefit\n"
-    "Detector models: tiny, short_range, base, transfusion\n"
+    "Detector models: tiny, short_range, base, transfusion, sigma, short_range_v4\n"
     "Tracking defaults: score 0.50, profile studio:3:0.8\n"
     "Output must be a new or empty directory. The manifest uses nuScenes XYZI-ring.\n";
 }

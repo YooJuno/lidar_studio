@@ -16,12 +16,15 @@ struct DatasetAnnotations {
 };
 struct DatasetSample
 {
-  fs::path root, metadata, labels;
+  fs::path root, metadata, labels, boxes, calibration;
+  enum class Format {Generic, SemanticKitti, KittiObject, NuScenes};
+  Format format{Format::Generic};
   std::string name, source, coordinate_space, annotation_status, category;
   std::vector<std::string> class_hints;
   std::size_t source_frame{0}, point_count{0};
 };
 bool IsDatasetFile(const fs::path & path);
+bool IsNativeDatasetDirectory(const fs::path & path);
 std::vector<FrameHandle> ResolveDatasetFrames(const fs::path & path,InputLoadState * load=nullptr,bool include_bin=false);
 FrameData LoadDatasetFrame(const FrameHandle & handle, bool preserve_source_intensity = false);
 }  // namespace lidar_viewer

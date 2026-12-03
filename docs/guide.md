@@ -470,7 +470,13 @@ source /opt/ros/jazzy/setup.bash
 
 공식 **Mac DMG/ZIP에는 tiny·ShortRange 원본 모델과 별도 CPU Python 실행환경이 포함**됩니다. Applications에 복사한 뒤 **Objects → Enable objects**를 켜면 됩니다. Homebrew나 시스템 Python 설치가 필요 없으며, 첫 모델 로딩에는 시간이 걸릴 수 있습니다. 사용자 `detector.cfg`에 지정한 환경은 번들보다 우선합니다. 모델 로딩·미설치·오류 상태는 Method 바로 아래에 표시합니다.
 
-모델이 없는 경우 **Objects → Install CPU models**를 누르면 앱 안에서 두 CPU 모델을 준비합니다. 다운로드 진행 상태와 설치 상세 로그를 표시하며, 취소 후 재시도할 수 있습니다. 검증이 끝나면 선택한 모델로 검출을 자동 시작합니다. Apple Silicon Mac 소스 빌드는 전용 Python 런타임도 직접 준비하므로 터미널이나 별도 Python 설치가 필요 없습니다. Ubuntu/Windows에서는 설치된 Python 3.10–3.13을 사용해 사용자 폴더의 가상환경을 준비합니다. 시스템 Python 패키지는 변경하지 않습니다.
+모델이 없는 경우 **Objects → Install CPU models**를 누르면 앱 안에서 두 CPU 모델을 준비합니다. 다운로드 진행 상태와 설치 상세 로그를 표시하며, 취소 후 재시도할 수 있습니다. 검증이 끝나면 선택한 모델로 검출을 자동 시작합니다. Windows x64·Linux x64·Apple Silicon Mac은 전용 Python 런타임도 직접 준비하므로 터미널이나 별도 Python 설치가 필요 없습니다. 시스템 Python 패키지는 변경하지 않습니다.
+
+**CenterPoint Sigma**, **Autoware ShortRange v4.1**도 Objects에서 선택한 뒤 설치할 수 있습니다. 기존 AWML ShortRange v2.0과 Autoware v4.1은 서로 다른 가중치이며 각각 유지됩니다. Sigma는 분산 예측 채널을 제외한 평균 박스를 표시하고, 분산·속도 예측은 Studio 추적기에 사용하지 않습니다. 두 모델 모두 CPU와 기존 CUDA 실행 경로를 공유합니다.
+
+**Objects → Inference performance → CPU threads**에서 컴퓨터에 맞게 추론 스레드를 조절할 수 있습니다. Auto는 기존 제한된 기본값을 유지하고, 슬라이더에서 손을 떼면 모델을 다시 준비합니다. 스레드 수는 프로파일에 저장되며 CUDA 실행 풀은 별도로 유지합니다. [측정 방법](performance.md).
+
+**Scans**와 **Samples**는 SemanticKITTI·KITTI Object·nuScenes 원본 폴더를 직접 엽니다. Scans에서는 탐지·지면 처리를 실행하고, Samples에서는 SemanticKITTI 점 라벨과 보정된 KITTI 박스를 확인합니다. nuScenes는 XYZI 뒤의 ring 필드를 분리하고 촬영 시각을 유지합니다. [폴더 구조와 지원 범위](datasets.md).
 
 별도 CUDA 환경이나 자동화에는 기존 명령행 설치기를 사용할 수 있습니다.
 

@@ -123,7 +123,7 @@ def decode(outputs, score_threshold):
 
 
 class TransFusion:
-    def __init__(self, folder, provider='auto'):
+    def __init__(self, folder, provider='auto', *, cpu_threads=0):
         import onnxruntime as ort
 
         self.spec = SPEC
@@ -140,7 +140,8 @@ class TransFusion:
                 'arena_extend_strategy': 'kSameAsRequested',
                 'use_tf32': 0,
             }))
-        options = make_session_options(ort, cpu_only=providers == ['CPUExecutionProvider'])
+        options = make_session_options(ort, cpu_only=providers == ['CPUExecutionProvider'],cpu_threads=cpu_threads)
+        self.cpu_threads=options.intra_op_num_threads
         self.session = ort.InferenceSession(str(path), sess_options=options, providers=providers)
         self.provider = self.session.get_providers()[0]
         warm_points = np.zeros((1, 4), np.float32)
@@ -162,4 +163,5 @@ class TransFusion:
         stats.update(preprocess_ms=(prepared - started) * 1000, inference_ms=(inferred - prepared) * 1000,
                      postprocess_ms=(finished - inferred) * 1000, latency_ms=(finished - started) * 1000,
                      provider=self.provider, postprocess_backend=nms_backend_name())
+        stats['cpu_threads']=self.cpu_threads
         return boxes, stats
