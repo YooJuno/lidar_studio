@@ -54,10 +54,13 @@ struct ExampleDefinition {
 };
 const std::array<ExampleDefinition,18> & DrivingExamples();
 const ExampleDefinition & DrivingExample(ExampleKind kind);
+enum class ExampleImuAvailability { NotIncluded, RawPcapOnly };
 struct ExampleRecordingInfo {
   const char * location;
   const char * description;
   const char * source_url;
+  const char * included_data;
+  ExampleImuAvailability imu{ExampleImuAvailability::NotIncluded};
 };
 const ExampleRecordingInfo & ExampleRecordingDetails(ExampleKind kind);
 const ExampleDefinition * FindExampleProfile(std::string_view profile);

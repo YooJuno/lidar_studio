@@ -183,52 +183,56 @@ const ExampleRecordingInfo & ExampleRecordingDetails(ExampleKind kind) {
   constexpr auto urban_sensors = "https://polyu-taslab.github.io/UrbanV2X/sensors/";
   constexpr auto boreas_project = "https://www.boreas.utias.utoronto.ca/";
   constexpr auto ouster_samples = "https://docs.ouster.com/sdk-docs/0.5.1/sample-data.html";
+  constexpr auto xyzi = "BIN point clouds with XYZ and intensity";
+  constexpr auto timestamped_xyzi = "BIN point clouds with XYZ and intensity, with scan timestamps in filenames";
+  constexpr auto dual_return_pcap = "Original dual-return LiDAR PCAP and calibration JSON";
   static constexpr ExampleRecordingInfo preview{
     "Karlsruhe, Germany", "The first six scans of KITTI Odometry sequence 00, provided by the Patchwork++ project as demo data.",
-    "https://www.cvlibs.net/datasets/kitti/eval_odometry.php"};
+    "https://www.cvlibs.net/datasets/kitti/eval_odometry.php", xyzi};
   static constexpr ExampleRecordingInfo movin{
     "Indoor motion-capture studio (exact site not published)",
-    "A fixed solid-state LiDAR recorded one person moving indoors. The clip contains XYZ points after background removal.",
-    "https://movin3d.github.io/movin_pg2023/"};
+    "A fixed solid-state LiDAR recorded one person moving indoors.",
+    "https://movin3d.github.io/movin_pg2023/", "XYZ-only person point clouds (BIN) after background removal"};
   static constexpr ExampleRecordingInfo boreas_road{
     "Toronto, Ontario, Canada", "Vehicle-mounted capture of city traffic with cars, cyclists, and pedestrians.",
-    boreas_project};
+    boreas_project, timestamped_xyzi};
   static constexpr ExampleRecordingInfo boreas_people{
     "Toronto, Ontario, Canada", "Vehicle-mounted capture of a city street with a dense group of pedestrians.",
-    boreas_project};
+    boreas_project, timestamped_xyzi};
   static constexpr ExampleRecordingInfo boreas_snow{
     "Toronto, Ontario, Canada", "Winter drive on snow-covered roads from the January 26, 2021 Boreas recording.",
-    boreas_project};
+    boreas_project, timestamped_xyzi};
   static constexpr ExampleRecordingInfo xt32{
     "Hong Kong Science Park, Hong Kong", "Small Loop 01 urban drive with a tilted front sensor capturing the road and nearby buildings.",
-    urban_sensors};
+    urban_sensors, timestamped_xyzi};
   static constexpr ExampleRecordingInfo hdl32{
     "Hong Kong Science Park, Hong Kong", "Small Loop 01 urban drive with a panoramic sensor on the vehicle roof.",
-    urban_sensors};
+    urban_sensors, timestamped_xyzi};
   static constexpr ExampleRecordingInfo at128{
     "Hong Kong Science Park, Hong Kong", "Small Loop 02 urban drive with a directional view of the road ahead.",
-    urban_sensors};
+    urban_sensors, timestamped_xyzi};
   static constexpr ExampleRecordingInfo roundabout{
     "RSI2, Hong Kong Science Park, Hong Kong", "Fixed roadside capture of vehicles entering and crossing a roundabout.",
-    urban_sensors};
+    urban_sensors, "Original PCD scans with XYZ, intensity, per-point timestamps, scan and return fields"};
   static constexpr ExampleRecordingInfo intersection{
     "Second intersection, position 7 (LiDAR 6701)", "Fixed sensor overlooking an intersection with vehicles, cyclists, and pedestrians.",
-    "https://doi.org/10.6084/m9.figshare.34554918"};
+    "https://doi.org/10.6084/m9.figshare.34554918", xyzi};
   static constexpr ExampleRecordingInfo connecting_road{
     "Connecting road between intersections A and B", "Fixed blind-spot sensor observing the road between the two intersections.",
-    "https://doi.org/10.6084/m9.figshare.34556145"};
+    "https://doi.org/10.6084/m9.figshare.34556145", xyzi};
   static constexpr ExampleRecordingInfo os0{
-    "Location not published", "Urban drive recorded with the wide-angle OS0, including both LiDAR returns.",
-    ouster_samples};
+    "Location not published", "Urban drive recorded with the wide-angle OS0.",
+    ouster_samples, dual_return_pcap, ExampleImuAvailability::RawPcapOnly};
   static constexpr ExampleRecordingInfo os1{
     "Location not published", "Urban drive recorded in the OS1 low-bandwidth packet format.",
-    ouster_samples};
+    ouster_samples, "Original single-return LiDAR PCAP and calibration JSON", ExampleImuAvailability::RawPcapOnly};
   static constexpr ExampleRecordingInfo os2{
     "Location not published", "Urban drive recorded with the narrow vertical field of view of the long-range OS2.",
-    ouster_samples};
+    ouster_samples, dual_return_pcap, ExampleImuAvailability::RawPcapOnly};
   static constexpr ExampleRecordingInfo lcas{
     "Minerva Building, University of Lincoln, UK", "Indoor pedestrian tracking sample with two pedestrians.",
-    "https://lcas.lincoln.ac.uk/wp/research/data-sets-software/l-cas-3d-point-cloud-people-dataset/"};
+    "https://lcas.lincoln.ac.uk/wp/research/data-sets-software/l-cas-3d-point-cloud-people-dataset/",
+    "Original PCD scans with XYZ, intensity and ring, with scan timestamps in filenames"};
   switch (kind) {
     case ExampleKind::Quick: return preview;
     case ExampleKind::Movin: return movin;

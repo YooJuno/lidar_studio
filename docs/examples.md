@@ -3,7 +3,7 @@
 ## In-app recordings — no account required
 
 Select **Open → Examples** below the **Scans** canvas, choose a scene, then **Download and open**. Use **Recordings** in the same panel to switch between registered captures.
-The information icon beside each example shows the sensor, field of view, capture location, and source when available.
+The information icon beside each example shows its capture details, source, file contents and IMU availability. **Included data** describes the files saved by the app for that example.
 
 | Recording | Sensor and scene | Playback | Download |
 | --- | --- | --- | --- |
@@ -32,7 +32,7 @@ The recordings above open as regular scans for visual tests of ground segmentati
 | Ouster urban drive, low bandwidth | OS1-128, 360° × 43°, single return | 258 · 26 s | 99.01 MB |
 | Ouster urban drive, long range | OS2-128, 360° × 22°, dual returns | 201 · 20 s | 200.03 MB |
 
-The [Ouster SDK recordings](https://docs.ouster.com/sdk-docs/0.5.1/sample-data.html) are vendor PCAPs with matching calibration JSON under [CC BY-NC-SA 2.0](https://creativecommons.org/licenses/by-nc-sa/2.0/). LiDAR Studio keeps the original packet and calibration contents. Once unpacked, the recordings take roughly 140–426 MB on disk.
+The [Ouster SDK recordings](https://docs.ouster.com/sdk-docs/0.5.1/sample-data.html) are vendor PCAPs with matching calibration JSON under [CC BY-NC-SA 2.0](https://creativecommons.org/licenses/by-nc-sa/2.0/). LiDAR Studio keeps the original LiDAR and IMU packets and calibration. PCAP playback decodes LiDAR packets only. Once unpacked, the recordings take roughly 140–426 MB on disk.
 
 The app checks the archive and unpacked files against pinned SHA-256 checksums. Prepared recordings open offline and contain no extra copy of the ZIP. **Delete download** removes the selected cache and closes its playback if open.
 

@@ -4809,6 +4809,9 @@ void BuildExampleDetails(ViewerState & state, float scale)
       std::snprintf(rate,sizeof(rate),"%.3g Hz",entry.frame_rate);
       field("Playback rate",rate);
     }
+    field("Included data",info.included_data);
+    field("IMU",info.imu==lidar_viewer::ExampleImuAvailability::RawPcapOnly ?
+      "In raw PCAP (unavailable during replay)" : "Not included");
     field("Publisher",entry.source);
     field("License",entry.license);
     ImGui::EndTable();

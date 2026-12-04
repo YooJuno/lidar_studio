@@ -101,6 +101,17 @@ int main(int argc,char ** argv) {
       Check(*recording.location && *recording.description &&
         std::string_view(recording.source_url).substr(0,8)=="https://",
         "Missing example details or official source link");
+      Check(recording.included_data && *recording.included_data,"Missing saved example contents");
+      const std::string_view contents=recording.included_data;
+      const bool ouster=example.kind==ExampleKind::OusterOs0 || example.kind==ExampleKind::OusterOs1 ||
+        example.kind==ExampleKind::OusterOs2;
+      Check(recording.imu==(ouster ? ExampleImuAvailability::RawPcapOnly : ExampleImuAvailability::NotIncluded),
+        "Wrong IMU availability in saved example details");
+      Check((contents.find("PCAP")!=std::string_view::npos)==ouster,
+        "Saved example details confuse packet captures and point cloud files");
+      if(ouster) Check(contents.find("calibration JSON")!=std::string_view::npos,"Missing Ouster calibration details");
+      if(example.movin_clip) Check(contents.find("XYZ-only")!=std::string_view::npos,
+        "MOVIN saved example details should describe its source XYZ-only point clouds");
       if(example.kind==ExampleKind::Quick) continue;
       Check((example.channels>0 || example.movin_clip) && example.frame_rate>0 && example.scan_count>0,
         "Missing sensor or playback metadata");
