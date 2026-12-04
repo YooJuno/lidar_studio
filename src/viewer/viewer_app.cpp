@@ -2062,7 +2062,7 @@ void CompleteInputFolder(ViewerState & state)
 void DropCallback(GLFWwindow * window, int count, const char ** paths)
 {
   auto * state=static_cast<ViewerState *>(glfwGetWindowUserPointer(window));
-  if (!state || count<1) return;
+  if (!state || count<1 || state->bag_topic_choice) return;
   try {
     if (count!=1) throw std::runtime_error("Drop one point cloud file, dataset folder or bag at a time");
     if (state->bag_picker.Active() || state->dataset_picker.Active()) return;
@@ -3445,7 +3445,7 @@ void KeyCallback(GLFWwindow * window, int key, int, int action, int mods)
 {
   if (action != GLFW_PRESS && action != GLFW_REPEAT) return;
   auto * state = static_cast<ViewerState *>(glfwGetWindowUserPointer(window));
-  if (!state) return;
+  if (!state || state->bag_topic_choice) return;
   auto & studio = state->studio_parent ? *state->studio_parent : *state;
   if(action==GLFW_PRESS && key==GLFW_KEY_ESCAPE) {
     if(!state->review_window && studio.open_data_panel &&
