@@ -6,6 +6,7 @@
 
 #include "lidar_viewer/data_io.hpp"
 #include "lidar_viewer/bag_io.hpp"
+#include "lidar_viewer/bag_alignment.hpp"
 #include "lidar_viewer/bag_catalog.hpp"
 #include "lidar_viewer/config.hpp"
 #include "lidar_viewer/algorithms/pipeline.hpp"
@@ -213,10 +214,19 @@ struct ViewerState
   };
   struct BagLoadResult
   {
+    std::vector<BagPointTopic> topic_options;
     std::vector<FrameHandle> frames;
     FrameData first_frame;
     std::unique_ptr<ViewerState> prepared;
     float ground_offset{0};
+  };
+  struct BagTopicChoice
+  {
+    fs::path path;
+    std::vector<BagPointTopic> topics;
+    std::vector<bool> selected;
+    std::size_t reference{};
+    bool autoplay{false};
   };
   struct FolderScanResult
   {
@@ -262,6 +272,7 @@ struct ViewerState
   bool input_load_autoplay{false};
   bool input_load_previous_playing{false};
   std::future<BagLoadResult> bag_load_future;
+  std::optional<BagTopicChoice> bag_topic_choice;
   ~ViewerState() {
     if (input_load) input_load->Cancel();
     if (geometry_worker && terraseg) terraseg->Cancel();
@@ -1824,7 +1835,8 @@ std::vector<FrameHandle> ResolveViewerInput(const fs::path & path,const std::str
   return ResolveInputFrames(path,topic,imu_topic,load);
 }
 
-void OpenBagSource(ViewerState & state, std::size_t index, bool reload = false)
+void OpenBagSource(ViewerState & state, std::size_t index, bool reload = false,
+  std::vector<std::string> lidar_topics = {}, bool choose_topics = false)
 {
   if(state.example_removing || (state.example_dataset && state.example_dataset->Progress().Active())) return;
   if (state.dataset_edit_future.valid() || state.live.Active() || state.loading_bag_source || index >= state.bag_sources.size() ||
@@ -1873,9 +1885,24 @@ void OpenBagSource(ViewerState & state, std::size_t index, bool reload = false)
     }
     CancelGeometry(state);
     if (!state.geometry_worker) state.geometry_worker=std::make_unique<lidar_viewer::BackgroundWorker>();
-    state.bag_load_future = state.geometry_worker->Submit([path, topic, imu_topic, load, prepared=std::move(prepared)]() mutable {
+    state.bag_load_future = state.geometry_worker->Submit([path, topic, imu_topic, load, choose_topics,
+      lidar_topics=std::move(lidar_topics), prepared=std::move(prepared)]() mutable {
       ViewerState::BagLoadResult result;
-      result.frames = prepared->review_window ? lidar_viewer::ResolveDatasetFrames(path,load.get(),true) : ResolveViewerInput(path,topic,imu_topic,load.get());
+      if (!prepared->review_window && IsRos2BagInput(path) && RosbagInputAvailable()) {
+        if (lidar_topics.empty() && (choose_topics || topic.empty())) {
+          auto options = ReadBagPointTopics(path);
+          load->CheckCancelled();
+          if (options.size()>1 || (choose_topics && !options.empty())) {
+            result.topic_options = std::move(options);
+            return result;
+          }
+        }
+        if (!lidar_topics.empty()) result.frames = ResolveBagFusion(path,lidar_topics,imu_topic,load.get());
+      }
+      if (lidar_topics.empty()) {
+        result.frames = prepared->review_window ? lidar_viewer::ResolveDatasetFrames(path,load.get(),true) :
+          ResolveViewerInput(path,topic,imu_topic,load.get());
+      }
       if (result.frames.empty()) throw std::runtime_error("No point cloud samples found in this input");
       load->Stage(lidar_viewer::InputLoadStage::ReadingFirstFrame);
       result.first_frame = LoadFrame(result.frames.front());
@@ -2182,6 +2209,22 @@ void CompleteBagLoad(ViewerState & state)
   try {
     auto result = state.bag_load_future.get();
     if (state.input_load) state.input_load->CheckCancelled();
+    if (!result.topic_options.empty()) {
+      const auto preferred = std::find_if(result.topic_options.begin(),result.topic_options.end(),
+        [&](const auto & topic) {return topic.name == (state.bag_topic.empty() ? "/b2/points" : state.bag_topic);});
+      const auto reference = preferred == result.topic_options.end() ? 0 :
+        static_cast<std::size_t>(preferred-result.topic_options.begin());
+      state.bag_topic_choice = ViewerState::BagTopicChoice{state.bag_sources[selected].path,
+        std::move(result.topic_options),{},reference,state.input_load_autoplay};
+      auto & choice = *state.bag_topic_choice;
+      choice.selected.resize(choice.topics.size());
+      choice.selected[reference] = true;
+      state.loading_bag_source.reset();
+      state.input_load.reset();
+      state.is_playing = state.input_load_previous_playing && !state.frames.empty();
+      state.input_load_autoplay = false;
+      return;
+    }
     auto & staged=*result.prepared;
     if(!result.frames.empty() && result.frames.front().dataset_sample) state.dataset_tab_requested=true;
     state.dataset_fit_pending=true;
@@ -4137,6 +4180,69 @@ void TraceUi(const char * id)
   std::cout<<"UI "<<id<<' '<<a.x<<' '<<a.y<<' '<<b.x<<' '<<b.y<<std::endl;
 }
 
+void BuildBagTopicChoice(ViewerState & state, float scale)
+{
+  if (!state.bag_topic_choice) return;
+  auto & choice = *state.bag_topic_choice;
+  constexpr auto window = "Bag LiDAR topics";
+  if (!ImGui::IsPopupOpen(window)) ImGui::OpenPopup(window);
+  ImGui::SetNextWindowSize({std::min(520.f*scale, ImGui::GetIO().DisplaySize.x-25), 0},ImGuiCond_Appearing);
+  if (!ImGui::BeginPopupModal(window,nullptr,ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
+  ImGui::TextWrapped("%s",FileDisplayName(choice.path).c_str());
+  ImGui::Spacing();
+  const float height = std::min(7.f,static_cast<float>(choice.topics.size()))*ImGui::GetFrameHeightWithSpacing()+8*scale;
+  if (ImGui::BeginChild("Point-cloud topics",{0,height},ImGuiChildFlags_Borders)) {
+    for (std::size_t i = 0; i < choice.topics.size(); ++i) {
+      const auto & topic = choice.topics[i];
+      bool enabled = choice.selected[i];
+      if (ImGui::Checkbox(topic.name.c_str(),&enabled)) choice.selected[i] = enabled;
+      TraceUi(("bag_topic_toggle_"+std::to_string(i)).c_str());
+      if (topic.count) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%llu scans", static_cast<unsigned long long>(topic.count));
+      }
+    }
+  }
+  ImGui::EndChild();
+  const auto first = std::find(choice.selected.begin(),choice.selected.end(),true);
+  const auto count = std::count(choice.selected.begin(),choice.selected.end(),true);
+  if (count && !choice.selected[choice.reference]) choice.reference=static_cast<std::size_t>(first-choice.selected.begin());
+  if (count > 1) {
+    ImGui::TextDisabled("Reference LiDAR");
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::BeginCombo("##BagReferenceTopic",choice.topics[choice.reference].name.c_str())) {
+      for (std::size_t i = 0; i < choice.topics.size(); ++i) {
+        if (choice.selected[i] && ImGui::Selectable(choice.topics[i].name.c_str(),i==choice.reference)) choice.reference=i;
+      }
+      ImGui::EndCombo();
+    }
+    ImGui::TextWrapped("Align paired scans to the reference frame using recorded TF.");
+  }
+  ImGui::Spacing();
+  ImGui::BeginDisabled(!count);
+  const bool open = ImGui::Button(count > 1 ? "Open aligned scans" : "Open topic");
+  TraceUi("bag_topics_open");
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+  const bool cancel = ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape);
+  if (open || cancel) ImGui::CloseCurrentPopup();
+  ImGui::EndPopup();
+  if (open) {
+    std::vector<std::string> chosen{choice.topics[choice.reference].name};
+    for (std::size_t i = 0; i < choice.topics.size(); ++i) {
+      if (i != choice.reference && choice.selected[i]) chosen.push_back(choice.topics[i].name);
+    }
+    const auto source = std::find_if(state.bag_sources.begin(),state.bag_sources.end(),
+      [&](const auto & recording) {return recording.path==choice.path;});
+    if (source!=state.bag_sources.end()) {
+      const bool autoplay = choice.autoplay;
+      OpenBagSource(state,static_cast<std::size_t>(source-state.bag_sources.begin()),true,std::move(chosen));
+      if (state.loading_bag_source) state.input_load_autoplay=autoplay;
+    }
+  }
+  if (open || cancel) state.bag_topic_choice.reset();
+}
+
 void SaveExportFolder(ViewerState & state)
 {
   const auto path=ExpandFolderPath(state.export_directory.data()).u8string();
@@ -5062,6 +5168,14 @@ void BuildOpenData(ViewerState & state,float scale)
   if (ImGui::Button("Close")) state.open_data_panel = false;
   TraceUi("example_close");
   ImGui::EndDisabled();
+  if (!state.frames.empty() && state.frames.front().format==InputFormat::Ros2Bag && state.current_bag_source) {
+    ImGui::BeginDisabled(input_busy || example_busy);
+    if (ImGui::TextLink("LiDAR topics")) {
+      OpenBagSource(state,*state.current_bag_source,true,{},true);
+      state.open_data_panel = false;
+    }
+    ImGui::EndDisabled();
+  }
   ImGui::Separator();
   if(state.example_removing) ImGui::TextUnformatted("Deleting downloaded files...");
   else if(progress.Active() || opening) {
@@ -6470,7 +6584,31 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
       static_cast<unsigned long long>(state.status_live_display), static_cast<unsigned long long>(state.status_live_received));
     else ImGui::Dummy({0, ImGui::GetTextLineHeight()});
   }
-  else if (has_input) ImGui::TextDisabled("%s points", CountText(state.status_points).c_str());
+  else if (has_input) {
+    ImGui::TextDisabled("%s points", CountText(state.status_points).c_str());
+    if (!state.live_mode && state.current_index < state.frames.size()) {
+      const auto & handle = state.frames[state.current_index];
+      if (handle.format == InputFormat::Ros2Bag) {
+        ImGui::SameLine();
+        if (const auto & fusion = handle.bag_fusion) {
+          const auto total = 1+fusion->aligned.size()+fusion->missing_tf+fusion->unpaired;
+          ImGui::TextColored(fusion->missing_tf || fusion->unpaired ? ui::WarningColor() : ui::SuccessColor(),
+            "%zu/%zu LiDARs | %s",fusion->aligned.size()+1,total,handle.bag_topic.c_str());
+          TraceUi(fusion->missing_tf || fusion->unpaired ? "bag_lidars_partial" : "bag_lidars_aligned");
+          if (ImGui::BeginItemTooltip()) {
+            ImGui::Text("Reference  %s",handle.bag_topic.c_str());
+            if (!state.base_frame.frame_id.empty()) ImGui::Text("Target frame  %s",state.base_frame.frame_id.c_str());
+            for (const auto & part : fusion->aligned) ImGui::Text("Aligned  %s",part.handle.bag_topic.c_str());
+            if (fusion->missing_tf) ImGui::Text("%zu missing TF",fusion->missing_tf);
+            if (fusion->unpaired) ImGui::Text("%zu without a scan within 50 ms",fusion->unpaired);
+            ImGui::EndTooltip();
+          }
+        } else {
+          ImGui::TextDisabled("%s",handle.bag_topic.c_str());
+        }
+      }
+    }
+  }
   else ImGui::Dummy({0, ImGui::GetTextLineHeight()});
   ImGui::PopClipRect();
   ImGui::SameLine(layout.status.w-metrics_width);
@@ -6602,6 +6740,7 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
   }
   BuildLiveWaitingPanel(state);
   BuildInputLoading(state);
+  BuildBagTopicChoice(state,s);
   if(!state.review_window) BuildOpenData(studio,s);
   BuildAppSettings(studio,s);
   lidar_viewer::DrawAboutDialog(state.open_about);

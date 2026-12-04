@@ -80,6 +80,7 @@ target_link_libraries(lidar_viewer_packets PRIVATE Boost::headers)
 lidar_warnings(lidar_viewer_packets)
 
 add_library(lidar_viewer_bag STATIC
+  src/io/bag/bag_alignment.cpp
   src/io/bag/bag_io.cpp
   src/io/bag/bag_catalog.cpp
   src/alignment/imu_alignment.cpp)

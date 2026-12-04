@@ -1,4 +1,5 @@
 #include "lidar_viewer/bag_io.hpp"
+#include "lidar_viewer/bag_alignment.hpp"
 
 #include <algorithm>
 #include <array>
@@ -74,6 +75,26 @@ void TestSummaryDuration()
   std::ofstream(path,std::ios::binary)<<"truncated";
   Check(!ReadBagDurationNs(path),"Truncated MCAP timing accepted");
   fs::remove(path);Check(!ReadBagDurationNs(path),"Missing recording timing accepted");
+}
+
+void TestBagAlignment()
+{
+  const auto matches = lidar_viewer::PairBagTimes({100,20,80,101}, {87,100,21}, 8);
+  Check(matches[0]==1 && matches[1]==2 && matches[2]==0 && !matches[3],
+    "Bag synchronization did not sort or reused a secondary scan");
+  lidar_viewer::BagTransforms tf;
+  tf.Add("base","left",{{},{1,0,1}},{});
+  tf.Add("base","right",{{},{3,0,1}},110);
+  tf.Add("base","right",{{},{1,0,1}},10);
+  tf.Add("odom","base",{{},{0,0,0}},10);
+  tf.Add("odom","base",{{},{2,0,0}},110);
+  tf.Sort();
+  const auto aligned = tf.Find("/right","left",60);
+  Check(aligned && std::abs(aligned->Apply({0,0,0,.5f}).x-1.f) < 1e-5f,
+    "Recorded TF did not interpolate across a chain");
+  Check(!tf.Find("right","left",5) && !tf.Find("absent","left",60), "Missing TF was treated as an identity");
+  const auto compensated = tf.Match("left","left",10,110);
+  Check(compensated && std::abs(compensated->translation.x+2)<1e-5, "Paired scans lost their different odom poses");
 }
 
 #ifdef LIDAR_VIEWER_HAS_ROSBAG
@@ -446,7 +467,12 @@ void TestStorage(const std::string & storage_id)
       Store(second.data, 0, 9.0f);
       writer.write(first, "/b2/points", rclcpp::Time(1000000));
       writer.write(second, "/b2/points", rclcpp::Time(1000000));
-      writer.write(second, "/another/cloud", rclcpp::Time(2000000));
+      auto right = second;
+      right.header.frame_id = "fixture_right";
+      writer.write(right, "/another/cloud", rclcpp::Time(2000000));
+      auto missing_tf = right;
+      missing_tf.header.frame_id = "unlinked";
+      writer.write(missing_tf, "/unlinked/cloud", rclcpp::Time(2000000));
       writer.write(second, "/b2/points", rclcpp::Time(3000000));
       WriteLivox(writer, LivoxRecord({{3, 4, 5, 200}}), 2500000);
       sensor_msgs::msg::Imu imu;
@@ -473,7 +499,23 @@ void TestStorage(const std::string & storage_id)
       transforms.transforms.push_back(transform);
       transform.child_frame_id = "pandar_xt32";
       transforms.transforms.push_back(transform);
+      transform.child_frame_id = "fixture_hinge";
+      transform.transform.translation.x=10;
+      transforms.transforms.push_back(transform);
       writer.write(transforms, "/tf_static", rclcpp::Time(500000));
+      transforms.transforms.clear();
+      transform.header.frame_id="fixture_hinge";
+      transform.child_frame_id="fixture_right";
+      transform.header.stamp.sec=22;
+      transform.header.stamp.nanosec=200000000;
+      transform.transform.translation.x=0;
+      transform.transform.rotation.z=std::sqrt(.5);
+      transform.transform.rotation.w=std::sqrt(.5);
+      transforms.transforms.push_back(transform);
+      transform.header.stamp.nanosec=400000000;
+      transform.transform.translation.x=2;
+      transforms.transforms.push_back(transform);
+      writer.write(transforms,"/tf",rclcpp::Time(3000000));
 #endif
       writer.close();
     }
@@ -533,6 +575,25 @@ void TestStorage(const std::string & storage_id)
     exporting.get();
     Check(ResolveBagFrames(folder / "metadata.yaml", "/another/cloud").size() == 1,
       "Explicit topic/metadata.yaml selection failed");
+    const auto options = ReadBagPointTopics(folder);
+    Check(options.size()==4 && options.front().name=="/another/cloud",
+      "Recording topics were not available for the picker");
+    const auto single = ResolveBagFusion(folder,{"/another/cloud"});
+    Check(single.size()==1 && LoadBagFrame(single.front()).frame_id=="fixture_right", "Picker changed single-topic playback");
+#ifdef LIDAR_VIEWER_HAS_STATIC_TF
+    const auto fused = ResolveBagFusion(folder,{"/b2/points","/another/cloud","/unlinked/cloud"});
+    Check(fused.size()==3 && fused[0].bag_fusion->unpaired==2 &&
+      fused[1].bag_fusion->aligned.size()==1 && fused[1].bag_fusion->missing_tf==1 &&
+      fused[2].bag_fusion->unpaired==2, "Multi-LiDAR pairing used a missing TF or reused a secondary frame");
+    const auto composite = LoadBagFrame(fused[1],true,true);
+    Check(composite.frame_id=="pandar_xt32" && composite.points.size()==2 &&
+      composite.source_intensities && composite.source_intensities->size()==2,
+      "Aligned composite lost its reference coordinates or raw intensity");
+    const auto & secondary = composite.points.back();
+    Check(std::abs(secondary.x-9.f)<1e-4f && std::abs(secondary.y-9.f)<1e-4f &&
+      secondary.z==-1.f && secondary.intensity==10.f,
+      "Secondary point was not transformed through both static and interpolated TF");
+#endif
     Check(ResolveBagFrames(folder, "").size() == 3, "Automatic preferred topic selection failed");
     const auto livox = ResolveBagFrames(folder, kLivoxTopic);
     Check(livox.size() == 1 && LoadBagFrame(livox.front()).points[0].intensity == 200 &&
@@ -545,6 +606,7 @@ void TestStorage(const std::string & storage_id)
     for (const auto & entry : fs::directory_iterator(folder)) {
       if (entry.path().extension() == ".mcap" || entry.path().extension() == ".db3") {
         Check(ResolveBagFrames(entry.path()).size() == 3, "Direct storage-file input failed");
+        Check(ReadBagPointTopics(entry.path()).size()==4,"Direct storage file lost its topic inventory");
       }
     }
   } catch (...) {
@@ -560,6 +622,7 @@ int main(int argc, char ** argv)
 {
   try {
     TestSummaryDuration();
+    TestBagAlignment();
 #ifdef LIDAR_VIEWER_HAS_ROSBAG
     Check(RosbagInputAvailable(), "Bag-enabled build reports unavailable");
     TestPointTimestamps();

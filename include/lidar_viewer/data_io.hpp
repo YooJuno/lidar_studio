@@ -56,7 +56,7 @@ enum class InputFormat
   LidarPcap,
 };
 
-namespace lidar_viewer {struct DatasetSample;struct DatasetAnnotations;struct PcapSource;}
+namespace lidar_viewer {struct DatasetSample;struct DatasetAnnotations;struct PcapSource;struct BagScanFusion;}
 struct FrameHandle
 {
   fs::path path;
@@ -75,6 +75,7 @@ struct FrameHandle
   std::uint64_t pcap_end_offset{0};
   std::uint8_t pcap_start_block{0}, pcap_end_block{0};
   bool binary_has_source_intensity{true};
+  std::shared_ptr<const lidar_viewer::BagScanFusion> bag_fusion{};
 };
 
 struct FrameData

@@ -14,9 +14,18 @@ bool RosbagInputAvailable();
 // Metadata/summary only: never decode point clouds or index a full MCAP file.
 // Missing, incomplete or invalid metadata returns nullopt.
 std::optional<std::uint64_t> ReadBagDurationNs(const fs::path & input);
+struct BagPointTopic
+{
+  std::string name, type;
+  std::uint64_t count{};
+};
+std::vector<BagPointTopic> ReadBagPointTopics(const fs::path & input);
 std::vector<FrameHandle> ResolveBagFrames(
   const fs::path & input, const std::string & topic = "/b2/points", const std::string & imu_topic = "",
   lidar_viewer::InputLoadState * load = nullptr);
+// The first topic supplies the timeline, coordinate frame and IMU alignment.
+std::vector<FrameHandle> ResolveBagFusion(const fs::path & input, const std::vector<std::string> & topics,
+  const std::string & imu_topic = "", lidar_viewer::InputLoadState * load = nullptr);
 FrameData LoadBagFrame(const FrameHandle & handle, bool independent_reader = false,
   bool preserve_source_intensity = false);
 
