@@ -97,6 +97,10 @@ int main(int argc,char ** argv) {
     Check(DrivingExampleDirectory(ExampleKind::Quick)!=DrivingExampleDirectory(ExampleKind::Urban30) &&
       DrivingExampleDirectory(ExampleKind::Urban30)!=DrivingExampleDirectory(ExampleKind::Urban60),"Example caches overlap");
     for(const auto & example:DrivingExamples()) {
+      const auto & recording=ExampleRecordingDetails(example.kind);
+      Check(*recording.location && *recording.description &&
+        std::string_view(recording.source_url).substr(0,8)=="https://",
+        "Missing example details or official source link");
       if(example.kind==ExampleKind::Quick) continue;
       Check((example.channels>0 || example.movin_clip) && example.frame_rate>0 && example.scan_count>0,
         "Missing sensor or playback metadata");

@@ -54,6 +54,12 @@ struct ExampleDefinition {
 };
 const std::array<ExampleDefinition,18> & DrivingExamples();
 const ExampleDefinition & DrivingExample(ExampleKind kind);
+struct ExampleRecordingInfo {
+  const char * location;
+  const char * description;
+  const char * source_url;
+};
+const ExampleRecordingInfo & ExampleRecordingDetails(ExampleKind kind);
 const ExampleDefinition * FindExampleProfile(std::string_view profile);
 const std::array<ExampleFile,6> & DrivingExampleFiles();
 std::filesystem::path DrivingExampleDirectory(ExampleKind kind=ExampleKind::Quick);

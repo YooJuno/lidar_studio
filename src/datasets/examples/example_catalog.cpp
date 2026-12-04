@@ -46,6 +46,10 @@ constexpr auto ouster_url="https://data.ouster.io/sdk-samples/Rev-06-fw23/";
 constexpr auto ouster_license="CC BY-NC-SA 2.0 (non-commercial)";
 constexpr auto boreas_source="Autonomous Space Robotics Lab, University of Toronto";
 constexpr auto boreas_objects_url="https://boreas.s3.us-west-2.amazonaws.com/boreas-objects-v1/lidar/";
+constexpr auto boreas_coverage="360 x 40 deg / vehicle-mounted";
+constexpr auto xt32_coverage="360 x 31 deg / tilted front mount";
+constexpr auto hdl32_coverage="360 x 41.3 deg / roof-mounted";
+constexpr auto at128_coverage="120 x 25.4 deg / forward-facing";
 constexpr auto heightfusion_source="Bingwen Wang et al. / Figshare";
 constexpr auto figshare_url="https://ndownloader.figshare.com/files/";
 constexpr DisplayAlignment xt32_mount{-178.28761f,.30224f,21.37109f};
@@ -101,9 +105,9 @@ std::uint64_t ExampleDefinition::TotalBytes() const {
 
 const std::array<ExampleDefinition,18> & DrivingExamples() {
   static const std::array<ExampleDefinition,18> examples{{
-    {ExampleKind::Quick,"driving-v1","Quick preview | 6 frames","Patchwork++ public sample",
-      "https://raw.githubusercontent.com/url-kaist/patchwork-plusplus/3e6903a1d5537a4cc2ace897b0bbb98a92d6014c/data/",DrivingExampleFiles().data(),6,"Quick preview",0,"example",
-      "Patchwork++","Sample scans","","",0,6,"example_quick"},
+    {ExampleKind::Quick,"driving-v1","Quick preview | 6 frames","Karlsruhe Institute of Technology and Toyota Technological Institute at Chicago",
+      "https://raw.githubusercontent.com/url-kaist/patchwork-plusplus/3e6903a1d5537a4cc2ace897b0bbb98a92d6014c/data/",DrivingExampleFiles().data(),6,"Velodyne HDL-64E",64,"example",
+      "KITTI Odometry","Quick preview","CC BY-NC-SA 3.0 (non-commercial)","360 x 26.8 deg / roof-mounted",10,6,"example_quick"},
     {ExampleKind::Movin,"movin-ml-x-60s-v1","MOVIN | SOS LAB ML-X","MOVIN and KAIST / Jang et al.",
       "https://www.dropbox.com/scl/fi/ab394n5p1ovijn01bkbz2/MOVIN_dataset.zip?rlkey=zufn5t6apewrsgt5vi0f30fi7&dl=",
       &movin_download,1,"SOS LAB ML-X",0,"example-movin-ml-x","MOVIN","Indoor human motion",
@@ -111,16 +115,16 @@ const std::array<ExampleDefinition,18> & DrivingExamples() {
       true,movin_scans,std::size(movin_scans),{},"Publisher coordinates rotated to Z-up",false,{},&movin_clip},
     {ExampleKind::BoreasTraffic,"boreas-toronto-traffic-v1","Boreas | Toronto road traffic",boreas_source,boreas_objects_url,
       boreas_traffic,std::size(boreas_traffic),"Velodyne Alpha Prime",128,"example-boreas-traffic",
-      "Boreas Objects","Toronto road traffic","CC BY 4.0","360 deg / vehicle-mounted",9.64,std::size(boreas_traffic),"example_boreas_traffic",
+      "Boreas Objects","Toronto road traffic","CC BY 4.0",boreas_coverage,9.64,std::size(boreas_traffic),"example_boreas_traffic",
       false,nullptr,0,{90.f,0.f,0.f,2.2f},"LiDAR to published Applanix heading; local road height"},
     {ExampleKind::BoreasPedestrians,"boreas-toronto-pedestrians-v1","Boreas | Toronto pedestrian crowds",boreas_source,boreas_objects_url,
       boreas_pedestrians,std::size(boreas_pedestrians),"Velodyne Alpha Prime",128,"example-boreas-pedestrians",
-      "Boreas Objects","Toronto pedestrian crowds","CC BY 4.0","360 deg / vehicle-mounted",9.64,std::size(boreas_pedestrians),"example_boreas_pedestrians",
+      "Boreas Objects","Toronto pedestrian crowds","CC BY 4.0",boreas_coverage,9.64,std::size(boreas_pedestrians),"example_boreas_pedestrians",
       false,nullptr,0,{90.f,0.f,0.f,2.2f},"LiDAR to published Applanix heading; local road height"},
     {ExampleKind::BoreasWinter,"boreas-toronto-winter-v1","Boreas | Snow-covered drive",boreas_source,
       "https://boreas.s3.us-west-2.amazonaws.com/boreas-2021-01-26-11-22/lidar/",
       boreas_winter,std::size(boreas_winter),"Velodyne Alpha Prime",128,"example-boreas-winter",
-      "Boreas","Snow-covered drive","CC BY 4.0","360 deg / vehicle-mounted",9.64,std::size(boreas_winter),"example_boreas_winter",
+      "Boreas","Snow-covered drive","CC BY 4.0",boreas_coverage,9.64,std::size(boreas_winter),"example_boreas_winter",
       false,nullptr,0,{42.604f,0.f,0.f,2.1f},"LiDAR to published Applanix heading; local road height"},
     {ExampleKind::UrbanRoadside,"urbanv2x-roundabout-rsi2-v1","UrbanV2X | Hong Kong roundabout",urban_source,
       "https://huggingface.co/datasets/polyutaslab/UrbanV2X/resolve/71a5320fd03b42026fd2b6154ae9e84653c9de08/hkstp_l_01/roadside/rsi2/lidar/",
@@ -129,7 +133,7 @@ const std::array<ExampleDefinition,18> & DrivingExamples() {
       false,nullptr,0,{0.f,-72.14f,179.67f,5.f},"Local road-plane leveling (estimated from the recorded roundabout)",false,-1.f},
     {ExampleKind::HeightFusionIntersection,"heightfusion-intersection-6701-v1","HeightFusion++ | Roadside intersection",heightfusion_source,
       figshare_url,&heightfusion_intersection_zip,1,"RoboSense solid-state LiDAR",125,"example-heightfusion-intersection",
-      "HeightFusion++","Roadside intersection","CC BY 4.0","120 deg / fixed roadside",10,
+      "HeightFusion++","Roadside intersection","CC BY 4.0","120 x 25 deg / fixed roadside",10,
       std::size(heightfusion_intersection_scans),"example_heightfusion_intersection",true,
       heightfusion_intersection_scans,std::size(heightfusion_intersection_scans),{0.f,0.f,0.f,.2f},"Publisher axes; estimated road height",true},
     {ExampleKind::HeightFusionRoad,"heightfusion-road-6693-v1","HeightFusion++ | Mid-block road",heightfusion_source,
@@ -138,33 +142,33 @@ const std::array<ExampleDefinition,18> & DrivingExamples() {
       std::size(heightfusion_road_scans),"example_heightfusion_road",true,
       heightfusion_road_scans,std::size(heightfusion_road_scans),{0.f,0.f,0.f,.3f},"Publisher axes; estimated road height",true},
     {ExampleKind::Urban30,"urbanv2x-xt32-30s-v1","UrbanV2X XT32 | 300 frames | 0:30",urban_source,
-      xt32_url,urban_files,300,"Hesai XT32",32,"example-xt32","UrbanV2X","Hong Kong Science Park",urban_license,"360 deg",10,300,"example_xt32",
+      xt32_url,urban_files,300,"Hesai XT32",32,"example-xt32","UrbanV2X","Hong Kong Science Park",urban_license,xt32_coverage,10,300,"example_xt32",
       false,nullptr,0,xt32_mount,"LiDAR to published IMU axes"},
     {ExampleKind::Urban60,"urbanv2x-xt32-60s-v1","UrbanV2X XT32 | 600 frames | 1:00",urban_source,
-      xt32_url,urban_files,600,"Hesai XT32",32,"example-xt32","UrbanV2X","Hong Kong Science Park",urban_license,"360 deg",10,600,"example_xt32",
+      xt32_url,urban_files,600,"Hesai XT32",32,"example-xt32","UrbanV2X","Hong Kong Science Park",urban_license,xt32_coverage,10,600,"example_xt32",
       false,nullptr,0,xt32_mount,"LiDAR to published IMU axes"},
     {ExampleKind::Velodyne30,"urbanv2x-hdl32-30s-v1","UrbanV2X HDL-32E | 300 frames | 0:30",urban_source,
-      hdl32_url,hdl32_files,300,"Velodyne HDL-32E",32,"example-hdl32","UrbanV2X","Hong Kong Science Park",urban_license,"360 deg",10,300,"example_hdl32",
+      hdl32_url,hdl32_files,300,"Velodyne HDL-32E",32,"example-hdl32","UrbanV2X","Hong Kong Science Park",urban_license,hdl32_coverage,10,300,"example_hdl32",
       false,nullptr,0,hdl32_mount,"LiDAR to published IMU axes"},
     {ExampleKind::Velodyne60,"urbanv2x-hdl32-60s-v1","UrbanV2X HDL-32E | 600 frames | 1:00",urban_source,
-      hdl32_url,hdl32_files,600,"Velodyne HDL-32E",32,"example-hdl32","UrbanV2X","Hong Kong Science Park",urban_license,"360 deg",10,600,"example_hdl32",
+      hdl32_url,hdl32_files,600,"Velodyne HDL-32E",32,"example-hdl32","UrbanV2X","Hong Kong Science Park",urban_license,hdl32_coverage,10,600,"example_hdl32",
       false,nullptr,0,hdl32_mount,"LiDAR to published IMU axes"},
     {ExampleKind::At12830,"urbanv2x-at128-30s-v1","UrbanV2X AT128P | 300 frames | 0:30",urban_source,
-      at128_url,at128_files,300,"Hesai AT128P",128,"example-at128","UrbanV2X","Hong Kong Science Park",urban_license,"120 deg forward",10,300,"example_at128",
+      at128_url,at128_files,300,"Hesai AT128P",128,"example-at128","UrbanV2X","Hong Kong Science Park",urban_license,at128_coverage,10,300,"example_at128",
       false,nullptr,0,at128_mount,"LiDAR to published IMU axes"},
     {ExampleKind::At12860,"urbanv2x-at128-60s-v1","UrbanV2X AT128P | 600 frames | 1:00",urban_source,
-      at128_url,at128_files,600,"Hesai AT128P",128,"example-at128","UrbanV2X","Hong Kong Science Park",urban_license,"120 deg forward",10,600,"example_at128",
+      at128_url,at128_files,600,"Hesai AT128P",128,"example-at128","UrbanV2X","Hong Kong Science Park",urban_license,at128_coverage,10,600,"example_at128",
       false,nullptr,0,at128_mount,"LiDAR to published IMU axes"},
     {ExampleKind::OusterOs0,"ouster-os0-urban-v1","Ouster OS0-128 | Urban drive | 201 frames","Ouster",
-      ouster_url,&os0_zip,1,"Ouster OS0-128",128,"example-os0","Ouster SDK","Urban drive / wide view",ouster_license,"360 deg / dual returns",10,201,"example_os0",true,os0_files,std::size(os0_files)},
+      ouster_url,&os0_zip,1,"Ouster OS0-128",128,"example-os0","Ouster SDK","Urban drive / wide view",ouster_license,"360 x ~92 deg / dual returns",10,201,"example_os0",true,os0_files,std::size(os0_files)},
     {ExampleKind::OusterOs1,"ouster-os1-urban-v1","Ouster OS1-128 | Urban drive | 258 frames","Ouster",
-      ouster_url,&os1_zip,1,"Ouster OS1-128",128,"example-os1","Ouster SDK","Urban drive / low bandwidth",ouster_license,"360 deg",10,258,"example_os1",true,os1_files,std::size(os1_files)},
+      ouster_url,&os1_zip,1,"Ouster OS1-128",128,"example-os1","Ouster SDK","Urban drive / low bandwidth",ouster_license,"360 x ~43 deg / low-bandwidth single return",10,258,"example_os1",true,os1_files,std::size(os1_files)},
     {ExampleKind::OusterOs2,"ouster-os2-urban-v1","Ouster OS2-128 | Urban drive | 201 frames","Ouster",
-      ouster_url,&os2_zip,1,"Ouster OS2-128",128,"example-os2","Ouster SDK","Urban drive / long range",ouster_license,"360 deg / dual returns",10,201,"example_os2",true,os2_files,std::size(os2_files)},
+      ouster_url,&os2_zip,1,"Ouster OS2-128",128,"example-os2","Ouster SDK","Urban drive / long range",ouster_license,"360 x ~22 deg / dual returns",10,201,"example_os2",true,os2_files,std::size(os2_files)},
     {ExampleKind::LcasPeople,"lcas-pedestrians-v1","L-CAS | Indoor pedestrians","Lincoln Centre for Autonomous Systems, University of Lincoln",
       "https://raw.githubusercontent.com/yzrobot/cloud_annotation_tool/58f50a581abc8a6da2d4aecd74b21c9f495c6ca2/",
       &lcas_zip,1,"Velodyne VLP-16",16,"example-lcas-people","L-CAS People","Indoor pedestrians",
-      "CC BY-NC-SA 4.0 (non-commercial)","360 deg",9.54,std::size(lcas_scans),"example_lcas_people",
+      "CC BY-NC-SA 4.0 (non-commercial)","360 x 30 deg",9.54,std::size(lcas_scans),"example_lcas_people",
       true,lcas_scans,std::size(lcas_scans),{0.f,.72f,1.55f,.95f},"Local floor-plane leveling (estimated from the recording)",true},
   }};
   return examples;
@@ -172,6 +176,79 @@ const std::array<ExampleDefinition,18> & DrivingExamples() {
 
 const ExampleDefinition & DrivingExample(ExampleKind kind) {
   for(const auto & example:DrivingExamples()) if(example.kind==kind) return example;
+  throw std::invalid_argument("Unknown LiDAR example");
+}
+
+const ExampleRecordingInfo & ExampleRecordingDetails(ExampleKind kind) {
+  constexpr auto urban_sensors = "https://polyu-taslab.github.io/UrbanV2X/sensors/";
+  constexpr auto boreas_project = "https://www.boreas.utias.utoronto.ca/";
+  constexpr auto ouster_samples = "https://docs.ouster.com/sdk-docs/0.5.1/sample-data.html";
+  static constexpr ExampleRecordingInfo preview{
+    "Karlsruhe, Germany", "The first six scans of KITTI Odometry sequence 00, provided by the Patchwork++ project as demo data.",
+    "https://www.cvlibs.net/datasets/kitti/eval_odometry.php"};
+  static constexpr ExampleRecordingInfo movin{
+    "Indoor motion-capture studio (exact site not published)",
+    "A fixed solid-state LiDAR recorded one person moving indoors. The clip contains XYZ points after background removal.",
+    "https://movin3d.github.io/movin_pg2023/"};
+  static constexpr ExampleRecordingInfo boreas_road{
+    "Toronto, Ontario, Canada", "Vehicle-mounted capture of city traffic with cars, cyclists, and pedestrians.",
+    boreas_project};
+  static constexpr ExampleRecordingInfo boreas_people{
+    "Toronto, Ontario, Canada", "Vehicle-mounted capture of a city street with a dense group of pedestrians.",
+    boreas_project};
+  static constexpr ExampleRecordingInfo boreas_snow{
+    "Toronto, Ontario, Canada", "Winter drive on snow-covered roads from the January 26, 2021 Boreas recording.",
+    boreas_project};
+  static constexpr ExampleRecordingInfo xt32{
+    "Hong Kong Science Park, Hong Kong", "Small Loop 01 urban drive with a tilted front sensor capturing the road and nearby buildings.",
+    urban_sensors};
+  static constexpr ExampleRecordingInfo hdl32{
+    "Hong Kong Science Park, Hong Kong", "Small Loop 01 urban drive with a panoramic sensor on the vehicle roof.",
+    urban_sensors};
+  static constexpr ExampleRecordingInfo at128{
+    "Hong Kong Science Park, Hong Kong", "Small Loop 02 urban drive with a directional view of the road ahead.",
+    urban_sensors};
+  static constexpr ExampleRecordingInfo roundabout{
+    "RSI2, Hong Kong Science Park, Hong Kong", "Fixed roadside capture of vehicles entering and crossing a roundabout.",
+    urban_sensors};
+  static constexpr ExampleRecordingInfo intersection{
+    "Second intersection, position 7 (LiDAR 6701)", "Fixed sensor overlooking an intersection with vehicles, cyclists, and pedestrians.",
+    "https://doi.org/10.6084/m9.figshare.34554918"};
+  static constexpr ExampleRecordingInfo connecting_road{
+    "Connecting road between intersections A and B", "Fixed blind-spot sensor observing the road between the two intersections.",
+    "https://doi.org/10.6084/m9.figshare.34556145"};
+  static constexpr ExampleRecordingInfo os0{
+    "Location not published", "Urban drive recorded with the wide-angle OS0, including both LiDAR returns.",
+    ouster_samples};
+  static constexpr ExampleRecordingInfo os1{
+    "Location not published", "Urban drive recorded in the OS1 low-bandwidth packet format.",
+    ouster_samples};
+  static constexpr ExampleRecordingInfo os2{
+    "Location not published", "Urban drive recorded with the narrow vertical field of view of the long-range OS2.",
+    ouster_samples};
+  static constexpr ExampleRecordingInfo lcas{
+    "Minerva Building, University of Lincoln, UK", "Indoor pedestrian tracking sample with two pedestrians.",
+    "https://lcas.lincoln.ac.uk/wp/research/data-sets-software/l-cas-3d-point-cloud-people-dataset/"};
+  switch (kind) {
+    case ExampleKind::Quick: return preview;
+    case ExampleKind::Movin: return movin;
+    case ExampleKind::BoreasTraffic: return boreas_road;
+    case ExampleKind::BoreasPedestrians: return boreas_people;
+    case ExampleKind::BoreasWinter: return boreas_snow;
+    case ExampleKind::Urban30:
+    case ExampleKind::Urban60: return xt32;
+    case ExampleKind::Velodyne30:
+    case ExampleKind::Velodyne60: return hdl32;
+    case ExampleKind::At12830:
+    case ExampleKind::At12860: return at128;
+    case ExampleKind::UrbanRoadside: return roundabout;
+    case ExampleKind::HeightFusionIntersection: return intersection;
+    case ExampleKind::HeightFusionRoad: return connecting_road;
+    case ExampleKind::OusterOs0: return os0;
+    case ExampleKind::OusterOs1: return os1;
+    case ExampleKind::OusterOs2: return os2;
+    case ExampleKind::LcasPeople: return lcas;
+  }
   throw std::invalid_argument("Unknown LiDAR example");
 }
 

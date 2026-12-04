@@ -343,6 +343,7 @@ struct ViewerState
   bool example_pending{false},open_data_panel{false},open_data_examples{false};
   float open_data_anchor_x{0.f};
   lidar_viewer::ExampleKind example_kind{lidar_viewer::ExampleKind::Velodyne30};
+  std::optional<lidar_viewer::ExampleKind> example_info_kind;
   struct ExampleCacheResult {lidar_viewer::ExampleKind kind;lidar_viewer::ExampleCacheInfo info;};
   std::unique_ptr<lidar_viewer::BackgroundWorker> example_cache_worker;
   std::future<ExampleCacheResult> example_cache_future;
@@ -4765,6 +4766,71 @@ void BuildDatasetPanel(ViewerState & state)
   }
 }
 
+void BuildExampleDetails(ViewerState & state, float scale)
+{
+  if (!state.example_info_kind) return;
+  const auto & entry=lidar_viewer::DrivingExample(*state.example_info_kind);
+  const auto & info=lidar_viewer::ExampleRecordingDetails(entry.kind);
+  const auto screen=ImGui::GetIO().DisplaySize;
+  const float width=std::min(440.f*scale,screen.x-32.f*scale);
+  ImGui::SetNextWindowSizeConstraints({width,0},{width,screen.y-32.f*scale});
+  ImGui::SetNextWindowSize({width,0},ImGuiCond_Always);
+  ImGui::SetNextWindowPos({screen.x*.5f,screen.y*.5f},ImGuiCond_Appearing,{.5f,.5f});
+  if (!ImGui::BeginPopupModal("Recording details",nullptr,
+      ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
+
+  ImGui::TextWrapped("%s",entry.scene);
+  TraceUi((std::string(entry.ui_id)+"_details").c_str());
+  ImGui::TextDisabled("%s",entry.dataset);
+  if (info.description && *info.description) {
+    ImGui::Spacing();
+    ImGui::TextWrapped("%s",info.description);
+  }
+  ImGui::Spacing();
+  ImGui::Separator();
+  ImGui::Spacing();
+  if (ImGui::BeginTable("##RecordingFields",2)) {
+    ImGui::TableSetupColumn("Field",ImGuiTableColumnFlags_WidthFixed,100.f*scale);
+    ImGui::TableSetupColumn("Value",ImGuiTableColumnFlags_WidthStretch);
+    const auto field=[](const char * label,const char * value) {
+      if (!value || !*value) return;
+      ImGui::TableNextRow();
+      ImGui::TableSetColumnIndex(0);
+      ImGui::TextDisabled("%s",label);
+      ImGui::TableSetColumnIndex(1);
+      ImGui::TextWrapped("%s",value);
+    };
+    field("Location",info.location && *info.location ? info.location : "Not specified");
+    field("Sensor",entry.sensor);
+    if (entry.channels) field("Channels",std::to_string(entry.channels).c_str());
+    field("Field of view",entry.coverage);
+    if (entry.frame_rate>0) {
+      char rate[32];
+      std::snprintf(rate,sizeof(rate),"%.3g Hz",entry.frame_rate);
+      field("Playback rate",rate);
+    }
+    field("Publisher",entry.source);
+    field("License",entry.license);
+    ImGui::EndTable();
+  }
+  ImGui::Spacing();
+  if (info.source_url && *info.source_url) {
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextLinkOpenURL("Dataset source",info.source_url);
+    ImGui::SameLine();
+  }
+  constexpr auto close_label="Close";
+  const float close_width=std::max(72.f*scale,ImGui::CalcTextSize(close_label).x+2*ImGui::GetStyle().FramePadding.x);
+  ImGui::SetCursorPosX(ImGui::GetCursorPosX()+std::max(0.f,ImGui::GetContentRegionAvail().x-close_width));
+  if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+  if (ImGui::Button(close_label,{close_width,0}) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+    ImGui::CloseCurrentPopup();
+    state.example_info_kind.reset();
+  }
+  TraceUi("example_details_close");
+  ImGui::EndPopup();
+}
+
 void BuildExampleChooser(ViewerState & state, float scale, bool input_busy,
   const lidar_viewer::ExampleDefinition & example, const lidar_viewer::ExampleProgress & progress)
 {
@@ -4776,7 +4842,7 @@ void BuildExampleChooser(ViewerState & state, float scale, bool input_busy,
     if(state.example_kind!=kind) {state.example_kind=kind;state.example_dataset.reset();state.example_pending=false;state.example_cache_kind.reset();state.example_cache_info={};}
   };
   const auto label_for=[](const lidar_viewer::ExampleDefinition & entry) {
-    if(entry.kind==lidar_viewer::ExampleKind::Quick) return std::string(entry.sensor);
+    if(entry.kind==lidar_viewer::ExampleKind::Quick) return std::string(entry.scene);
     return std::string(entry.scene)+"  |  "+entry.sensor;
   };
   const auto size_for=[](std::uint64_t bytes) {
@@ -4788,21 +4854,34 @@ void BuildExampleChooser(ViewerState & state, float scale, bool input_busy,
   const auto clip_for=[](const lidar_viewer::ExampleDefinition & entry) {
     const auto frames=entry.archive ? entry.scan_count : entry.count;
     if(!frames) return std::string{};
-    if(entry.frame_rate<=0) return CountText(frames)+" frames";
+    if(entry.kind==lidar_viewer::ExampleKind::Quick || entry.frame_rate<=0) return CountText(frames)+" frames";
     const auto seconds=static_cast<unsigned>(std::lround(frames/entry.frame_rate));
     const auto duration=seconds<60 ? std::to_string(seconds)+" s" :
       std::to_string(seconds/60)+":"+(seconds%60<10 ? "0" : "")+std::to_string(seconds%60);
     return duration+"  |  "+CountText(frames)+" frames";
   };
   const auto & catalog=lidar_viewer::DrivingExamples();
-  ImGui::SetNextItemWidth(-1);
-  if(ImGui::BeginCombo("##ExampleSensor",label_for(example).c_str(),ImGuiComboFlags_HeightLarge)) {
+  const float info_width=ImGui::GetFrameHeight();
+  const float gap=ImGui::GetStyle().ItemSpacing.x;
+  const lidar_viewer::ExampleDefinition * details=nullptr;
+  const auto info_button=[&](const char * trace) {
+    const bool clicked=lidar_viewer::ActionButton("##RecordingInfo",UiIcon::Info,nullptr,{info_width,0},scale);
+    TraceUi(trace);
+    Tip("Recording details");
+    return clicked;
+  };
+  ImGui::SetNextItemWidth(std::max(1.f,ImGui::GetContentRegionAvail().x-info_width-gap));
+  if(ImGui::BeginCombo("##ExampleSensor",label_for(example).c_str(),ImGuiComboFlags_HeightLargest)) {
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{gap,3.f*scale});
+    ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign,{0.f,.5f});
     for(auto option=catalog.begin();option!=catalog.end();++option) {
       const auto same_recording=[&](const auto & candidate) {return option->IsExampleVariant(candidate);};
       if(std::any_of(catalog.begin(),option,same_recording)) continue;
       const bool current=same_recording(example);
       ImGui::PushID(option->id);
-      if(ImGui::Selectable(label_for(*option).c_str(),current) && !current) {
+      const float row_width=std::max(1.f,ImGui::GetContentRegionAvail().x-info_width-gap);
+      const bool clicked=ImGui::Selectable(label_for(*option).c_str(),current,0,{row_width,info_width});
+      if (clicked && !current) {
         const auto matching_length=std::find_if(option,catalog.end(),[&](const auto & candidate) {
           return same_recording(candidate) && candidate.count==example.count;
         });
@@ -4810,27 +4889,25 @@ void BuildExampleChooser(ViewerState & state, float scale, bool input_busy,
       }
       TraceUi(option->ui_id);
       if(current) ImGui::SetItemDefaultFocus();
+      ImGui::SameLine();
+      if (info_button((std::string(option->ui_id)+"_info").c_str())) {
+        details=&*option;
+        ImGui::CloseCurrentPopup();
+      }
       ImGui::PopID();
     }
+    ImGui::PopStyleVar(2);
     ImGui::EndCombo();
   }
   TraceUi("example_sensor");
   const auto & selected=lidar_viewer::DrivingExample(state.example_kind);
-  const auto same_recording=[&](const auto & candidate) {return selected.IsExampleVariant(candidate);};
-  std::string details;
-  if(selected.channels) details=std::to_string(selected.channels)+" channels";
-  const auto append_detail=[&](const std::string & detail) {
-    if(detail.empty()) return;
-    if(!details.empty()) details+="  |  ";
-    details+=detail;
-  };
-  if(selected.frame_rate>0) {
-    char rate[32];
-    std::snprintf(rate,sizeof(rate),"%.3g Hz",selected.frame_rate);
-    append_detail(rate);
+  ImGui::SameLine();
+  if (info_button("example_selected_info")) details=&selected;
+  if (details) {
+    state.example_info_kind=details->kind;
+    ImGui::OpenPopup("Recording details");
   }
-  append_detail(selected.coverage);
-  if(!details.empty()) ImGui::TextDisabled("%s",details.c_str());
+  const auto same_recording=[&](const auto & candidate) {return selected.IsExampleVariant(candidate);};
   if(std::count_if(catalog.begin(),catalog.end(),same_recording)>1) {
     ImGui::Spacing();
     for(const auto & variant:catalog) {
@@ -4849,10 +4926,6 @@ void BuildExampleChooser(ViewerState & state, float scale, bool input_busy,
     const auto size=size_for(selected.TotalBytes());
     ImGui::TextDisabled("%s",clip.empty() ? size.c_str() : (clip+"  |  "+size).c_str());
   }
-  ImGui::Spacing();
-  ImGui::TextUnformatted(selected.dataset);
-  ImGui::TextWrapped("%s",selected.source);
-  if(*selected.license) ImGui::TextDisabled("%s",selected.license);
   ImGui::Spacing();
   const bool failed=state.example_kind==example.kind && progress.stage==lidar_viewer::ExampleStage::Failed;
   if(failed) {
@@ -4885,6 +4958,7 @@ void BuildExampleChooser(ViewerState & state, float scale, bool input_busy,
     state.open_data_panel=false;
   }
   TraceUi("open_benchmark");
+  BuildExampleDetails(state,scale);
 }
 
 void BuildOpenData(ViewerState & state,float scale)

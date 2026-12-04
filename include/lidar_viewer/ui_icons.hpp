@@ -6,7 +6,7 @@
 
 namespace lidar_viewer
 {
-enum class UiIcon {Cloud, Select, Box, Fit, Copy, Trash, Undo, Redo, Eye, Focus, Plus, Settings, Play, Pause, Previous, Next, Folder, Live, Export, Power, Rename, File};
+enum class UiIcon {Cloud, Select, Box, Fit, Copy, Trash, Undo, Redo, Eye, Focus, Plus, Settings, Play, Pause, Previous, Next, Folder, Live, Export, Power, Rename, File, Info};
 
 inline void DrawUiIcon(ImDrawList * draw, UiIcon icon, ImVec2 origin, float size, ImU32 color)
 {
@@ -65,6 +65,10 @@ inline void DrawUiIcon(ImDrawList * draw, UiIcon icon, ImVec2 origin, float size
         draw->PathLineTo(corner);
       draw->PathStroke(color, ImDrawFlags_Closed, stroke);
       line(.56f,.1f,.56f,.32f);line(.56f,.32f,.78f,.32f);break;
+    case UiIcon::Info:
+      draw->AddCircle(p(.5f,.5f),size*.42f,color,20,stroke);
+      draw->AddCircleFilled(p(.5f,.31f),size*.058f,color,10);
+      line(.5f,.46f,.5f,.72f);break;
     case UiIcon::Export:
       line(.5f,.08f,.5f,.65f);line(.27f,.43f,.5f,.66f);line(.5f,.66f,.73f,.43f);
       line(.15f,.65f,.15f,.88f);line(.15f,.88f,.85f,.88f);line(.85f,.88f,.85f,.65f);break;
