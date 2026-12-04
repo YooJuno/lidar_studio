@@ -54,7 +54,7 @@ jobs:
       - name: Install dependencies
         run: |
           bash tools/install_ubuntu_ci_dependencies.sh ninja-build libglfw3-dev libglew-dev libpcl-dev libnanoflann-dev libcurl4-openssl-dev libssl-dev libarchive-dev \
-            libhdf5-dev zlib1g-dev \
+            libhdf5-dev libblosc-dev zlib1g-dev \
             ros-jazzy-rosbag2-cpp ros-jazzy-sensor-msgs ros-jazzy-tf2-msgs ros-jazzy-rclcpp \
             ros-jazzy-rclpy ros-jazzy-rosbag2-py ros-jazzy-rmw-fastrtps-cpp ros-jazzy-rosbag2-storage-mcap ros-jazzy-rosbag2-storage-sqlite3 \
             zenity xvfb xauth x11-utils x11-xserver-utils libxtst6 ffmpeg \
@@ -271,7 +271,7 @@ jobs:
       - name: Install dependencies
         run: |
           bash tools/install_ubuntu_ci_dependencies.sh ninja-build libglfw3-dev libglew-dev libpcl-dev \
-            libnanoflann-dev libcurl4-openssl-dev libssl-dev libarchive-dev libhdf5-dev zlib1g-dev zenity xvfb xauth x11-utils x11-xserver-utils \
+            libnanoflann-dev libcurl4-openssl-dev libssl-dev libarchive-dev libhdf5-dev libblosc-dev zlib1g-dev zenity xvfb xauth x11-utils x11-xserver-utils \
             libxtst6 ffmpeg python3-pil python3-numpy libgl1-mesa-dri dpkg-dev file
       - name: Build and test without ROS
         run: |
@@ -362,7 +362,7 @@ jobs:
         run: ./.vcpkg/bootstrap-vcpkg.bat -disableMetrics
       - name: Install macOS dependencies
         if: runner.os == 'macOS'
-        run: brew install pcl glfw glew nanoflann ninja openssl@3 libarchive hdf5
+        run: brew install pcl glfw glew nanoflann ninja openssl@3 libarchive hdf5 c-blosc
       - name: Prepare offline Mac detector and original models
         if: runner.os == 'macOS'
         run: python3 tools/bundle_macos_detector.py --output build-detector

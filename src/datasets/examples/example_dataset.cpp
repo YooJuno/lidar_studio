@@ -2,6 +2,7 @@
 #include "lidar_viewer/platform.hpp"
 #include "lidar_viewer/settings_io.hpp"
 #include "example_archive.hpp"
+#include "grandtour_clip.hpp"
 #include "movin_clip.hpp"
 #include <curl/curl.h>
 #include <openssl/evp.h>
@@ -33,9 +34,35 @@ fs::path DrivingExampleDirectory(ExampleKind kind) {
 }
 namespace {
 constexpr auto kArchiveReady=".example-ready";
+constexpr auto kGrandTourScans="grandtour-scans";
+constexpr auto kGrandTourManifest="scans.sha256";
+constexpr std::uint64_t kGrandTourMaxScanBytes=69000*16;
 bool ArchiveReady(const fs::path & directory) {
   std::error_code error;
   return fs::is_regular_file(directory/kArchiveReady,error);
+}
+struct GrandTourFile {std::string stamp;std::uint64_t bytes;std::string sha256;};
+std::vector<GrandTourFile> ReadGrandTourManifest(const ExampleDefinition & example,const fs::path & directory) {
+  const auto path=directory/kGrandTourScans/kGrandTourManifest;
+  std::error_code error;
+  const auto size=fs::file_size(path,error);
+  if(error || !size || size>128*(example.scan_count+1)) return {};
+  std::ifstream in(path);
+  std::string source;
+  if(!(in>>source) || source!=example.files[0].sha256) return {};
+  std::vector<GrandTourFile> files;files.reserve(example.scan_count);
+  for(std::size_t i=0;i<example.scan_count;++i) {
+    GrandTourFile file{};
+    if(!(in>>file.stamp>>file.bytes>>file.sha256) || file.stamp.size()!=16 ||
+       file.stamp.find_first_not_of("0123456789")!=std::string::npos ||
+       file.stamp>"4000000000000000" ||
+       (!files.empty() && file.stamp<=files.back().stamp) || !file.bytes || file.bytes%16 ||
+       file.bytes>kGrandTourMaxScanBytes || file.sha256.size()!=64 ||
+       file.sha256.find_first_not_of("0123456789abcdef")!=std::string::npos) return {};
+    files.push_back(std::move(file));
+  }
+  if(in>>source) return {};
+  return files;
 }
 }
 const ExampleDefinition * FindExampleAtPath(const fs::path & path) {
@@ -44,17 +71,49 @@ const ExampleDefinition * FindExampleAtPath(const fs::path & path) {
   const auto selected=fs::weakly_canonical(absolute,error);if(error) return nullptr;
   for(const auto & example:DrivingExamples()) {
     const auto root=fs::weakly_canonical(DrivingExampleDirectory(example.kind),error);if(error) continue;
-    if(selected==root || selected.parent_path()==root) return &example;
+    if(selected==root || selected.parent_path()==root ||
+       (example.grandtour_recording && selected.parent_path()==root/kGrandTourScans)) return &example;
   }
   return nullptr;
 }
 bool IsDrivingExample(const fs::path & path) {return FindExampleAtPath(path)!=nullptr;}
 bool IsIncompleteExample(const fs::path & path) {
   const auto * example=FindExampleAtPath(path);
-  return example && example->archive && !ArchiveReady(DrivingExampleDirectory(example->kind));
+  if(!example || !example->archive) return false;
+  const auto directory=DrivingExampleDirectory(example->kind);
+  return example->grandtour_recording ? ReadGrandTourManifest(*example,directory).empty() : !ArchiveReady(directory);
+}
+std::vector<fs::path> GrandTourExampleScans(const ExampleDefinition & example,const fs::path & directory) {
+  if(!example.grandtour_recording) return {};
+  const auto files=ReadGrandTourManifest(example,directory);
+  if(files.empty()) throw std::runtime_error("GrandTour recording is missing its scan list");
+  std::vector<fs::path> paths;paths.reserve(files.size());
+  for(const auto & file:files) {
+    auto path=directory/kGrandTourScans/(file.stamp+".bin");
+    std::error_code error;
+    if(fs::file_size(path,error)!=file.bytes || error)
+      throw std::runtime_error("GrandTour recording is incomplete. Reopen it from Open → Examples to repair the download");
+    paths.push_back(std::move(path));
+  }
+  return paths;
 }
 ExampleCacheInfo InspectExampleCache(ExampleKind kind) {
   ExampleCacheInfo info;const auto directory=DrivingExampleDirectory(kind);const auto & example=DrivingExample(kind);
+  if(example.grandtour_recording) {
+    std::error_code error;
+    info.present=fs::exists(fs::symlink_status(directory/kGrandTourScans,error));
+    const auto files=ReadGrandTourManifest(example,directory);
+    std::size_t verified=0;
+    for(const auto & file:files) {
+      const auto bytes=fs::file_size(directory/kGrandTourScans/(file.stamp+".bin"),error);
+      if(!error) {
+        info.bytes+=bytes;
+        if(bytes==file.bytes) ++verified;
+      }
+    }
+    if(verified==example.scan_count) info.files=example.count;
+    return info;
+  }
   const auto * files=example.archive ? example.archive_members : example.files;
   const auto count=example.archive ? example.archive_member_count : example.count;
   for(std::size_t i=0;i<count;++i) {
@@ -78,6 +137,7 @@ void DeleteExampleCache(ExampleKind kind) {
       if(error && error!=std::errc::no_such_file_or_directory) throw fs::filesystem_error("Cannot inspect example directory",directory,error);
       if(!fs::exists(status)) return;
       if(fs::is_symlink(directory)) {fs::remove(directory);return;}
+      if(example.grandtour_recording) fs::remove_all(directory/kGrandTourScans);
       if(example.archive) fs::remove(directory/kArchiveReady);
       for(std::size_t i=0;i<example.count;++i) fs::remove(directory/example.files[i].name);
       for(std::size_t i=0;i<example.archive_member_count;++i) fs::remove(directory/example.archive_members[i].name);
@@ -101,18 +161,39 @@ void DeleteExampleCache(ExampleKind kind) {
 }
 
 namespace {
-bool Matches(const fs::path & path,const ExampleFile & file) {
-  std::error_code ec;if(fs::file_size(path,ec)!=file.bytes || ec) return false;
-  std::ifstream input(path,std::ios::binary);if(!input) return false;
+std::string FileDigest(const fs::path & path) {
+  std::ifstream input(path,std::ios::binary);if(!input) return {};
   std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> digest(EVP_MD_CTX_new(),EVP_MD_CTX_free);
   if(!digest || EVP_DigestInit_ex(digest.get(),EVP_sha256(),nullptr)!=1) throw std::runtime_error("Cannot initialize example checksum");
   std::array<char,65536> buffer{};
   while(input) {input.read(buffer.data(),buffer.size());if(EVP_DigestUpdate(digest.get(),buffer.data(),static_cast<std::size_t>(input.gcount()))!=1) throw std::runtime_error("Cannot verify example checksum");}
-  if(!input.eof()) return false;
+  if(!input.eof()) return {};
   std::array<unsigned char,EVP_MAX_MD_SIZE> bytes{};unsigned size=0;
   if(EVP_DigestFinal_ex(digest.get(),bytes.data(),&size)!=1) throw std::runtime_error("Cannot finish example checksum");
   std::ostringstream hex;hex<<std::hex<<std::setfill('0');for(unsigned i=0;i<size;++i) hex<<std::setw(2)<<static_cast<unsigned>(bytes[i]);
-  return hex.str()==file.sha256;
+  return hex.str();
+}
+bool Matches(const fs::path & path,const ExampleFile & file) {
+  std::error_code ec;
+  return fs::file_size(path,ec)==file.bytes && !ec && FileDigest(path)==file.sha256;
+}
+
+void WriteGrandTourManifest(const ExampleDefinition & example,const fs::path & stage,
+    const std::function<bool()> & keep_running) {
+  std::vector<fs::path> scans;
+  for(const auto & entry:fs::directory_iterator(stage)) scans.push_back(entry.path());
+  if(scans.size()!=example.scan_count) throw std::runtime_error("GrandTour scan count differs from the recording");
+  std::sort(scans.begin(),scans.end());
+  std::ofstream out(stage/kGrandTourManifest);
+  out<<example.files[0].sha256<<'\n';
+  for(const auto & scan:scans) {
+    if(!keep_running()) throw std::runtime_error("Download canceled");
+    const auto digest=FileDigest(scan);
+    if(digest.empty()) throw std::runtime_error("Cannot verify prepared GrandTour scan");
+    out<<scan.stem().string()<<' '<<fs::file_size(scan)<<' '<<digest<<'\n';
+  }
+  out.close();
+  if(!out) throw std::runtime_error("Cannot save the GrandTour scan list");
 }
 struct CurlGlobal {
   CurlGlobal() {if(curl_global_init(CURL_GLOBAL_DEFAULT)!=CURLE_OK) throw std::runtime_error("Cannot initialize HTTPS downloads");}
@@ -166,7 +247,7 @@ public:
     curl_easy_setopt(curl,CURLOPT_SSL_VERIFYPEER,1L);curl_easy_setopt(curl,CURLOPT_SSL_VERIFYHOST,2L);
     curl_easy_setopt(curl,CURLOPT_FAILONERROR,1L);curl_easy_setopt(curl,CURLOPT_NOSIGNAL,1L);
     curl_easy_setopt(curl,CURLOPT_CONNECTTIMEOUT_MS,5000L);
-    curl_easy_setopt(curl,CURLOPT_TIMEOUT_MS,example.archive ? 900000L : 90000L);
+    curl_easy_setopt(curl,CURLOPT_TIMEOUT_MS,example.grandtour_recording ? 0L : example.archive ? 900000L : 90000L);
     curl_easy_setopt(curl,CURLOPT_LOW_SPEED_TIME,15L);curl_easy_setopt(curl,CURLOPT_LOW_SPEED_LIMIT,1024L);
     curl_easy_setopt(curl,CURLOPT_USERAGENT,"LiDAR-Studio/0.2 example-downloader");
     curl_easy_setopt(curl,CURLOPT_WRITEFUNCTION,Receive);curl_easy_setopt(curl,CURLOPT_WRITEDATA,&write);
@@ -247,14 +328,29 @@ struct ExampleDataset::Impl {
 
   void RunArchive(const ExampleDefinition & example) {
     const auto & archive=*example.files;
-    const auto * begin=example.archive_members;
-    const auto * end=begin+example.archive_member_count;
-    const bool cached=std::all_of(begin,end,[&](const ExampleFile & member) {
-      return Continue() && Matches(directory/member.name,member);
-    });
+    const bool grandtour=example.grandtour_recording;
+    bool cached=false;
+    if(grandtour) {
+      const auto files=ReadGrandTourManifest(example,directory);
+      cached=!files.empty() && std::all_of(files.begin(),files.end(),[&](const GrandTourFile & file) {
+        const auto name=file.stamp+".bin";
+        return Continue() && Matches(directory/kGrandTourScans/name,{name.c_str(),file.bytes,file.sha256.c_str()});
+      });
+    } else {
+      const auto * begin=example.archive_members;
+      cached=std::all_of(begin,begin+example.archive_member_count,[&](const ExampleFile & member) {
+        return Continue() && Matches(directory/member.name,member);
+      });
+    }
     if(!cached) {
       if(!Continue()) return;
       fs::remove(directory/kArchiveReady);
+      if(grandtour) {
+        std::error_code error;
+        const auto space=fs::space(directory,error);
+        if(!error && space.available<archive.bytes+example.scan_count*kGrandTourMaxScanBytes)
+          throw std::runtime_error("Not enough disk space to download and prepare this recording");
+      }
       auto prefix=TemporaryPrefix(directory.parent_path(),archive);
       auto download_path=prefix;download_path+=".part";
       PartialFile download{std::move(download_path)};
@@ -266,23 +362,34 @@ struct ExampleDataset::Impl {
       if(!fs::create_directory(prefix)) throw std::runtime_error("Cannot create example staging directory");
       ArchiveStage stage{std::move(prefix)};
       const auto keep_running=[this]{return Continue();};
-      if(const auto * clip=example.movin_clip) {
+      const auto * begin=example.archive_members;
+      if(grandtour) {
+        ConvertGrandTourRecording(download.path,stage.path,example.scan_count,keep_running);
+        WriteGrandTourManifest(example,stage.path,keep_running);
+      } else if(const auto * clip=example.movin_clip) {
         ConvertMovinClip(download.path,stage.path,clip->hdf5_bytes,clip->hdf5_sha256,clip->first_frame,
           begin,example.archive_member_count,keep_running);
       } else {
         UnpackExampleArchive(download.path,stage.path,begin,example.archive_member_count,keep_running,
           example.archive_member_subset);
       }
-      for(auto member=begin;member!=end;++member) {
+      for(std::size_t i=0;i<example.archive_member_count;++i) {
         if(!Continue()) return;
-        if(!Matches(stage.path/member->name,*member))
-          throw std::runtime_error(std::string("Unpacked example checksum mismatch: ")+member->name);
+        const auto & member=begin[i];
+        if(!Matches(stage.path/member.name,member))
+          throw std::runtime_error(std::string("Unpacked example checksum mismatch: ")+member.name);
       }
       if(!Continue()) return;
-      for(auto member=begin;member!=end;++member)
-        fs::rename(stage.path/member->name,directory/member->name);
+      if(grandtour) {
+        const auto scans=directory/kGrandTourScans;
+        fs::remove_all(scans);
+        fs::rename(stage.path,scans);
+      } else {
+        for(std::size_t i=0;i<example.archive_member_count;++i)
+          fs::rename(stage.path/begin[i].name,directory/begin[i].name);
+      }
     }
-    if(!ArchiveReady(directory)) settings::AtomicWriteText(directory/kArchiveReady,archive.sha256);
+    if(!grandtour && !ArchiveReady(directory)) settings::AtomicWriteText(directory/kArchiveReady,archive.sha256);
     Report(0,archive.bytes,cached);
     std::lock_guard<std::mutex> lock(mutex);
     progress.files=1;progress.cached=cached ? 1 : 0;

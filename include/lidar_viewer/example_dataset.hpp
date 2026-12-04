@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace lidar_viewer {
 // bytes / sha256 describe the original download. Six-column sources are
@@ -22,7 +23,8 @@ struct ExampleFile {
 };
 enum class ExampleKind {
   Quick,Urban30,Urban60,Velodyne30,Velodyne60,At12830,At12860,OusterOs0,OusterOs1,OusterOs2,
-  LcasPeople,BoreasTraffic,BoreasPedestrians,BoreasWinter,UrbanRoadside,HeightFusionIntersection,HeightFusionRoad,Movin
+  LcasPeople,BoreasTraffic,BoreasPedestrians,BoreasWinter,UrbanRoadside,HeightFusionIntersection,HeightFusionRoad,Movin,
+  GrandTourEth,GrandTourAlbis,GrandTourIndustrial
 };
 struct MovinExampleClip {
   std::uint64_t archive_offset;
@@ -49,10 +51,11 @@ struct ExampleDefinition {
   bool archive_member_subset{false};
   std::optional<float> default_ground_z{};
   const MovinExampleClip * movin_clip{nullptr};
+  bool grandtour_recording{false};
   std::uint64_t TotalBytes() const;
   bool IsExampleVariant(const ExampleDefinition & other) const {return files==other.files;}
 };
-const std::array<ExampleDefinition,18> & DrivingExamples();
+const std::array<ExampleDefinition,21> & DrivingExamples();
 const ExampleDefinition & DrivingExample(ExampleKind kind);
 enum class ExampleImuAvailability { NotIncluded, RawPcapOnly };
 struct ExampleRecordingInfo {
@@ -69,6 +72,9 @@ std::filesystem::path DrivingExampleDirectory(ExampleKind kind=ExampleKind::Quic
 bool IsDrivingExample(const std::filesystem::path & path);
 bool IsIncompleteExample(const std::filesystem::path & path);
 const ExampleDefinition * FindExampleAtPath(const std::filesystem::path & path);
+// Reads the published, validated frame list for an installed GrandTour recording.
+std::vector<std::filesystem::path> GrandTourExampleScans(const ExampleDefinition & example,
+  const std::filesystem::path & directory);
 struct ExampleCacheInfo {std::size_t files{0};std::uint64_t bytes{0};bool present{false};};
 // Metadata only; full SHA-256 verification is performed before opening.
 ExampleCacheInfo InspectExampleCache(ExampleKind kind);

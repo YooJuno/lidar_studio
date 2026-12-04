@@ -115,6 +115,13 @@ int main(int argc,char ** argv) {
       if(example.kind==ExampleKind::Quick) continue;
       Check((example.channels>0 || example.movin_clip) && example.frame_rate>0 && example.scan_count>0,
         "Missing sensor or playback metadata");
+      if(example.grandtour_recording) {
+        Check(example.archive && example.count==1 && !example.archive_members && !example.movin_clip &&
+          fs::path(example.files[0].name).extension()==".tar" && example.files[0].bytes>1000000000 &&
+          std::strlen(example.files[0].sha256)==64 && example.scan_count>2000,
+          "GrandTour needs a pinned full-length TAR recording");
+        continue;
+      }
       if(example.archive) {
         Check(example.count==1 && example.archive_members && example.archive_member_count>0,
           "Missing archive example files or real playback count");

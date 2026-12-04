@@ -52,6 +52,21 @@ constexpr auto hdl32_coverage="360 x 41.3 deg / roof-mounted";
 constexpr auto at128_coverage="120 x 25.4 deg / forward-facing";
 constexpr auto heightfusion_source="Bingwen Wang et al. / Figshare";
 constexpr auto figshare_url="https://ndownloader.figshare.com/files/";
+constexpr auto grandtour_source="Robotic Systems Lab, ETH Zurich / GrandTour authors";
+constexpr auto grandtour_url="https://huggingface.co/datasets/leggedrobotics/grand_tour_dataset/resolve/af6b6dd6f91696f8ec8c98134e195514834911b2/";
+constexpr auto grandtour_coverage="360 x 31 deg / ANYmal D with Boxi";
+constexpr auto grandtour_license="CC BY-SA 4.0";
+constexpr auto grandtour_alignment="Published Hesai-to-Boxi rotation; estimated sensor height";
+constexpr DisplayAlignment grandtour_mount{-89.636875f,-.038255f,179.323984f,.55f};
+constexpr ExampleFile grandtour_eth{"grandtour-eth-2.tar",2498754560,
+  "102743e19c49d59ac8d3715d9f187b07349dd69bdaee2c9541b51174ff9dcd8a",nullptr,nullptr,
+  "2024-10-01-11-47-44/data/hesai_points_undistorted.tar?download=true"};
+constexpr ExampleFile grandtour_albis{"grandtour-alb-3.tar",1333422080,
+  "f8ee265c1f9f3f181c87d496c9607c8d658734d6a12bf4acd2f31ae642d272ef",nullptr,nullptr,
+  "2024-11-15-12-06-03/data/hesai_points_undistorted.tar?download=true"};
+constexpr ExampleFile grandtour_industrial{"grandtour-spx-1.tar",1650606080,
+  "dddd19c8f0376bf28c1a4f7eb1e559cb6da6849d88c2491521e6bcb5d2f6e478",nullptr,nullptr,
+  "2024-11-02-17-10-25/data/hesai_points_undistorted.tar?download=true"};
 constexpr DisplayAlignment xt32_mount{-178.28761f,.30224f,21.37109f};
 constexpr DisplayAlignment hdl32_mount{1.99441f,.04641f,.15235f};
 constexpr DisplayAlignment at128_mount{90.57078f,.71492f,-.09157f};
@@ -103,11 +118,23 @@ std::uint64_t ExampleDefinition::TotalBytes() const {
   std::uint64_t bytes=0;for(std::size_t i=0;i<count;++i) bytes+=files[i].bytes;return bytes;
 }
 
-const std::array<ExampleDefinition,18> & DrivingExamples() {
-  static const std::array<ExampleDefinition,18> examples{{
+const std::array<ExampleDefinition,21> & DrivingExamples() {
+  static const std::array<ExampleDefinition,21> examples{{
     {ExampleKind::Quick,"driving-v1","Quick preview | 6 frames","Karlsruhe Institute of Technology and Toyota Technological Institute at Chicago",
       "https://raw.githubusercontent.com/url-kaist/patchwork-plusplus/3e6903a1d5537a4cc2ace897b0bbb98a92d6014c/data/",DrivingExampleFiles().data(),6,"Velodyne HDL-64E",64,"example",
       "KITTI Odometry","Quick preview","CC BY-NC-SA 3.0 (non-commercial)","360 x 26.8 deg / roof-mounted",10,6,"example_quick"},
+    {ExampleKind::GrandTourEth,"grandtour-eth-2-v1","GrandTour ETH-2 | Main building",grandtour_source,
+      grandtour_url,&grandtour_eth,1,"Hesai XT32",32,"example-grandtour-eth-2","GrandTour","ETH Zurich main building",
+      grandtour_license,grandtour_coverage,10,4306,"example_grandtour_eth",
+      true,nullptr,0,grandtour_mount,grandtour_alignment,false,{},nullptr,true},
+    {ExampleKind::GrandTourAlbis,"grandtour-alb-3-v1","GrandTour ALB-3 | Forest trail",grandtour_source,
+      grandtour_url,&grandtour_albis,1,"Hesai XT32",32,"example-grandtour-alb-3","GrandTour","Albisgütli forest trail",
+      grandtour_license,grandtour_coverage,10,2217,"example_grandtour_forest",
+      true,nullptr,0,grandtour_mount,grandtour_alignment,false,{},nullptr,true},
+    {ExampleKind::GrandTourIndustrial,"grandtour-spx-1-v1","GrandTour SPX-1 | Industrial stairs",grandtour_source,
+      grandtour_url,&grandtour_industrial,1,"Hesai XT32",32,"example-grandtour-spx-1","GrandTour","Industrial site and stairs",
+      grandtour_license,grandtour_coverage,10,3866,"example_grandtour_industrial",
+      true,nullptr,0,grandtour_mount,grandtour_alignment,false,{},nullptr,true},
     {ExampleKind::Movin,"movin-ml-x-60s-v1","MOVIN | SOS LAB ML-X","MOVIN and KAIST / Jang et al.",
       "https://www.dropbox.com/scl/fi/ab394n5p1ovijn01bkbz2/MOVIN_dataset.zip?rlkey=zufn5t6apewrsgt5vi0f30fi7&dl=",
       &movin_download,1,"SOS LAB ML-X",0,"example-movin-ml-x","MOVIN","Indoor human motion",
@@ -233,6 +260,19 @@ const ExampleRecordingInfo & ExampleRecordingDetails(ExampleKind kind) {
     "Minerva Building, University of Lincoln, UK", "Indoor pedestrian tracking sample with two pedestrians.",
     "https://lcas.lincoln.ac.uk/wp/research/data-sets-software/l-cas-3d-point-cloud-people-dataset/",
     "Original PCD scans with XYZ, intensity and ring, with scan timestamps in filenames"};
+  constexpr auto grandtour_scans="Motion-compensated LiDAR scans (XYZI BIN) with original scan times";
+  static constexpr ExampleRecordingInfo grandtour_indoor{
+    "ETH Zurich main building, Switzerland",
+    "ETH-2. ANYmal D walks through the main hall among columns and pedestrians, without GNSS.",
+    "https://grand-tour.leggedrobotics.com/dataset",grandtour_scans};
+  static constexpr ExampleRecordingInfo grandtour_forest{
+    "Albisgütli, Zurich, Switzerland",
+    "ALB-3. ANYmal D records a muddy forest trail with uneven ground and dense vegetation.",
+    "https://grand-tour.leggedrobotics.com/dataset",grandtour_scans};
+  static constexpr ExampleRecordingInfo grandtour_stairs{
+    "Industrial site, Switzerland",
+    "SPX-1. ANYmal D walks around an outdoor industrial site with metal stairs and people.",
+    "https://grand-tour.leggedrobotics.com/dataset",grandtour_scans};
   switch (kind) {
     case ExampleKind::Quick: return preview;
     case ExampleKind::Movin: return movin;
@@ -252,6 +292,9 @@ const ExampleRecordingInfo & ExampleRecordingDetails(ExampleKind kind) {
     case ExampleKind::OusterOs1: return os1;
     case ExampleKind::OusterOs2: return os2;
     case ExampleKind::LcasPeople: return lcas;
+    case ExampleKind::GrandTourEth: return grandtour_indoor;
+    case ExampleKind::GrandTourAlbis: return grandtour_forest;
+    case ExampleKind::GrandTourIndustrial: return grandtour_stairs;
   }
   throw std::invalid_argument("Unknown LiDAR example");
 }

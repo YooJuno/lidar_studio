@@ -1148,6 +1148,7 @@ void BuildFileGroups(ViewerState & state)
       while(last_index+1<state.frames.size() && state.frames[last_index+1].dataset_sample) ++last_index;
     }
     const auto display_path=first.dataset_sample ? first.dataset_sample->root :
+      first.scan_timestamp_ns ? current_path.parent_path().parent_path() :
       scan_sequence && last_index>first_index ? current_path.parent_path() : current_path;
 
     state.file_groups.push_back({
@@ -1811,6 +1812,20 @@ std::vector<FrameHandle> ResolveViewerInput(const fs::path & path,const std::str
   if (lidar_viewer::IsIncompleteExample(path))
     throw std::runtime_error("Finish the example download under Open before opening its recording");
   const auto * example=lidar_viewer::FindExampleAtPath(path);
+  if (example && example->grandtour_recording && fs::is_directory(path)) {
+    const auto paths=lidar_viewer::GrandTourExampleScans(*example,lidar_viewer::DrivingExampleDirectory(example->kind));
+    std::vector<FrameHandle> scans;
+    scans.reserve(paths.size());
+    for (const auto & file:paths) {
+      if (load) load->CheckCancelled();
+      FrameHandle scan;
+      scan.path=file;
+      scan.label=FileDisplayName(file);
+      scan.scan_timestamp_ns=1000*std::stoll(file.stem().string());
+      scans.push_back(std::move(scan));
+    }
+    return scans;
+  }
   if (example && fs::is_directory(path) && (example->archive || fs::path(example->files[0].name).extension()==".pcd")) {
     const auto * members=example->archive ? example->archive_members : example->files;
     const auto count=example->archive ? example->archive_member_count : example->count;
@@ -2114,7 +2129,9 @@ void InspectDrivingExample(ViewerState & state)
 
 void ClearDeletedExampleInput(ViewerState & state,const fs::path & directory)
 {
-  if(!state.frames.empty() && state.frames.front().path.parent_path()==directory) {
+  if(!state.frames.empty() && (state.loaded_source_path==directory ||
+      state.frames.front().path.parent_path()==directory ||
+      (state.frames.front().scan_timestamp_ns && state.frames.front().path.parent_path().parent_path()==directory))) {
     RememberObjectSettings(state);
     if(state.frame_reader) state.frame_reader->CancelPending();
     state.prefetch_future={};CancelGeometry(state);state.prefetched_index.reset();state.requested_frame.reset();
@@ -5412,8 +5429,11 @@ void BuildPlaybackTransport(ViewerState & state, const ViewerState::FileGroup * 
     state.seek_draft = static_cast<int>((seek_pending ? *state.manual_frame_target : state.current_index) - first_index);
   const auto playhead_index = first_index + std::min(static_cast<std::size_t>(state.seek_draft), frame_count - 1);
   const auto & first = state.frames[first_index];
-  const bool recorded = first.format == InputFormat::Ros2Bag || first.format == InputFormat::LidarPcap;
+  const bool recorded = first.scan_timestamp_ns || first.format == InputFormat::Ros2Bag ||
+    first.format == InputFormat::LidarPcap;
   const auto seconds = [&](std::size_t index) {
+    if (first.scan_timestamp_ns && state.frames[index].scan_timestamp_ns)
+      return (*state.frames[index].scan_timestamp_ns-*first.scan_timestamp_ns)*1e-9;
     return recorded ? static_cast<double>((static_cast<long double>(state.frames[index].bag_timestamp_ns) -
         first.bag_timestamp_ns) * 1e-9L) :
       static_cast<double>(index - first_index) / state.input_fps_estimate.value_or(10.);

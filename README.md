@@ -96,7 +96,7 @@ The macOS download is **ad-hoc signed, not Apple-notarized**; macOS may block it
 <summary>Build from source on Ubuntu</summary>
 
 ```bash
-sudo apt install cmake g++ libglfw3-dev libglew-dev libpcl-dev libnanoflann-dev libcurl4-openssl-dev libssl-dev libarchive-dev libhdf5-dev zlib1g-dev zenity
+sudo apt install cmake g++ libglfw3-dev libglew-dev libpcl-dev libnanoflann-dev libcurl4-openssl-dev libssl-dev libarchive-dev libhdf5-dev libblosc-dev zlib1g-dev zenity
 git clone --recursive https://github.com/YooJuno/lidar_studio.git
 cd lidar_studio
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLIDAR_VIEWER_ENABLE_CUDA=OFF -DLIDAR_VIEWER_ENABLE_ROSBAG=OFF

@@ -12,6 +12,7 @@
       "default-features": false
     },
     "openssl",
+    "blosc",
     "zlib",
     {
       "name": "hdf5",

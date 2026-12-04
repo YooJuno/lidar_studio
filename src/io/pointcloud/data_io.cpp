@@ -389,5 +389,8 @@ FrameData LoadFrame(const FrameHandle & handle, FrameIntensity intensity, FrameR
   if (handle.format == InputFormat::OusterLegacyContainer) {
     return LoadOusterLegacyFrame(handle,intensity);
   }
-  return LoadKittiFrame(handle.path,intensity,handle.binary_has_source_intensity);
+  auto frame=LoadKittiFrame(handle.path,intensity,handle.binary_has_source_intensity);
+  frame.timestamp_ns=handle.scan_timestamp_ns;
+  frame.acquisition_timestamp_ns=handle.scan_timestamp_ns;
+  return frame;
 }

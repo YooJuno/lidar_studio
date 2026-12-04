@@ -76,6 +76,7 @@ struct FrameHandle
   std::uint8_t pcap_start_block{0}, pcap_end_block{0};
   bool binary_has_source_intensity{true};
   std::shared_ptr<const lidar_viewer::BagScanFusion> bag_fusion{};
+  std::optional<std::int64_t> scan_timestamp_ns{};
 };
 
 namespace lidar_viewer
