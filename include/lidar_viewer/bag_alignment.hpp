@@ -6,6 +6,11 @@
 
 namespace lidar_viewer
 {
+constexpr std::uint64_t TimestampDistanceNs(std::int64_t a, std::int64_t b)
+{
+  return a >= b ? std::uint64_t(a)-std::uint64_t(b) : std::uint64_t(b)-std::uint64_t(a);
+}
+
 struct BagTransform
 {
   ImuQuaternion rotation;
@@ -41,6 +46,7 @@ public:
   void Add(std::string parent, std::string child, BagTransform transform,
     std::optional<std::int64_t> timestamp_ns);
   void Sort();
+  bool HasTimedTransforms() const;
   std::optional<BagTransform> Find(const std::string & source, const std::string & target,
     std::optional<std::int64_t> timestamp_ns) const;
   std::optional<BagTransform> Match(const std::string & source, const std::string & target,

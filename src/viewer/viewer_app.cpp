@@ -4197,50 +4197,68 @@ void BuildBagTopicChoice(ViewerState & state, float scale)
   auto & choice = *state.bag_topic_choice;
   constexpr auto window = "Bag LiDAR topics";
   if (!ImGui::IsPopupOpen(window)) ImGui::OpenPopup(window);
-  ImGui::SetNextWindowSize({std::min(520.f*scale, ImGui::GetIO().DisplaySize.x-25), 0},ImGuiCond_Appearing);
+  const auto display = ImGui::GetIO().DisplaySize;
+  const float width = std::min(520.f*scale,display.x-25);
+  ImGui::SetNextWindowPos({display.x*.5f,display.y*.5f},ImGuiCond_Appearing,{.5f,.5f});
+  ImGui::SetNextWindowSizeConstraints({width,0},{width,display.y-25});
   if (!ImGui::BeginPopupModal(window,nullptr,ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
   ImGui::TextWrapped("%s",FileDisplayName(choice.path).c_str());
   ImGui::Spacing();
-  if (choice.topics.size()>1) {
+  const bool multiple = choice.topics.size()>1;
+  if (multiple) {
     if (ImGui::SmallButton("Select all")) std::fill(choice.selected.begin(),choice.selected.end(),true);
     TraceUi("bag_topics_all");
     ImGui::SameLine();
-    if (ImGui::SmallButton("Clear selection")) std::fill(choice.selected.begin(),choice.selected.end(),false);
+    if (ImGui::SmallButton("Clear")) std::fill(choice.selected.begin(),choice.selected.end(),false);
     TraceUi("bag_topics_clear");
   }
-  const float height = std::min(static_cast<float>(choice.topics.size())*ImGui::GetFrameHeightWithSpacing() +
-    2*ImGui::GetStyle().WindowPadding.y, ImGui::GetIO().DisplaySize.y*.4f);
-  if (ImGui::BeginChild("Point-cloud topics",{0,height},ImGuiChildFlags_Borders)) {
-    for (std::size_t i = 0; i < choice.topics.size(); ++i) {
-      const auto & topic = choice.topics[i];
-      bool enabled = choice.selected[i];
-      if (ImGui::Checkbox(topic.name.c_str(),&enabled)) choice.selected[i] = enabled;
-      TraceUi(("bag_topic_toggle_"+std::to_string(i)).c_str());
-      if (topic.count) {
-        ImGui::SameLine();
-        ImGui::TextDisabled("%llu scans", static_cast<unsigned long long>(topic.count));
+  const float row_height = ImGui::GetFrameHeight()+2*ImGui::GetStyle().CellPadding.y;
+  const float height = std::min((choice.topics.size()+1)*row_height,display.y*.4f);
+  if (ImGui::BeginTable("Point-cloud topics",multiple ? 3 : 2,
+      ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp, {0,height})) {
+    ImGui::TableSetupColumn("Topic",ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn("Scans",ImGuiTableColumnFlags_WidthFixed,64*scale);
+    if (multiple) ImGui::TableSetupColumn("Reference",ImGuiTableColumnFlags_WidthFixed,82*scale);
+    ImGui::TableSetupScrollFreeze(0,1);
+    ImGui::TableHeadersRow();
+    ImGuiListClipper clipper;
+    clipper.Begin(static_cast<int>(choice.topics.size()));
+    while (clipper.Step()) {
+      for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+        const auto & topic = choice.topics[i];
+        ImGui::PushID(i);
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        bool enabled = choice.selected[i];
+        if (ImGui::Checkbox(topic.name.c_str(),&enabled)) choice.selected[i] = enabled;
+        TraceUi(("bag_topic_toggle_"+std::to_string(i)).c_str());
+        ImGui::SetItemTooltip("%s\n%s",topic.name.c_str(),topic.type.c_str());
+        ImGui::TableSetColumnIndex(1);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("%s",topic.count ? CountText(topic.count).c_str() : "—");
+        if (multiple) {
+          ImGui::TableSetColumnIndex(2);
+          if (ImGui::RadioButton("##Reference",choice.selected[i] && choice.reference==static_cast<std::size_t>(i))) {
+            choice.selected[i]=true;
+            choice.reference=static_cast<std::size_t>(i);
+          }
+          TraceUi(("bag_topic_reference_"+std::to_string(i)).c_str());
+          ImGui::SetItemTooltip("Use %s as the reference frame and scan timeline",topic.name.c_str());
+        }
+        ImGui::PopID();
       }
     }
+    ImGui::EndTable();
   }
-  ImGui::EndChild();
   const auto first = std::find(choice.selected.begin(),choice.selected.end(),true);
   const auto count = static_cast<std::size_t>(std::count(choice.selected.begin(),choice.selected.end(),true));
   if (count && !choice.selected[choice.reference]) choice.reference=static_cast<std::size_t>(first-choice.selected.begin());
-  ImGui::TextDisabled("%zu of %zu topics selected",count,choice.topics.size());
-  if (count > 1) {
-    ImGui::TextDisabled("Reference LiDAR");
-    ImGui::SetNextItemWidth(-1);
-    if (ImGui::BeginCombo("##BagReferenceTopic",choice.topics[choice.reference].name.c_str())) {
-      for (std::size_t i = 0; i < choice.topics.size(); ++i) {
-        if (choice.selected[i] && ImGui::Selectable(choice.topics[i].name.c_str(),i==choice.reference)) choice.reference=i;
-      }
-      ImGui::EndCombo();
-    }
-    ImGui::TextWrapped("Align paired scans to the reference frame using recorded TF.");
-  }
   ImGui::Spacing();
+  const std::string action = count > 1 ? "Open "+std::to_string(count)+" topics###OpenBagTopics" : "Open topic###OpenBagTopics";
   ImGui::BeginDisabled(!count);
-  const bool open = ImGui::Button(count > 1 ? "Open aligned scans" : "Open topic");
+  ImGui::PushStyleColor(ImGuiCol_Button,ui::SelectionColor());
+  const bool open = ImGui::Button(action.c_str());
+  ImGui::PopStyleColor();
   TraceUi("bag_topics_open");
   ImGui::EndDisabled();
   ImGui::SameLine();
@@ -6611,14 +6629,22 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
       if (handle.format == InputFormat::Ros2Bag) {
         ImGui::SameLine();
         if (const auto & fusion = handle.bag_fusion) {
-          const bool complete = fusion->unavailable.empty();
+          const auto & read_issues = state.base_frame.bag_read_issues;
+          const bool complete = fusion->unavailable.empty() && read_issues.empty();
+          const auto visible_topics = 1+fusion->aligned.size()-std::min(fusion->aligned.size(),read_issues.size());
           ImGui::TextColored(complete ? ui::SuccessColor() : ui::WarningColor(),
-            "%zu/%zu topics | %s",fusion->aligned.size()+1,fusion->topics->size(),handle.bag_topic.c_str());
+            "%zu/%zu topics | %s",visible_topics,fusion->topics->size(),handle.bag_topic.c_str());
           TraceUi(complete ? "bag_lidars_aligned" : "bag_lidars_partial");
           if (ImGui::BeginItemTooltip()) {
             ImGui::Text("Reference  %s",handle.bag_topic.c_str());
             if (!state.base_frame.frame_id.empty()) ImGui::Text("Target frame  %s",state.base_frame.frame_id.c_str());
-            for (const auto & part : fusion->aligned) ImGui::Text("Aligned  %s",part.handle.bag_topic.c_str());
+            for (const auto & part : fusion->aligned) {
+              const auto failure = std::find_if(read_issues.begin(),read_issues.end(),[&](const auto & issue) {
+                return issue.topic==part.handle.bag_topic;
+              });
+              if (failure == read_issues.end()) ImGui::Text("Aligned  %s",part.handle.bag_topic.c_str());
+              else ImGui::TextWrapped("%s  %s",failure->topic.c_str(),failure->message.c_str());
+            }
             for (const auto & part : fusion->unavailable) {
               ImGui::Text("%s  %s",(*fusion->topics)[part.topic_index].c_str(),
                 part.reason == lidar_viewer::BagScanFusion::Reason::MissingTf ? "missing TF" : "no scan within 50 ms");

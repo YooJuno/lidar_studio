@@ -82,10 +82,19 @@ void TestBagAlignment()
   const auto matches = lidar_viewer::PairBagTimes({100,20,80,101}, {87,100,21}, 8);
   Check(matches[0]==1 && matches[1]==2 && matches[2]==0 && !matches[3],
     "Bag synchronization did not sort or reused a secondary scan");
+  const auto tied = lidar_viewer::PairBagTimes({100,100,110,120,130},{90,95,95,105,110,125},5);
+  Check(tied[0]==2 && tied[1]==3 && tied[2]==4 && tied[3]==5 && !tied[4],
+    "Ordered matching changed nearest-scan ties or duplicate identity");
+  const auto minimum = std::numeric_limits<std::int64_t>::min();
+  const auto maximum = std::numeric_limits<std::int64_t>::max();
+  const auto extremes = lidar_viewer::PairBagTimes({maximum-2,maximum},{minimum,maximum-3,maximum-1},1);
+  Check(extremes[0]==1 && extremes[1]==2 && !lidar_viewer::PairBagTimes({minimum},{maximum},maximum)[0],
+    "Timestamp distance overflowed or lost nanosecond precision");
   lidar_viewer::BagTransforms tf;
   tf.Add("base","left",{{},{1,0,1}},{});
-  tf.Add("base","right",{{},{3,0,1}},110);
+  tf.Add("base","right",{{},{100,0,1}},110);
   tf.Add("base","right",{{},{1,0,1}},10);
+  tf.Add("base","right",{{},{3,0,1}},110);
   tf.Add("odom","base",{{},{0,0,0}},10);
   tf.Add("odom","base",{{},{2,0,0}},110);
   tf.Sort();
@@ -95,6 +104,11 @@ void TestBagAlignment()
   Check(!tf.Find("right","left",5) && !tf.Find("absent","left",60), "Missing TF was treated as an identity");
   const auto compensated = tf.Match("left","left",10,110);
   Check(compensated && std::abs(compensated->translation.x+2)<1e-5, "Paired scans lost their different odom poses");
+  lidar_viewer::BagTransforms cycle;
+  cycle.Add("a","b",{},std::nullopt);
+  cycle.Add("b","a",{},std::nullopt);
+  cycle.Sort();
+  Check(!cycle.Find("a","b",std::nullopt),"Cyclic TF was accepted as a real alignment");
 }
 
 #ifdef LIDAR_VIEWER_HAS_ROSBAG
@@ -575,6 +589,14 @@ void TestStorage(const std::string & storage_id)
       "Duplicate receipt timestamps lost exact frame identity");
     Check(LoadBagFrame(handles[2]).points[0].x == 9 && LoadBagFrame(handles[0]).points[0].x == 1 &&
       LoadBagFrame(handles[1]).points[0].x == 9, "Backward seeking/duplicate frame access failed");
+    const auto retained = LoadBagFrame(handles[0],true,true);
+    auto missing_duplicate = handles[0];
+    missing_duplicate.bag_duplicate_index = 5;
+    Throws([&] { LoadBagFrame(missing_duplicate,true,true); }, "Invalid duplicate read consumed a different scan");
+    Check(LoadBagFrame(handles[1],true,true).points.front().x == 9 &&
+      LoadBagFrame(handles[2],true,true).points.front().x == 9 && retained.points.front().x == 1 &&
+      retained.source_intensities && retained.source_intensities->front() == 10,
+      "A failed read poisoned the cursor or shared message storage overwrote a previous frame");
     const auto read_sequence = [&handles](bool reverse,bool independent) {
         for (std::size_t iteration = 0; iteration < 48; ++iteration) {
           const auto slot = iteration % handles.size();
@@ -647,6 +669,68 @@ void TestStorage(const std::string & storage_id)
   }
   fs::remove_all(folder);
 }
+
+#ifdef LIDAR_VIEWER_HAS_STATIC_TF
+void TestStaticFusionEdges()
+{
+  const auto folder = fs::temp_directory_path()/("lidar-static-fusion-" +
+    std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  struct Cleanup {fs::path path; ~Cleanup() {std::error_code ec; fs::remove_all(path,ec);}} cleanup{folder};
+  {
+    rosbag2_cpp::Writer writer;
+    rosbag2_storage::StorageOptions options;
+    options.uri = folder.string();
+    options.storage_id = "mcap";
+    writer.open(options);
+    tf2_msgs::msg::TFMessage transforms;
+    geometry_msgs::msg::TransformStamped link;
+    link.header.frame_id = "reference";
+    link.transform.rotation.w = 1;
+    link.child_frame_id = "aux_left";
+    link.transform.translation.x = 2;
+    transforms.transforms.push_back(link);
+    link.child_frame_id = "aux_right";
+    link.transform.translation.x = -4;
+    transforms.transforms.push_back(link);
+    link.child_frame_id = "other";
+    link.transform.translation.x = 6;
+    transforms.transforms.push_back(link);
+    writer.write(transforms,"/tf_static",rclcpp::Time(9000000000LL));
+    const std::array<const char *,4> frames{"aux_left","aux_right","unlinked","aux_left"};
+    for (std::size_t i=0;i<frames.size();++i) {
+      const auto stamp = 10000000000LL+static_cast<std::int64_t>(i)*100000000;
+      const auto time = rclcpp::Time(stamp);
+      auto reference = Xt32Cloud(1);
+      reference.header.stamp = time;
+      reference.header.frame_id = "reference";
+      writer.write(reference,"/ref/cloud",time);
+      auto aux = reference;
+      aux.header.frame_id = frames[i];
+      if (i==3) aux.fields.erase(aux.fields.begin()+2); // Keep the header readable, with an invalid point layout.
+      writer.write(aux,"/aux/cloud",time);
+      reference.header.frame_id = "other";
+      writer.write(reference,"/other/cloud",time);
+    }
+    writer.close();
+  }
+  const auto handles = ResolveBagFusion(folder,{"/ref/cloud","/aux/cloud","/other/cloud"});
+  Check(handles.size()==4,"Static fusion did not keep the reference timeline");
+  const auto first = LoadBagFrame(handles[0],true,true);
+  const auto changed = LoadBagFrame(handles[1],true,true);
+  Check(first.points.size()==3 && changed.points.size()==3 && first.points[1].x==3 && changed.points[1].x==-3,
+    "Static alignment was reused after a topic changed its frame ID");
+  const auto unlinked = LoadBagFrame(handles[2],true,true);
+  Check(unlinked.points.size()==2 && unlinked.bag_read_issues.empty() &&
+    handles[2].bag_fusion->unavailable.size()==1,"Missing TF did not isolate an auxiliary scan");
+  const auto corrupt = LoadBagFrame(handles[3],true,true);
+  Check(corrupt.points.size()==2 && corrupt.points.front().x==1 && corrupt.points.back().x==7 &&
+    corrupt.source_intensities && corrupt.source_intensities->size()==2 && corrupt.bag_read_issues.size()==1 &&
+    corrupt.bag_read_issues.front().topic=="/aux/cloud" &&
+    corrupt.bag_read_issues.front().message.find("missing field: z")!=std::string::npos,
+    "Malformed auxiliary scan hid the valid clouds or lost its error");
+  Check(LoadBagFrame(handles[0],true,true).points[1].x==3,"Scrubbing back after a malformed scan failed");
+}
+#endif
 #endif
 }  // namespace
 
@@ -665,6 +749,9 @@ int main(int argc, char ** argv)
     TestStorage("mcap");
     TestStorage("sqlite3");
     TestImuAcquisitionClock();
+#ifdef LIDAR_VIEWER_HAS_STATIC_TF
+    TestStaticFusionEdges();
+#endif
     if (argc == 2) {
       const auto frames = ResolveBagFrames(argv[1], "");
       const auto first = LoadBagFrame(frames.front());

@@ -11,18 +11,20 @@
 #include <iostream>
 #include <limits>
 #include <memory>
-#include <mutex>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <unordered_map>
+#include <utility>
 
 #ifdef LIDAR_VIEWER_HAS_ROSBAG
-#include <rclcpp/serialization.hpp>
-#include <rclcpp/serialized_message.hpp>
+#include <rmw/error_handling.h>
+#include <rmw/rmw.h>
 #include <rosbag2_cpp/reader.hpp>
 #include <rosbag2_cpp/info.hpp>
 #include <rosbag2_storage/metadata_io.hpp>
 #include <rosbag2_storage/storage_filter.hpp>
+#include <rosidl_typesupport_cpp/message_type_support.hpp>
 #include <sensor_msgs/msg/point_field.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #ifdef LIDAR_VIEWER_HAS_STATIC_TF
@@ -128,6 +130,17 @@ namespace
 {
 using PointCloud = sensor_msgs::msg::PointCloud2;
 using Field = sensor_msgs::msg::PointField;
+
+template<class Message>
+void Deserialize(const rmw_serialized_message_t & payload, Message & message)
+{
+  // The storage message owns the buffer for the duration of this call.
+  if (rmw_deserialize(&payload, rosidl_typesupport_cpp::get_message_type_support_handle<Message>(),
+      &message) == RMW_RET_OK) return;
+  const std::string error = rmw_get_error_string().str;
+  rmw_reset_error();
+  throw std::runtime_error("Could not decode ROS bag message: " + error);
+}
 
 std::optional<std::int64_t> RosHeaderStampNs(std::int32_t seconds, std::uint32_t nanoseconds)
 {
@@ -300,7 +313,7 @@ bool HostBigEndian()
 class LivoxCdr
 {
 public:
-  explicit LivoxCdr(const rcl_serialized_message_t & message)
+  explicit LivoxCdr(const rmw_serialized_message_t & message)
   {
     if (!message.buffer || message.buffer_length < 4 || message.buffer[0] != 0 || message.buffer[1] > 1) {
       throw std::runtime_error("Livox CustomMsg must use plain CDR1 serialization");
@@ -351,7 +364,7 @@ CloudHeader ReadCloudHeader(LivoxCdr & cdr)
     stamp && *stamp > 0 ? stamp : std::nullopt};
 }
 
-CloudHeader InspectCloudHeader(const rcl_serialized_message_t & message, PointFormat format)
+CloudHeader InspectCloudHeader(const rmw_serialized_message_t & message, PointFormat format)
 {
   try {
     LivoxCdr cdr(message);
@@ -360,15 +373,14 @@ CloudHeader InspectCloudHeader(const rcl_serialized_message_t & message, PointFo
     if (format != PointFormat::PointCloud2) return {};
     try {
       PointCloud cloud;
-      rclcpp::SerializedMessage serialized(message);
-      rclcpp::Serialization<PointCloud>().deserialize_message(&serialized, &cloud);
+      Deserialize(message,cloud);
       const auto stamp = RosHeaderStampNs(cloud.header.stamp.sec, cloud.header.stamp.nanosec);
       return {cloud.header.frame_id, stamp && *stamp > 0 ? stamp : std::nullopt};
     } catch (const std::exception &) {return {};}
   }
 }
 
-FrameData DecodeLivoxCloud(const rcl_serialized_message_t & message, bool preserve_source_intensity)
+FrameData DecodeLivoxCloud(const rmw_serialized_message_t & message, bool preserve_source_intensity)
 {
   // Layout defined by Livox-SDK/livox_ros_driver2 CustomMsg and CustomPoint.
   // Read XYZ and reflectivity directly from the bag without a driver dependency.
@@ -478,10 +490,14 @@ void BuildBagImuTimelines(lidar_viewer::ImuTimeline & timeline,
 
 struct ReaderCache
 {
-  fs::path path;
-  std::string topic;
+  struct Cursor
+  {
+    std::int64_t timestamp;
+    std::size_t duplicate;
+  };
   PointFormat format{PointFormat::PointCloud2};
   std::unique_ptr<rosbag2_cpp::Reader> reader;
+  std::optional<Cursor> last;
 };
 }  // namespace
 
@@ -567,6 +583,9 @@ void AttachFusion(const std::vector<IndexedCloud> & primary, std::vector<Indexed
     return result;
   };
   const auto matches = lidar_viewer::PairBagTimes(times(primary),times(extra),50000000);
+  const bool timed_tf = transforms.HasTimedTransforms();
+  std::string_view previous_source, previous_target;
+  std::optional<lidar_viewer::BagTransform> fixed_alignment;
   for (std::size_t i = 0; i < matches.size(); ++i) {
     if (load && i%256 == 0) load->CheckCancelled();
     auto & fusion = *combinations[i];
@@ -575,8 +594,14 @@ void AttachFusion(const std::vector<IndexedCloud> & primary, std::vector<Indexed
       continue;
     }
     auto & scan = extra[*matches[i]];
-    const auto transform = transforms.Match(scan.header.frame,primary[i].header.frame,
-      scan.header.stamp,primary[i].header.stamp);
+    const auto & reference = primary[i].header;
+    if (!timed_tf && (scan.header.frame != previous_source || reference.frame != previous_target)) {
+      previous_source = scan.header.frame;
+      previous_target = reference.frame;
+      fixed_alignment = transforms.Find(scan.header.frame,reference.frame,std::nullopt);
+    }
+    const auto transform = timed_tf ? transforms.Match(scan.header.frame,reference.frame,
+      scan.header.stamp,reference.stamp) : fixed_alignment;
     if (!transform) {
       fusion.unavailable.push_back({topic_index,lidar_viewer::BagScanFusion::Reason::MissingTf});
       continue;
@@ -606,6 +631,7 @@ static std::vector<FrameHandle> IndexBag(const fs::path & input, const std::stri
 {
   if (load) load->Stage(lidar_viewer::InputLoadStage::Opening);
   const fs::path path = BagPath(input);
+  const auto recording_name = path.filename().string();
   rosbag2_cpp::Reader reader;
   OpenReader(reader, path);
   const auto point_topic = ChooseTopic(reader, requested_topic);
@@ -673,8 +699,7 @@ static std::vector<FrameHandle> IndexBag(const fs::path & input, const std::stri
     if (message->topic_name == imu->topic && !imu->topic.empty()) {
       try {
         sensor_msgs::msg::Imu sample;
-        rclcpp::SerializedMessage serialized(*message->serialized_data);
-        rclcpp::Serialization<sensor_msgs::msg::Imu>().deserialize_message(&serialized, &sample);
+        Deserialize(*message->serialized_data,sample);
         if (imu->frame_id.empty()) imu->frame_id = sample.header.frame_id;
         if (imu->frame_id != sample.header.frame_id || sample.header.frame_id.empty()) inconsistent_imu_frame = true;
         lidar_viewer::ImuObservation observation;
@@ -696,8 +721,7 @@ static std::vector<FrameHandle> IndexBag(const fs::path & input, const std::stri
     if (message->topic_name == static_tf_topic || (fuse && message->topic_name == dynamic_tf_topic)) {
       try {
         tf2_msgs::msg::TFMessage recorded_tf;
-        rclcpp::SerializedMessage serialized(*message->serialized_data);
-        rclcpp::Serialization<tf2_msgs::msg::TFMessage>().deserialize_message(&serialized, &recorded_tf);
+        Deserialize(*message->serialized_data,recorded_tf);
         const bool is_static = message->topic_name == static_tf_topic;
         for (const auto & transform : recorded_tf.transforms) {
           const auto & q = transform.transform.rotation;
@@ -725,7 +749,7 @@ static std::vector<FrameHandle> IndexBag(const fs::path & input, const std::stri
     handle.bag_timestamp_ns = message->recv_timestamp;
     handle.bag_duplicate_index = duplicates[handle.bag_topic][handle.bag_timestamp_ns]++;
     std::ostringstream label;
-    label << path.filename().string() << " #" << std::setw(6) << std::setfill('0') << scans.size();
+    label << recording_name << " #" << std::setw(6) << std::setfill('0') << scans.size();
     handle.label = label.str();
     scans.push_back({std::move(handle), fuse ? InspectCloudHeader(*message->serialized_data,format->second) : CloudHeader{}});
     if (message->topic_name == topic) {
@@ -740,9 +764,10 @@ static std::vector<FrameHandle> IndexBag(const fs::path & input, const std::stri
   }
   progress.stage=lidar_viewer::InputLoadStage::PreparingImu;
   if (load) load->Publish(progress);
-  std::stable_sort(primary.begin(),primary.end(),[](const IndexedCloud & a, const IndexedCloud & b) {
+  const auto by_receipt = [](const IndexedCloud & a, const IndexedCloud & b) {
     return a.handle.bag_timestamp_ns < b.handle.bag_timestamp_ns;
-  });
+  };
+  if (!std::is_sorted(primary.begin(),primary.end(),by_receipt)) std::stable_sort(primary.begin(),primary.end(),by_receipt);
   if (fuse) {
     transforms.Sort();
     std::vector<std::shared_ptr<lidar_viewer::BagScanFusion>> combinations;
@@ -804,24 +829,33 @@ std::vector<FrameHandle> ResolveBagFusion(const fs::path & input, const std::vec
   return IndexBag(input,topics.front(),std::vector<std::string>(topics.begin()+1,topics.end()),requested_imu,load);
 }
 
-static FrameData ReadBagFrame(const FrameHandle & handle, ReaderCache & cache, bool preserve_source_intensity)
+static FrameData ReadBagFrame(const fs::path & path, const FrameHandle & handle, ReaderCache & cache,
+  PointCloud & scratch, bool preserve_source_intensity)
 {
-  const fs::path path = BagPath(handle.path);
-  if (!cache.reader || cache.path != path || cache.topic != handle.bag_topic) {
+  if (!cache.reader) {
     auto reader = std::make_unique<rosbag2_cpp::Reader>();
     OpenReader(*reader, path);
     const auto topic = ChooseTopic(*reader, handle.bag_topic);
     FilterTopic(*reader, topic.name);
-    cache = {path, topic.name, topic.format, std::move(reader)};
+    cache.format = topic.format;
+    cache.reader = std::move(reader);
   }
-  cache.reader->seek(handle.bag_timestamp_ns);
+  const auto target_time = handle.bag_timestamp_ns;
+  const auto previous = std::exchange(cache.last, std::nullopt);
+  const bool same_time = previous && previous->timestamp == target_time;
+  // Continue a short forward read in the current storage chunk. A jump,
+  // reread, or backward step needs an exact seek from duplicate zero.
+  const bool advance = previous && (same_time ? previous->duplicate < handle.bag_duplicate_index :
+    target_time > previous->timestamp && lidar_viewer::TimestampDistanceNs(target_time,previous->timestamp) <= 500000000);
+  if (!advance) cache.reader->seek(target_time);
   std::size_t duplicate = 0;
+  if (advance && same_time) duplicate = previous->duplicate+1;
   while (cache.reader->has_next()) {
     const auto message = cache.reader->read_next();
-    if (message->topic_name != handle.bag_topic || message->recv_timestamp < handle.bag_timestamp_ns) {
+    if (message->topic_name != handle.bag_topic || message->recv_timestamp < target_time) {
       continue;
     }
-    if (message->recv_timestamp != handle.bag_timestamp_ns) {
+    if (message->recv_timestamp != target_time) {
       break;
     }
     if (duplicate++ != handle.bag_duplicate_index) {
@@ -831,15 +865,14 @@ static FrameData ReadBagFrame(const FrameHandle & handle, ReaderCache & cache, b
     if (cache.format == PointFormat::Livox) {
       frame = DecodeLivoxCloud(*message->serialized_data, preserve_source_intensity);
     } else {
-      PointCloud cloud;
-      rclcpp::SerializedMessage serialized(*message->serialized_data);
-      rclcpp::Serialization<PointCloud>().deserialize_message(&serialized, &cloud);
-      frame = DecodePointCloud2(cloud, preserve_source_intensity);
+      Deserialize(*message->serialized_data,scratch);
+      frame = DecodePointCloud2(scratch,preserve_source_intensity);
     }
-    frame.timestamp_ns=handle.bag_timestamp_ns;
+    frame.timestamp_ns=target_time;
     if (handle.imu_timeline)
       frame.imu = lidar_viewer::MatchFrameImu(*handle.imu_timeline, handle.bag_timestamp_ns, frame.frame_id,
         50000000, frame.acquisition_timestamp_ns);
+    cache.last = ReaderCache::Cursor{target_time,handle.bag_duplicate_index};
     return frame;
   }
   throw std::runtime_error("Indexed bag frame is missing; input bag may have changed: " + handle.label);
@@ -849,35 +882,59 @@ namespace
 {
 struct BagReaders
 {
-  fs::path path;
+  fs::path source, path;
   std::unordered_map<std::string,ReaderCache> topics;
+  PointCloud scratch;
 };
+
+void AppendAlignedPoints(FrameData & frame, const FrameData & cloud, const lidar_viewer::BagTransform & transform,
+  std::vector<float> * intensities)
+{
+  const auto x = lidar_viewer::RotateImuVector(transform.rotation,{1,0,0});
+  const auto y = lidar_viewer::RotateImuVector(transform.rotation,{0,1,0});
+  const auto z = lidar_viewer::RotateImuVector(transform.rotation,{0,0,1});
+  const auto & t = transform.translation;
+  const auto unavailable = std::numeric_limits<float>::quiet_NaN();
+  const auto * original = cloud.source_intensities.get();
+  for (std::size_t i = 0; i < cloud.points.size(); ++i) {
+    const auto & p = cloud.points[i];
+    const KittiPoint point{
+      static_cast<float>(x.x*p.x + y.x*p.y + z.x*p.z + t.x),
+      static_cast<float>(x.y*p.x + y.y*p.y + z.y*p.z + t.y),
+      static_cast<float>(x.z*p.x + y.z*p.y + z.z*p.z + t.z),p.intensity};
+    if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z)) continue;
+    frame.points.push_back(point);
+    if (intensities) intensities->push_back(original ? (*original)[i] : unavailable);
+  }
+}
 
 FrameData ReadAlignedBagFrame(const FrameHandle & handle, BagReaders & readers, bool preserve_source_intensity)
 {
-  if (readers.path != handle.path) {
+  if (readers.source != handle.path) {
+    const auto path = BagPath(handle.path);
     readers.topics.clear();
-    readers.path = handle.path;
+    readers.path = path;
+    readers.source = handle.path;
   }
-  auto frame = ReadBagFrame(handle, readers.topics[handle.bag_topic], preserve_source_intensity);
+  auto frame = ReadBagFrame(readers.path,handle,readers.topics[handle.bag_topic],readers.scratch,preserve_source_intensity);
   if (!handle.bag_fusion || handle.bag_fusion->aligned.empty()) return frame;
 
   std::shared_ptr<std::vector<float>> intensities;
-  const auto unavailable = std::numeric_limits<float>::quiet_NaN();
   if (preserve_source_intensity) {
-    intensities = std::make_shared<std::vector<float>>(frame.points.size(),unavailable);
-    if (frame.source_intensities) *intensities = *frame.source_intensities;
+    intensities = frame.source_intensities ? std::make_shared<std::vector<float>>(*frame.source_intensities) :
+      std::make_shared<std::vector<float>>(frame.points.size(),std::numeric_limits<float>::quiet_NaN());
   }
   for (const auto & contribution : handle.bag_fusion->aligned) {
     const auto & part = contribution.handle;
-    const auto cloud = ReadBagFrame(part,readers.topics[part.bag_topic],preserve_source_intensity);
-    frame.has_source_intensity |= cloud.has_source_intensity;
-    for (std::size_t i = 0; i < cloud.points.size(); ++i) {
-      const auto point = contribution.primary_from_sensor.Apply(cloud.points[i]);
-      if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z)) continue;
-      frame.points.push_back(point);
-      if (intensities) intensities->push_back(cloud.source_intensities ? (*cloud.source_intensities)[i] : unavailable);
+    std::optional<FrameData> cloud;
+    try {
+      cloud = ReadBagFrame(readers.path,part,readers.topics[part.bag_topic],readers.scratch,preserve_source_intensity);
+    } catch (const std::runtime_error & error) {
+      frame.bag_read_issues.push_back({part.bag_topic,error.what()});
+      continue;
     }
+    frame.has_source_intensity |= cloud->has_source_intensity;
+    AppendAlignedPoints(frame,*cloud,contribution.primary_from_sensor,intensities.get());
   }
   frame.source_intensities = std::move(intensities);
   return frame;
@@ -886,16 +943,11 @@ FrameData ReadAlignedBagFrame(const FrameHandle & handle, BagReaders & readers, 
 
 FrameData LoadBagFrame(const FrameHandle & handle, bool independent_reader, bool preserve_source_intensity)
 {
-  if (independent_reader) {
-    // One extra reusable reader on the export worker. Batch export must not
-    // steal the playback reader's cursor or hold its seek/decode mutex.
-    thread_local BagReaders independent;
-    return ReadAlignedBagFrame(handle, independent, preserve_source_intensity);
-  }
-  static BagReaders shared;
-  static std::mutex mutex;
-  const std::lock_guard<std::mutex> guard(mutex);
-  return ReadAlignedBagFrame(handle, shared, preserve_source_intensity);
+  // Readers are owned by the calling worker and close before ROS storage
+  // plugins are torn down. Export and playback keep separate cursors.
+  thread_local BagReaders playback;
+  thread_local BagReaders independent;
+  return ReadAlignedBagFrame(handle, independent_reader ? independent : playback, preserve_source_intensity);
 }
 #else
 std::vector<BagPointTopic> ReadBagPointTopics(const fs::path &)

@@ -78,6 +78,14 @@ struct FrameHandle
   std::shared_ptr<const lidar_viewer::BagScanFusion> bag_fusion{};
 };
 
+namespace lidar_viewer
+{
+struct BagReadIssue
+{
+  std::string topic, message;
+};
+}
+
 struct FrameData
 {
   std::vector<KittiPoint> points;
@@ -100,6 +108,7 @@ struct FrameData
   std::optional<std::int64_t> receipt_timestamp_ns;
   std::optional<lidar_viewer::FrameImuData> imu;
   std::shared_ptr<const lidar_viewer::DatasetAnnotations> annotations;
+  std::vector<lidar_viewer::BagReadIssue> bag_read_issues{};
 };
 
 std::vector<FrameHandle> ResolveInputFrames(

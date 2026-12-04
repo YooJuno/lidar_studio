@@ -42,7 +42,7 @@ BagTransform Interpolate(const BagTransform & a, const BagTransform & b, double 
   }
   right *= sign;
   const ImuQuaternion blended{left*q.x+right*v.x,left*q.y+right*v.y,left*q.z+right*v.z,left*q.w+right*v.w};
-  const auto mix = [t](double x, double y) {return x+(y-x)*t;};
+  const auto mix = [t](double x, double y) {return (1-t)*x+t*y;};
   return {*NormalizeImuRotation(blended), {mix(a.translation.x,b.translation.x),
     mix(a.translation.y,b.translation.y),mix(a.translation.z,b.translation.z)}};
 }
@@ -82,7 +82,16 @@ void BagTransforms::Sort()
 {
   for (auto & [child,track] : tracks_) {
     std::stable_sort(track.timed.begin(), track.timed.end(), [](const Sample & a, const Sample & b) {return a.time < b.time;});
+    // Keep the last record at each timestamp for both exact and interpolated lookups.
+    const auto keep = std::unique(track.timed.rbegin(),track.timed.rend(),
+      [](const Sample & a,const Sample & b) {return a.time==b.time;});
+    track.timed.erase(track.timed.begin(),keep.base());
   }
+}
+
+bool BagTransforms::HasTimedTransforms() const
+{
+  return std::any_of(tracks_.begin(),tracks_.end(),[](const auto & entry) {return !entry.second.timed.empty();});
 }
 
 std::optional<BagTransform> BagTransforms::Track::At(std::optional<std::int64_t> timestamp_ns) const
@@ -96,10 +105,10 @@ std::optional<BagTransform> BagTransforms::Track::At(std::optional<std::int64_t>
   const auto previous = next-1;
   if (previous->time == *timestamp_ns) return previous->transform;
   if (next == timed.end()) return {};
-  const double gap = static_cast<double>(next->time)-previous->time;
-  if (gap > 1e9) return {};
+  const auto gap = TimestampDistanceNs(next->time,previous->time);
+  if (gap > 1000000000) return {};
   return Interpolate(previous->transform,next->transform,
-    (static_cast<double>(*timestamp_ns)-previous->time)/gap);
+    static_cast<double>(TimestampDistanceNs(*timestamp_ns,previous->time))/static_cast<double>(gap));
 }
 
 std::optional<BagTransform> BagTransforms::Find(const std::string & source, const std::string & target,
@@ -108,9 +117,11 @@ std::optional<BagTransform> BagTransforms::Find(const std::string & source, cons
   auto node = FrameName(source);
   const auto target_frame = FrameName(target);
   if (node.empty() || target_frame.empty()) return {};
+  if (node==target_frame) return BagTransform{};
   std::unordered_map<std::string,BagTransform> ancestor;
   BagTransform accumulated;
-  while (ancestor.emplace(node,accumulated).second) {
+  for (;;) {
+    if (!ancestor.emplace(node,accumulated).second) return {};
     const auto track = tracks_.find(node);
     if (track == tracks_.end()) break;
     const auto link = track->second.At(timestamp_ns);
@@ -151,27 +162,32 @@ std::optional<BagTransform> BagTransforms::Match(const std::string & source, con
 std::vector<std::optional<std::size_t>> PairBagTimes(const std::vector<std::int64_t> & reference,
   const std::vector<std::int64_t> & extra, std::int64_t maximum_skew_ns)
 {
+  std::vector<std::optional<std::size_t>> result(reference.size());
+  if (maximum_skew_ns < 0 || extra.empty() || reference.empty()) return result;
   const auto order = [](const auto & times) {
     std::vector<std::size_t> indices(times.size());
     std::iota(indices.begin(),indices.end(),0);
-    std::stable_sort(indices.begin(),indices.end(),[&](std::size_t a, std::size_t b) {return times[a]<times[b];});
+    if (!std::is_sorted(times.begin(),times.end())) {
+      std::stable_sort(indices.begin(),indices.end(),[&](std::size_t a, std::size_t b) {return times[a]<times[b];});
+    }
     return indices;
   };
   const auto primary = order(reference), secondary = order(extra);
-  std::vector<std::optional<std::size_t>> result(reference.size());
-  auto start = secondary.begin();
+  std::size_t unused = 0, first_at_or_after = 0;
   for (const auto index : primary) {
-    if (start == secondary.end()) break;
+    if (unused == secondary.size()) break;
     const auto time = reference[index];
-    auto next = std::lower_bound(start,secondary.end(),time,[&](std::size_t i, std::int64_t t) {return extra[i]<t;});
-    const auto distance = [&](std::size_t i) {return std::abs(static_cast<long double>(extra[i])-time);};
-    if (next != start && (next == secondary.end() || distance(*(next-1)) <= distance(*next))) --next;
-    if (next != secondary.end() && distance(*next) <= maximum_skew_ns) {
-      result[index] = *next;
-      start = next+1;
+    while (first_at_or_after < secondary.size() && extra[secondary[first_at_or_after]] < time) ++first_at_or_after;
+    auto nearest = first_at_or_after;
+    const auto distance = [&](std::size_t i) {return TimestampDistanceNs(extra[secondary[i]],time);};
+    if (nearest > unused && (nearest == secondary.size() || distance(nearest-1) <= distance(nearest))) --nearest;
+    if (nearest < secondary.size() && distance(nearest) <= static_cast<std::uint64_t>(maximum_skew_ns)) {
+      result[index] = secondary[nearest];
+      unused = nearest+1;
     } else {
-      start = std::lower_bound(start,secondary.end(),time,[&](std::size_t i, std::int64_t t) {return extra[i]<t;});
+      unused = first_at_or_after;
     }
+    first_at_or_after = std::max(first_at_or_after,unused);
   }
   return result;
 }
