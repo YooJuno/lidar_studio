@@ -58,7 +58,7 @@ find_package(glfw3 CONFIG REQUIRED)
 find_package(GLEW REQUIRED)
 find_package(OpenGL REQUIRED)
 include(cmake/third_party/ImGui.cmake)
-find_package(PCL REQUIRED COMPONENTS common filters kdtree segmentation)
+find_package(PCL REQUIRED COMPONENTS common filters kdtree segmentation registration)
 find_package(Boost REQUIRED)
 
 # Optional offline bag reader; no ROS node, DDS connection or sensor driver.
@@ -178,6 +178,10 @@ target_link_libraries(lidar_viewer_export PRIVATE Boost::headers)
 target_link_libraries(lidar_viewer_export PUBLIC lidar_viewer_roi lidar_viewer_bag Threads::Threads)
 lidar_warnings(lidar_viewer_export)
 
+add_library(lidar_viewer_mapping STATIC src/algorithms/mapping.cpp src/algorithms/traversability.cpp)
+target_link_libraries(lidar_viewer_mapping PUBLIC lidar_viewer_export PRIVATE pcl_registration pcl_filters Eigen3::Eigen)
+lidar_warnings(lidar_viewer_mapping)
+
 add_executable(lidar_studio
   src/main.cpp
   src/viewer/viewer_app.cpp
@@ -186,6 +190,7 @@ add_executable(lidar_studio
   src/viewer/render/gl_programs.cpp
   src/viewer/panels/about_ui.cpp
   src/viewer/panels/benchmark_ui.cpp
+  src/viewer/panels/mapping_ui.cpp
   src/viewer/panels/training_ui.cpp
   src/settings/config.cpp
   src/algorithms/pipeline.cpp
@@ -224,6 +229,7 @@ target_link_libraries(lidar_studio PRIVATE
   lidar_viewer_live
   lidar_viewer_detector
   lidar_viewer_benchmark
+  lidar_viewer_mapping
   lidar_viewer_tracking
   lidar_viewer_export
 )
@@ -246,6 +252,10 @@ include(cmake/ExampleData.cmake)
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(mapping_smoke_test tests/mapping_smoke.cpp)
+  target_link_libraries(mapping_smoke_test PRIVATE lidar_viewer_mapping)
+  add_test(NAME mapping_smoke_test COMMAND mapping_smoke_test)
+  set_tests_properties(mapping_smoke_test PROPERTIES TIMEOUT 90)
   add_executable(panorama_smoke_test tests/panorama_smoke.cpp)
   target_include_directories(panorama_smoke_test PRIVATE include)
   add_test(NAME panorama_smoke_test COMMAND panorama_smoke_test)

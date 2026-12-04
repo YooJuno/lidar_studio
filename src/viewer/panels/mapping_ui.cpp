@@ -1,0 +1,1157 @@
+#include "lidar_viewer/mapping_ui.hpp"
+
+#include "lidar_viewer/background_worker.hpp"
+#include "lidar_viewer/file_dialog.hpp"
+#include "lidar_viewer/mapping.hpp"
+#include "lidar_viewer/platform.hpp"
+#include "lidar_viewer/traversability.hpp"
+#include "lidar_viewer/ui_theme.hpp"
+#include "../frame_processing.hpp"
+
+#include <imgui.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <iostream>
+#include <limits>
+#include <utility>
+
+namespace lidar_viewer
+{
+namespace
+{
+namespace m = mapping;
+namespace t = traversability;
+constexpr std::size_t kPreviewPoints = 16000;
+
+void Trace(const char * name)
+{
+  if (!std::getenv("LIDAR_VIEWER_UI_TRACE") || ImGui::GetFrameCount() % 2 || !ImGui::IsItemVisible()) return;
+  const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+  std::cout << "UI mapping_" << name << ' ' << a.x << ' ' << a.y << ' ' << b.x << ' ' << b.y << std::endl;
+}
+
+ImVec4 MethodColor(m::Method method)
+{
+  const auto & palette = ui::LabelColors();
+  return palette[static_cast<std::size_t>(method)];
+}
+
+ImVec4 AnchorColor() {return ui::Tone({.33f,.82f,.97f,1}, {.01f,.38f,.60f,1});}
+ImVec4 RevisitColor() {return ui::Tone({1,.70f,.33f,1}, {.67f,.26f,.02f,1});}
+
+float Dot(const Vec3 & a, const Vec3 & b) {return a.x*b.x + a.y*b.y + a.z*b.z;}
+
+Vec3 Cross(const Vec3 & a, const Vec3 & b)
+{
+  return {a.y*b.z-a.z*b.y, a.z*b.x-a.x*b.z, a.x*b.y-a.y*b.x};
+}
+
+struct MapView
+{
+  Vec3 center{};
+  float fitted_width{1}, fitted_height{1}, zoom{1}, yaw{-.45f}, pitch{.95f};
+  bool top{false};
+  Vec3 east{1,0,0}, north{0,1,0}, vertical{0,0,1};
+
+  std::pair<Vec3, Vec3> Axes() const
+  {
+    if (top) return {east, north};
+    return {east*std::cos(yaw) + north*std::sin(yaw),
+      (north*std::cos(yaw) - east*std::sin(yaw))*std::sin(pitch) + vertical*std::cos(pitch)};
+  }
+
+  void SetVertical(const Vec3 & up)
+  {
+    vertical = up;
+    const auto reference = std::abs(up.x) < .9f ? Vec3{1,0,0} : Vec3{0,1,0};
+    east = reference - up*Dot(up, reference);
+    east = east*(1.f/std::sqrt(Dot(east,east)));
+    north = Cross(up,east);
+  }
+
+  void Fit(const std::vector<Vec3> & map)
+  {
+    if (map.empty()) return;
+    const auto [right, up] = Axes();
+    float min_x = Dot(map.front(), right), max_x = min_x;
+    float min_y = Dot(map.front(), up), max_y = min_y;
+    Vec3 minimum = map.front(), maximum = map.front();
+    for (const auto & p : map) {
+      const float x = Dot(p, right), y = Dot(p, up);
+      min_x = std::min(min_x, x); max_x = std::max(max_x, x);
+      min_y = std::min(min_y, y); max_y = std::max(max_y, y);
+      minimum = {std::min(minimum.x, p.x), std::min(minimum.y, p.y), std::min(minimum.z, p.z)};
+      maximum = {std::max(maximum.x, p.x), std::max(maximum.y, p.y), std::max(maximum.z, p.z)};
+    }
+    center = (minimum + maximum) * .5f;
+    center = center + right*((min_x + max_x)*.5f - Dot(center, right)) + up*((min_y + max_y)*.5f - Dot(center, up));
+    fitted_width = std::max(1.f, max_x - min_x);
+    fitted_height = std::max(1.f, max_y - min_y);
+    zoom = 1;
+  }
+};
+
+struct Summary
+{
+  std::size_t accepted{}, rejected{};
+  std::optional<double> p95_ms;
+};
+
+Summary Summarize(const m::MethodResult & method)
+{
+  Summary result;
+  std::vector<double> times;
+  for (const auto & scan : method.scans) {
+    if (scan.pose) ++result.accepted;
+    else ++result.rejected;
+    if (scan.registration_ms) times.push_back(*scan.registration_ms);
+  }
+  if (!times.empty()) {
+    const auto percentile = times.begin() + (times.size() * 95 + 99) / 100 - 1;
+    std::nth_element(times.begin(), percentile, times.end());
+    result.p95_ms = *percentile;
+  }
+  return result;
+}
+
+struct Recording
+{
+  std::vector<FrameHandle> frames;
+  std::size_t first{};
+  std::string name;
+  m::Options options;
+  MappingGroundSettings ground;
+};
+
+struct ScanPlayback
+{
+  bool playing{false};
+  double next_scan{};
+
+  void Advance(const std::vector<m::ScanResult> & scans, int & current, int begin, int end)
+  {
+    if (!playing || current >= end || ImGui::GetTime() < next_scan) return;
+    const auto index = static_cast<std::size_t>(current-begin);
+    const auto & a = scans[index].timestamp_ns;
+    const auto & b = scans[index+1].timestamp_ns;
+    const double interval = a && b ?
+      std::clamp((static_cast<double>(*b)-static_cast<double>(*a))*1e-9, .02, 1.) : .1;
+    next_scan = ImGui::GetTime()+interval;
+    ++current;
+    if (current == end) playing = false;
+  }
+
+  void DrawButton(int & current, int begin, int end, const char * play_trace, const char * pause_trace)
+  {
+    ImGui::BeginDisabled(begin == end);
+    if (ImGui::Button(playing ? "Pause" : "Play")) {
+      playing = !playing;
+      if (playing && current == end) current = begin;
+      next_scan = ImGui::GetTime()+.1;
+    }
+    Trace(playing ? pause_trace : play_trace);
+    ImGui::EndDisabled();
+  }
+};
+
+struct Projection
+{
+  ImVec2 min, max;
+  Vec3 center, right, up;
+  float pixels;
+
+  ImVec2 Point(const Vec3 & point) const
+  {
+    const auto local = point - center;
+    return {(min.x + max.x)*.5f + Dot(local, right)*pixels,
+      (min.y + max.y)*.5f - Dot(local, up)*pixels};
+  }
+};
+
+void Navigate(MapView & view, float pixels, const Vec3 & right, const Vec3 & up)
+{
+  const auto & input = ImGui::GetIO();
+  if (ImGui::IsItemHovered() && input.MouseWheel) {
+    view.zoom = std::clamp(view.zoom * std::pow(1.16f, input.MouseWheel), .15f, 60.f);
+  }
+  if (!view.top && ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+    view.yaw += .009f * input.MouseDelta.x;
+    view.pitch = std::clamp(view.pitch + .007f * input.MouseDelta.y, .08f, kPi * .5f);
+  }
+  if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Right)) {
+    view.center = view.center - right * (input.MouseDelta.x / pixels) + up * (input.MouseDelta.y / pixels);
+  }
+}
+
+void DrawPoints(ImDrawList & draw, const Projection & projection, const std::vector<Vec3> & points,
+  ImU32 color, float size)
+{
+  const auto step = std::max<std::size_t>(1, (points.size() + kPreviewPoints - 1) / kPreviewPoints);
+  for (std::size_t i = 0; i < points.size(); i += step) {
+    const auto p = projection.Point(points[i]);
+    if (p.x >= projection.min.x && p.x < projection.max.x && p.y >= projection.min.y && p.y < projection.max.y) {
+      draw.AddRectFilled(p, {p.x + size, p.y + size}, color);
+    }
+  }
+}
+
+ImVec4 RouteColor(t::Status status)
+{
+  if (status == t::Status::Clear) return ui::SuccessColor();
+  if (status == t::Status::Unknown) return ui::Tone({.69f,.72f,.79f,1}, {.39f,.44f,.51f,1});
+  return ui::ErrorColor();
+}
+
+void DrawRoute(ImDrawList & draw, const Projection & projection, const t::Result & route, int inspect, float scale)
+{
+  const t::Sample * current = nullptr;
+  for (const auto & sample : route.samples) {
+    if (!sample.body) continue;
+    draw.AddCircleFilled(projection.Point(sample.center), 3.3f*scale, ImGui::GetColorU32(RouteColor(sample.status)), 12);
+    if (sample.frame+1 == static_cast<std::size_t>(inspect)) current = &sample;
+  }
+  if (!current) return;
+  const auto tint = RouteColor(current->status);
+  const auto color = ImGui::GetColorU32(tint);
+  const auto & box = *current->body;
+  for (unsigned i = 0; i < box.size(); ++i) {
+    for (unsigned edge : {1u,2u,4u}) {
+      if ((i&edge) == 0) draw.AddLine(projection.Point(box[i]), projection.Point(box[i|edge]), color, 2*scale);
+    }
+  }
+  const auto front = (box[1]+box[3])*.5f;
+  draw.AddLine(projection.Point(current->center), projection.Point(front), color, 2*scale);
+  if (current->collision) {
+    const auto p = projection.Point(*current->collision);
+    draw.AddCircle(p, 8*scale, color, 16, 2*scale);
+    draw.AddCircleFilled(p, 2*scale, color, 12);
+  }
+}
+
+void DrawScanOverlay(ImDrawList & draw, const Projection & projection, const m::ScanOverlay & scan, float scale)
+{
+  const auto cyan = ImGui::GetColorU32(ui::Tone({.35f,.88f,1,.95f}, {.05f,.43f,.57f,.95f}));
+  DrawPoints(draw, projection, scan.points, cyan, 2.f*scale);
+  const auto p = projection.Point(scan.origin);
+  const auto & palette = ui::LabelColors();
+  for (std::size_t axis = 0; axis < scan.axis_ends.size(); ++axis) {
+    draw.AddLine(p, projection.Point(scan.axis_ends[axis]), ImGui::GetColorU32(palette[axis]), 2.2f*scale);
+  }
+  draw.AddCircleFilled(p, 3.5f*scale, cyan, 12);
+  draw.AddText({p.x+8*scale,p.y-16*scale}, cyan, "LiDAR");
+}
+
+void DrawMap(MapView & view, const m::MethodResult & selected, const m::MethodResult & original,
+  const std::vector<m::MethodResult> & comparisons, const std::vector<Vec3> & points, bool compare,
+  int anchor, int revisit, int & inspect, float scale, const t::Result * route = nullptr,
+  const m::ScanOverlay * scan_overlay = nullptr)
+{
+  const auto available = ImGui::GetContentRegionAvail();
+  const ImVec2 size{std::max(1.f, available.x), std::clamp(available.y - (route ? 100 : 72)*scale, 185*scale, 560*scale)};
+  const bool pressed = ImGui::InvisibleButton("##Mapping preview", size,
+    ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+  Trace("canvas");
+  const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+  const auto axes = view.Axes();
+  const float fit = .86f * std::min(size.x / view.fitted_width, size.y / view.fitted_height);
+  Navigate(view, fit * view.zoom, axes.first, axes.second);
+  const auto [right, up] = view.Axes();
+  const Projection projection{a, b, view.center, right, up, fit * view.zoom};
+  auto * draw = ImGui::GetWindowDrawList();
+  draw->AddRectFilled(a, b, ImGui::GetColorU32(ui::CanvasBackground()), 5*scale);
+  draw->PushClipRect(a, b, true);
+  const auto point_color = ImGui::GetColorU32(ui::Tone({.61f,.70f,.79f,.6f}, {.15f,.29f,.39f,.56f}));
+  DrawPoints(*draw, projection, points, point_color, 1.3f*scale);
+
+  const auto drag = ImGui::GetMouseDragDelta();
+  if (pressed && ImGui::IsMouseReleased(ImGuiMouseButton_Left) && drag.x == 0 && drag.y == 0) {
+    const auto mouse = ImGui::GetMousePos();
+    float nearest = 12*scale * 12*scale;
+    const auto candidate = [&](const Vec3 & position, std::size_t frame) {
+      const auto point = projection.Point(position);
+      const float dx = mouse.x - point.x, dy = mouse.y - point.y;
+      if (dx*dx + dy*dy < nearest) {
+        nearest = dx*dx + dy*dy;
+        inspect = static_cast<int>(frame+1);
+      }
+    };
+    if (route) {
+      for (const auto & sample : route->samples) if (sample.body) candidate(sample.center, sample.frame);
+    } else {
+      for (const auto & scan : selected.scans) if (scan.pose) candidate(scan.pose->position, scan.frame);
+    }
+  }
+
+  const auto path = [&](const m::MethodResult & result, ImU32 color, float thickness) {
+    std::optional<ImVec2> last;
+    for (const auto & scan : result.scans) {
+      if (!scan.pose) {
+        last.reset();
+        continue;
+      }
+      const auto point = projection.Point(scan.pose->position);
+      if (last) draw->AddLine(*last, point, color, thickness);
+      last = point;
+    }
+  };
+  if (compare) {
+    for (const auto & method : comparisons) {
+      if (method.method != selected.method) path(method, ImGui::GetColorU32(MethodColor(method.method)), 1.4f*scale);
+    }
+  }
+  if (selected.loop_corrected && !route) {
+    path(original, ImGui::GetColorU32(ui::Tone({.70f,.74f,.80f,.72f}, {.24f,.30f,.37f,.72f})), 1.7f*scale);
+  }
+  if (route) {
+    DrawRoute(*draw, projection, *route, inspect, scale);
+  } else {
+    path(selected, ImGui::GetColorU32(MethodColor(selected.method)), 2.6f*scale);
+    for (const auto & scan : selected.scans) {
+      const int number = static_cast<int>(scan.frame + 1);
+      if (!scan.pose || (number != inspect && number != anchor && number != revisit)) continue;
+      const auto point = projection.Point(scan.pose->position);
+      const auto marker_color = number == anchor ? AnchorColor() : number == revisit ? RevisitColor() :
+        ui::Tone({1,1,1,1}, {.18f,.22f,.28f,1});
+      const auto marker = ImGui::GetColorU32(marker_color);
+      draw->AddCircle(point, 5*scale, marker, 12, 1.4f*scale);
+      if (number == anchor || number == revisit) {
+        draw->AddText({point.x + 8*scale, point.y - 11*scale}, marker, number == anchor ? "A" : "B");
+      }
+    }
+  }
+  if (scan_overlay) DrawScanOverlay(*draw, projection, *scan_overlay, scale);
+  draw->PopClipRect();
+  draw->AddRect(a, b, ImGui::GetColorU32(ImGuiCol_Border), 5*scale);
+}
+
+void FitPair(MapView & view, const m::LoopPreview & preview)
+{
+  std::vector<Vec3> bounds;
+  bounds.reserve(preview.anchor.size() + preview.original_revisit.size() + preview.aligned_revisit.size());
+  for (const auto * cloud : {&preview.anchor, &preview.original_revisit, &preview.aligned_revisit}) {
+    bounds.insert(bounds.end(), cloud->begin(), cloud->end());
+  }
+  view.Fit(bounds);
+}
+
+void DrawPair(MapView & view, const m::LoopPreview & preview, float scale)
+{
+  const auto available = ImGui::GetContentRegionAvail();
+  const ImVec2 size{std::max(1.f, available.x), std::clamp(available.y, 175*scale, 560*scale)};
+  ImGui::InvisibleButton("##Loop comparison", size, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+  Trace("pair");
+  const auto min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+  const float middle = (min.x + max.x)*.5f;
+  const float header = 2*ImGui::GetTextLineHeightWithSpacing() + 14*scale;
+  const float fit = .90f * std::min(size.x*.5f / view.fitted_width, (size.y - header) / view.fitted_height);
+  const auto axes = view.Axes();
+  Navigate(view, fit * view.zoom, axes.first, axes.second);
+  const auto updated_axes = view.Axes();
+  auto * draw = ImGui::GetWindowDrawList();
+  auto anchor_color = AnchorColor(), revisit_color = RevisitColor();
+  anchor_color.w = .82f;
+  revisit_color.w = .74f;
+  const auto anchor_fill = ImGui::GetColorU32(anchor_color), revisit_fill = ImGui::GetColorU32(revisit_color);
+  const auto panel = [&](float x0, float x1, const char * title, const std::vector<Vec3> & revisit,
+    const m::MatchQuality & quality) {
+    const ImVec2 a{x0, min.y}, b{x1, max.y};
+    draw->AddRectFilled(a, b, ImGui::GetColorU32(ui::CanvasBackground()), 5*scale);
+    const Projection projection{{a.x, a.y + header}, b, view.center,
+      updated_axes.first, updated_axes.second, fit * view.zoom};
+    draw->PushClipRect(projection.min, projection.max, true);
+    DrawPoints(*draw, projection, preview.anchor, anchor_fill, 1.6f*scale);
+    DrawPoints(*draw, projection, revisit, revisit_fill, 1.6f*scale);
+    draw->PopClipRect();
+    draw->PushClipRect(a, b, true);
+    const ImVec2 title_point{a.x + 10*scale, a.y + 8*scale};
+    draw->AddText(title_point, ImGui::GetColorU32(ImGuiCol_Text), title);
+    char metrics[80];
+    if (quality.inlier_rmse_m) {
+      std::snprintf(metrics, sizeof(metrics), "Overlap %.0f%% | RMSE %.2f m", 100.f*quality.overlap, *quality.inlier_rmse_m);
+    } else {
+      std::snprintf(metrics, sizeof(metrics), "Overlap %.0f%% | RMSE --", 100.f*quality.overlap);
+    }
+    draw->AddText({title_point.x, title_point.y + ImGui::GetTextLineHeightWithSpacing()},
+      ImGui::GetColorU32(ImGuiCol_TextDisabled), metrics);
+    draw->PopClipRect();
+    draw->AddRect(a, b, ImGui::GetColorU32(ImGuiCol_Border), 5*scale);
+  };
+  panel(min.x, middle - 3*scale, "Before", preview.original_revisit, preview.before);
+  panel(middle + 3*scale, max.x, "GICP preview", preview.aligned_revisit, preview.after);
+}
+}  // namespace
+
+struct MappingWorkspace::Impl
+{
+  struct AppliedLoop
+  {
+    m::MethodResult result;
+    int anchor, revisit;
+  };
+
+  struct PlaybackScan
+  {
+    std::weak_ptr<const m::MethodResult> map;
+    std::size_t frame{};
+    std::future<m::ScanOverlay> loading;
+    std::optional<m::ScanOverlay> overlay;
+    std::string error;
+  };
+
+  m::Options settings;
+  std::array<bool, m::kMethods.size()> methods{true, true, true};
+  fs::path source, first_file, last_file;
+  std::size_t input_count{};
+  int first{1}, last{1};
+  int inspect{1}, anchor{1}, revisit{2};
+  bool compare{true}, show_corrected{true}, seed_at_anchor{false}, show_pair{false};
+  std::array<float, 3> seed_shift{};
+  float seed_yaw{};
+  std::size_t selected{}, job_total{};
+  MapView view;
+  MapView pair_view;
+  MapView route_view;
+  t::Robot robot;
+  float route_mount_m{};
+  bool show_route{false}, show_lidar{false};
+  ScanPlayback route_playback, lidar_playback;
+  PlaybackScan playback_scan;
+  std::array<std::size_t, 3> route_counts{};
+  std::shared_ptr<const m::MethodResult> route_source;
+  std::optional<t::Result> route_result;
+  std::future<std::optional<t::Result>> route_job;
+  std::vector<Summary> stats;
+  std::shared_ptr<const Recording> recording, pending_recording;
+  std::shared_ptr<const m::Result> result;
+  std::array<std::shared_ptr<const AppliedLoop>, m::kMethods.size()> corrections;
+  std::shared_ptr<const m::LoopPreview> preview;
+  std::shared_ptr<m::Progress> progress;
+  std::future<m::Result> run;
+  std::future<std::optional<m::LoopPreview>> preview_job;
+  std::future<std::optional<m::MethodResult>> apply_job;
+  std::future<fs::path> export_job;
+  FileDialog picker;
+  std::shared_ptr<const m::MethodResult> pending_export;
+  std::optional<m::ObstacleLayer> pending_obstacle_export;
+  m::ObstacleLayer obstacle_layer;
+  bool show_obstacles{false};
+  const m::MethodResult * obstacle_source{nullptr};
+  std::vector<Vec3> obstacle_points;
+  fs::path export_parent;
+  std::string error, message;
+  BackgroundWorker worker;
+  std::unique_ptr<BackgroundWorker> scan_reader;
+
+  Impl() {pair_view.top = route_view.top = true;}
+  ~Impl() {if (progress) progress->cancel.store(true);}
+
+  bool Processing() const {return run.valid() || preview_job.valid() || apply_job.valid() || route_job.valid();}
+  bool Busy() const {return Processing() || export_job.valid() || picker.Active();}
+
+  const m::MethodResult & Original() const {return result->methods[selected];}
+  const std::shared_ptr<const AppliedLoop> & Correction() const {return corrections[selected];}
+  const m::MethodResult & Displayed() const {return Correction() && show_corrected ? Correction()->result : Original();}
+
+  bool MatchesPlaybackScan(const m::ScanResult & scan) const
+  {
+    return playback_scan.map.lock().get() == &Displayed() && playback_scan.frame == scan.frame;
+  }
+
+  std::shared_ptr<const m::MethodResult> ShareDisplayed() const
+  {
+    const auto & map = Displayed();
+    if (map.loop_corrected) return {Correction(), &map};
+    return {result, &map};
+  }
+
+  void ClearRoute()
+  {
+    route_result.reset();
+    route_source.reset();
+    route_playback.playing = false;
+  }
+
+  const PlaybackScan * CurrentPlaybackScan(const m::ScanResult & scan)
+  {
+    using namespace std::chrono_literals;
+    if (playback_scan.loading.valid() && playback_scan.loading.wait_for(0s) == std::future_status::ready) {
+      try {playback_scan.overlay = playback_scan.loading.get();}
+      catch (const std::exception & e) {playback_scan.error = e.what();}
+    }
+    if (!scan.pose) return nullptr;
+    if (MatchesPlaybackScan(scan)) return &playback_scan;
+    if (playback_scan.loading.valid()) return nullptr;
+    if (!scan_reader) scan_reader = std::make_unique<BackgroundWorker>();
+    playback_scan = {};
+    playback_scan.map = ShareDisplayed();
+    playback_scan.frame = scan.frame;
+    playback_scan.loading = scan_reader->Submit([input = recording, frame = scan.frame, pose = *scan.pose] {
+      return m::LoadScanOverlay(input->frames.at(frame - input->first), input->options, pose);
+    });
+    return &playback_scan;
+  }
+
+  void FitRoute()
+  {
+    std::vector<Vec3> bounds;
+    if (route_result) {
+      for (const auto & sample : route_result->samples) {
+        if (!sample.body) continue;
+        const auto padding = (route_view.east+route_view.north)*4.f;
+        bounds.push_back(sample.center-padding);
+        bounds.push_back(sample.center+padding);
+        bounds.insert(bounds.end(), sample.body->begin(), sample.body->end());
+      }
+    }
+    route_view.Fit(bounds.empty() ? Displayed().map : bounds);
+  }
+
+  const std::vector<Vec3> & VisibleMap()
+  {
+    const auto & displayed = Displayed();
+    if (!show_obstacles) return displayed.map;
+    if (obstacle_source != &displayed) {
+      obstacle_points.clear();
+      for (const auto & point : displayed.map) {
+        if (obstacle_layer.Contains(point)) obstacle_points.push_back(point);
+      }
+      obstacle_source = &displayed;
+    }
+    return obstacle_points;
+  }
+
+  void ClearPreview()
+  {
+    preview.reset();
+    show_pair = false;
+  }
+
+  void Select(std::size_t index)
+  {
+    selected = index;
+    ClearPreview();
+    ClearRoute();
+    lidar_playback.playing = false;
+    const auto & scans = Original().scans;
+    const auto first_pose = std::find_if(scans.begin(), scans.end(), [](const auto & scan) {return scan.pose.has_value();});
+    const auto last_pose = std::find_if(scans.rbegin(), scans.rend(), [](const auto & scan) {return scan.pose.has_value();});
+    if (first_pose != scans.end() && last_pose != scans.rend()) {
+      anchor = static_cast<int>(first_pose->frame + 1);
+      revisit = static_cast<int>(last_pose->frame + 1);
+      inspect = revisit;
+    } else if (!scans.empty()) {
+      inspect = static_cast<int>(scans.front().frame + 1);
+    }
+    if (Correction()) {
+      anchor = Correction()->anchor;
+      revisit = Correction()->revisit;
+      inspect = revisit;
+    }
+    view.Fit(Displayed().map);
+    route_view.Fit(Displayed().map);
+  }
+
+  void SetInput(const std::vector<FrameHandle> & frames, const fs::path & path)
+  {
+    const fs::path first_path = frames.empty() ? fs::path{} : frames.front().path;
+    const fs::path last_path = frames.empty() ? fs::path{} : frames.back().path;
+    if (input_count == frames.size() && first_file == first_path && last_file == last_path && source == path) return;
+    input_count = frames.size();
+    first_file = first_path;
+    last_file = last_path;
+    source = path;
+    first = 1;
+    last = static_cast<int>(std::clamp<std::size_t>(input_count, 1, 120));
+  }
+
+  void Start(const std::vector<FrameHandle> & frames, const std::string & name, const MappingGroundSettings & ground)
+  {
+    auto input = std::make_shared<Recording>();
+    input->frames.assign(frames.begin() + first - 1, frames.begin() + last);
+    input->first = static_cast<std::size_t>(first - 1);
+    input->name = name;
+    input->options = settings;
+    input->ground = ground;
+    std::vector<m::Method> chosen;
+    for (std::size_t i = 0; i < methods.size(); ++i) if (methods[i]) chosen.push_back(m::kMethods[i]);
+
+    error.clear();
+    message.clear();
+    pending_recording = input;
+    job_total = input->frames.size();
+    progress = std::make_shared<m::Progress>();
+    run = worker.Submit([input, chosen, progress = progress] {
+      return m::Run(input->frames, input->first, input->options, chosen, *progress);
+    });
+  }
+
+  bool CanPreview() const
+  {
+    const auto & scans = Original().scans;
+    const auto valid = [&](int number) {
+      const auto frame = static_cast<std::size_t>(number - 1);
+      return frame >= scans.front().frame && frame <= scans.back().frame &&
+        scans[frame - scans.front().frame].pose.has_value();
+    };
+    return !scans.empty() && anchor > 0 && revisit > anchor && valid(anchor) && valid(revisit);
+  }
+
+  void StartPreview()
+  {
+    ClearPreview();
+    const m::LoopOptions request{static_cast<std::size_t>(anchor - 1), static_cast<std::size_t>(revisit - 1),
+      seed_at_anchor, {seed_shift[0], seed_shift[1], seed_shift[2]}, seed_yaw};
+    progress = std::make_shared<m::Progress>();
+    error.clear();
+    message.clear();
+    preview_job = worker.Submit([recording = recording, result = result, selected = selected, request, progress = progress] {
+      return m::PreviewLoop(recording->frames, recording->first, recording->options, result->methods[selected], request, *progress);
+    });
+  }
+
+  void ApplyPreview()
+  {
+    progress = std::make_shared<m::Progress>();
+    job_total = Original().scans.size();
+    error.clear();
+    message.clear();
+    apply_job = worker.Submit([recording = recording, result = result, selected = selected,
+      preview = preview, progress = progress] {
+      return m::ApplyLoop(
+        recording->frames, recording->first, recording->options, result->methods[selected], *preview, *progress);
+    });
+  }
+
+  void StartRoute()
+  {
+    ClearRoute();
+    route_source = ShareDisplayed();
+    progress = std::make_shared<m::Progress>();
+    job_total = route_source->scans.size();
+    error.clear();
+    message.clear();
+    route_job = worker.Submit([recording = recording, map = route_source, robot = robot,
+      mount = route_mount_m, up = obstacle_layer.up, progress = progress] {
+      return t::Analyze(recording->frames, recording->first, *map, robot, mount, up, *progress);
+    });
+  }
+
+  void ChooseExportFolder()
+  {
+    pending_export = ShareDisplayed();
+    pending_obstacle_export = show_obstacles && !VisibleMap().empty() ?
+      std::optional<m::ObstacleLayer>{obstacle_layer} : std::nullopt;
+    error.clear();
+    message.clear();
+    picker.OpenDirectory(export_parent.empty() ? UserHome() : export_parent);
+  }
+
+  void Poll()
+  {
+    constexpr auto ready = std::future_status::ready;
+    constexpr auto now = std::chrono::seconds(0);
+    try {
+      if (run.valid() && run.wait_for(now) == ready) {
+        auto outcome = run.get();
+        auto input = std::move(pending_recording);
+        const auto count = outcome.methods.front().scans.size();
+        if (count != 0) {
+          recording = std::move(input);
+          result = std::make_shared<m::Result>(std::move(outcome));
+          const auto & ground = recording->ground;
+          obstacle_layer = {ground.height, ground.mount_height_m, frame_processing::SensorUp(
+            {ground.alignment, ground.imu_mount, 0, ground.imu_enabled}, result->origin_imu)};
+          show_obstacles = ground.obstacles_enabled;
+          route_mount_m = ground.mount_height_m;
+          route_view.SetVertical(obstacle_layer.up);
+          obstacle_source = nullptr;
+          corrections = {};
+          stats.clear();
+          for (const auto & method : result->methods) stats.push_back(Summarize(method));
+          Select(0);
+          if (!result->first_read_error.empty()) error = result->first_read_error;
+          if (result->cancelled) message = "Stopped after " + std::to_string(count) + " scans.";
+        } else {
+          message = "Stopped before the first scan.";
+        }
+      }
+      if (preview_job.valid() && preview_job.wait_for(now) == ready) {
+        auto outcome = preview_job.get();
+        if (outcome) {
+          preview = std::make_shared<m::LoopPreview>(std::move(*outcome));
+          show_pair = true;
+          FitPair(pair_view, *preview);
+        } else {
+          message = "Loop preview cancelled.";
+        }
+      }
+      if (apply_job.valid() && apply_job.wait_for(now) == ready) {
+        auto outcome = apply_job.get();
+        if (outcome) {
+          corrections[selected] = std::make_shared<AppliedLoop>(AppliedLoop{std::move(*outcome), anchor, revisit});
+          obstacle_source = nullptr;
+          show_corrected = true;
+          ClearPreview();
+          ClearRoute();
+          view.Fit(Displayed().map);
+        } else {
+          message = "Loop correction cancelled.";
+        }
+      }
+      if (route_job.valid() && route_job.wait_for(now) == ready) {
+        route_result = route_job.get();
+        if (route_result) {
+          route_counts = {};
+          for (const auto & sample : route_result->samples) {
+            const int index = sample.status == t::Status::Clear ? 0 : sample.status == t::Status::Unknown ? 2 : 1;
+            ++route_counts[index];
+          }
+          inspect = static_cast<int>(route_result->samples.front().frame+1);
+          FitRoute();
+          if (route_result->unreadable_scans) {
+            message = "Skipped " + std::to_string(route_result->unreadable_scans) + " unreadable scans.";
+          }
+        } else {
+          message = "Route analysis cancelled.";
+        }
+      }
+      if (const auto folder = picker.Poll()) {
+        auto exported = std::move(pending_export);
+        auto obstacles = std::exchange(pending_obstacle_export, std::nullopt);
+        if (!folder->error.empty()) error = folder->error;
+        else if (!folder->path.empty() && exported) {
+          export_parent = folder->path;
+          export_job = worker.Submit([exported, parent = export_parent, obstacles] {
+            return m::Export(*exported, parent, obstacles);
+          });
+        }
+      }
+      if (export_job.valid() && export_job.wait_for(now) == ready) {
+        message = "Saved map and trajectory to " + export_job.get().u8string();
+      }
+    } catch (const std::exception & e) {
+      pending_recording.reset();
+      error = e.what();
+    }
+  }
+
+  void RouteControls()
+  {
+    ImGui::SeparatorText("Robot profile");
+    ImGui::BeginDisabled(Busy());
+    const auto number = [](const char * label, float & current, float minimum, float maximum, const char * format = "%.2f") {
+      ImGui::SetNextItemWidth(-1);
+      return ImGui::DragFloat(label, &current, .02f, minimum, maximum, format, ImGuiSliderFlags_AlwaysClamp);
+    };
+    ImGui::TextDisabled("Body dimensions (m)");
+    bool changed = number("##BodyLength", robot.length_m, .4f, 8.f, "Length %.2f");
+    changed |= number("##BodyWidth", robot.width_m, .4f, 5.f, "Width %.2f");
+    changed |= number("##BodyHeight", robot.height_m, .2f, 5.f, "Height %.2f");
+    ImGui::TextDisabled("LiDAR mount height (m)");
+    changed |= number("##RouteMount", route_mount_m, 0.f, 20.f);
+    ImGui::TextDisabled("Maximum slope (deg)");
+    changed |= number("##RouteSlope", robot.max_slope_deg, 0.f, 50.f);
+    ImGui::TextDisabled("Maximum step (m)");
+    changed |= number("##RouteStep", robot.max_step_m, 0.f, 1.f);
+    ImGui::TextDisabled("Probe ahead (m)");
+    changed |= number("##RouteLookahead", robot.lookahead_m, 0.f, 8.f);
+    Trace("route_lookahead");
+    ImGui::SetItemTooltip("Check a pose straight ahead from each recorded position. Zero checks the recorded position.");
+    if (ImGui::CollapsingHeader("Body clearance and sensor offsets")) {
+      ImGui::TextDisabled("Chassis clearance (m)");
+      changed |= number("##ChassisClearance", robot.clearance_m, 0.f, std::max(0.f,robot.height_m-.02f));
+      ImGui::TextDisabled("LiDAR forward from center (m)");
+      changed |= number("##RouteSensorX", robot.lidar_forward_m, -5.f, 5.f);
+      ImGui::TextDisabled("LiDAR left from center (m)");
+      changed |= number("##RouteSensorY", robot.lidar_left_m, -5.f, 5.f);
+      ImGui::TextDisabled("Robot heading from LiDAR +X (deg)");
+      changed |= number("##RouteSensorYaw", robot.lidar_yaw_deg, -180.f, 180.f);
+    }
+    robot.clearance_m = std::min(robot.clearance_m, std::max(0.f, robot.height_m-.02f));
+    if (Correction()) {
+      if (ImGui::Checkbox("Use corrected trajectory", &show_corrected)) changed = true;
+    }
+    if (changed) ClearRoute();
+    ImGui::Spacing();
+    ImGui::PushStyleColor(ImGuiCol_Button, ui::SelectionColor());
+    if (ImGui::Button("Analyze route", {-1,0})) StartRoute();
+    Trace("analyze_route");
+    ImGui::PopStyleColor();
+    ImGui::EndDisabled();
+  }
+
+  void Controls(const std::vector<FrameHandle> & frames, bool is_live, bool loading, float scale,
+    const MappingGroundSettings & ground)
+  {
+    ImGui::SeparatorText("Recording");
+    const auto name = source.empty() ? first_file.parent_path().filename().u8string() : source.filename().u8string();
+    if (is_live) ImGui::TextWrapped("Open a saved capture for offline mapping.");
+    else if (loading) ImGui::TextUnformatted("Opening recording...");
+    else if (frames.size() < 2) ImGui::TextWrapped("Open a recording or folder with at least two scans.");
+    else {
+      ImGui::TextWrapped("%s", name.empty() ? "Point cloud recording" : name.c_str());
+      ImGui::TextDisabled("%zu scans available", frames.size());
+    }
+    ImGui::BeginDisabled(Busy() || is_live || loading || frames.size() < 2);
+    const int maximum = static_cast<int>(std::clamp<std::size_t>(frames.size(), 1, std::numeric_limits<int>::max()));
+    ImGui::SetNextItemWidth(106*scale);
+    ImGui::InputInt("First scan", &first);
+    first = std::clamp(first, 1, maximum);
+    ImGui::SetNextItemWidth(106*scale);
+    ImGui::InputInt("Last scan", &last);
+    last = std::clamp(last, 1, maximum);
+    ImGui::SeparatorText("Registration");
+    for (std::size_t i = 0; i < methods.size(); ++i) {
+      if (i) ImGui::SameLine();
+      ImGui::Checkbox(m::MethodName(m::kMethods[i]), &methods[i]);
+    }
+    ImGui::SetNextItemWidth(94*scale);
+    ImGui::SliderFloat("Voxel (m)", &settings.voxel_m, .2f, 2.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::CollapsingHeader("Registration settings")) {
+      ImGui::SetNextItemWidth(94*scale);
+      ImGui::SliderFloat("Match dist. (m)", &settings.match_distance_m, .25f, 10.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+      ImGui::SetNextItemWidth(94*scale);
+      ImGui::SliderFloat("NDT cell (m)", &settings.ndt_cell_m, .5f, 8.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+      ImGui::SetNextItemWidth(94*scale);
+      ImGui::SliderInt("Iterations", &settings.iterations, 5, 100, "%d", ImGuiSliderFlags_AlwaysClamp);
+    }
+    ImGui::Spacing();
+    ImGui::BeginDisabled(first >= last || std::none_of(methods.begin(), methods.end(), [](bool on) {return on;}));
+    if (ImGui::Button("Run mapping", {-1, 0})) Start(frames, name, ground);
+    Trace("run");
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+
+    if (preview_job.valid()) {
+      ImGui::TextDisabled("Aligning the two scans...");
+      ImGui::BeginDisabled(progress->cancel.load());
+      if (ImGui::Button("Cancel preview")) progress->cancel.store(true);
+      ImGui::EndDisabled();
+    } else if (Processing()) {
+      const auto done = progress->completed.load();
+      ImGui::ProgressBar(job_total ? static_cast<float>(done) / job_total : 0, {-1, 0});
+      ImGui::TextDisabled("%s %zu / %zu scans", route_job.valid() ? "Checked" :
+        apply_job.valid() ? "Rebuilding" : "Processed", done, job_total);
+      ImGui::BeginDisabled(progress->cancel.load());
+      if (ImGui::Button(progress->cancel.load() ? "Stopping..." : "Stop after scan")) progress->cancel.store(true);
+      ImGui::EndDisabled();
+    }
+    if (result && !Original().map.empty() && show_route) {
+      RouteControls();
+    } else if (result && !Original().map.empty()) {
+      ImGui::SeparatorText("Manual loop closure");
+      ImGui::BeginDisabled(Busy());
+      ImGui::SetNextItemWidth(106*scale);
+      bool changed = ImGui::InputInt("A  Anchor", &anchor);
+      ImGui::SetNextItemWidth(106*scale);
+      changed |= ImGui::InputInt("B  Revisit", &revisit);
+      if (ImGui::CollapsingHeader("Loop seed")) {
+        changed |= ImGui::Checkbox("Start at anchor pose", &seed_at_anchor);
+        ImGui::SetNextItemWidth(138*scale);
+        changed |= ImGui::DragFloat3("XYZ (m)", seed_shift.data(), .05f, -100.f, 100.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetNextItemWidth(94*scale);
+        changed |= ImGui::DragFloat("Yaw (deg)", &seed_yaw, .5f, -180.f, 180.f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+      }
+      if (changed) ClearPreview();
+      const bool valid_pair = CanPreview();
+      ImGui::BeginDisabled(!valid_pair);
+      if (ImGui::Button("Preview alignment", {-1, 0})) StartPreview();
+      Trace("preview");
+      ImGui::EndDisabled();
+      if (!valid_pair) ImGui::TextWrapped("Choose two accepted scans, with B later than A.");
+      if (preview) {
+        ImGui::BeginDisabled(!preview->can_apply);
+        ImGui::PushStyleColor(ImGuiCol_Button, ui::SelectionColor());
+        if (ImGui::Button("Apply and rebuild map", {-1, 0})) ApplyPreview();
+        Trace("apply");
+        ImGui::PopStyleColor();
+        ImGui::EndDisabled();
+        if (!preview->can_apply) ImGui::TextWrapped("Match quality is too low. Adjust the seed or choose a different scan.");
+      }
+      ImGui::EndDisabled();
+      if (Correction()) {
+        ImGui::BeginDisabled(Processing());
+        if (ImGui::Checkbox("Show corrected map", &show_corrected)) ClearRoute();
+        Trace("corrected");
+        ImGui::EndDisabled();
+        ImGui::TextDisabled("Applied loop: %d to %d", Correction()->anchor, Correction()->revisit);
+      }
+      ImGui::SeparatorText("Map layer");
+      ImGui::Checkbox("Obstacle points", &show_obstacles);
+      Trace("obstacle_layer");
+      if (show_obstacles) {
+        float mount = obstacle_layer.mount_height_m;
+        ImGui::TextDisabled("Sensor mount height (m)");
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::InputFloat("##MapMountHeight", &mount, .05f, .5f, "%.2f") && std::isfinite(mount)) {
+          obstacle_layer.mount_height_m = std::clamp(mount, 0.f, 20.f);
+          obstacle_source = nullptr;
+        }
+        ImGui::SetItemTooltip("Height of the LiDAR above the level floor at the start of this map.");
+        ImGui::TextDisabled("Height above ground (m)");
+        auto range = obstacle_layer.range;
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::DragFloatRange2("##MapObstacleHeight", &range.minimum_m,
+            &range.maximum_m, .02f, 0.f, 50.f, "Min %.2f", "Max %.2f", ImGuiSliderFlags_AlwaysClamp) && range.Valid()) {
+          obstacle_layer.range = range;
+          obstacle_source = nullptr;
+        }
+        if (!VisibleMap().empty()) ImGui::TextDisabled("%zu points  |  obstacles.pcd", VisibleMap().size());
+        else ImGui::TextDisabled("No points in this height range");
+      }
+      ImGui::SeparatorText("Export");
+      ImGui::BeginDisabled(Busy() || show_pair);
+      try {
+        if (ImGui::Button("Save PCD and trajectory", {-1, 0})) ChooseExportFolder();
+      } catch (const std::exception & e) {
+        error = e.what();
+      }
+      Trace("export");
+      ImGui::EndDisabled();
+      if (export_job.valid()) ImGui::TextDisabled("Saving...");
+    }
+    if (!message.empty()) ImGui::TextWrapped("%s", message.c_str());
+    if (!error.empty()) {
+      ImGui::PushStyleColor(ImGuiCol_Text, ui::ErrorColor());
+      ImGui::TextWrapped("%s", error.c_str());
+      ImGui::PopStyleColor();
+    }
+  }
+
+  void ViewControls(MapView & camera, const std::function<void()> & fit)
+  {
+    if (ImGui::Button(camera.top ? "Top view" : "3D view")) {
+      camera.top = !camera.top;
+      fit();
+    }
+    Trace("view_mode");
+    ImGui::SameLine();
+    if (ImGui::Button("Fit")) fit();
+  }
+
+  void PairResults(float scale)
+  {
+    ViewControls(pair_view, [&] {FitPair(pair_view, *preview);});
+    ImGui::SameLine();
+    ImGui::TextColored(AnchorColor(), "A  Anchor %d", anchor);
+    ImGui::SameLine();
+    ImGui::TextColored(RevisitColor(), "B  Revisit %d", revisit);
+    ImGui::Text("Revisit pose change   %.2f m   /   %.1f deg",
+      preview->translation_change_m, preview->rotation_change_deg);
+    DrawPair(pair_view, *preview, scale);
+  }
+
+  void RouteResults(float scale)
+  {
+    const auto & map = Displayed();
+    const auto * route = route_result && route_source.get()==&map ? &*route_result : nullptr;
+    if (route) {
+      ImGui::TextColored(RouteColor(t::Status::Clear), "%zu clear", route_counts[0]);
+      ImGui::SameLine();
+      ImGui::TextColored(RouteColor(t::Status::Collision), "%zu blocked", route_counts[1]);
+      ImGui::SameLine();
+      ImGui::TextColored(RouteColor(t::Status::Unknown), "%zu unobserved", route_counts[2]);
+      Trace("route_result");
+      ImGui::SetItemTooltip("Assessment at recorded poses using the current and recent scans.");
+    } else {
+      ImGui::TextDisabled("Set the robot dimensions and analyze the selected trajectory.");
+    }
+    ViewControls(route_view, [&] {FitRoute();});
+    const auto & scans = map.scans;
+    const int begin = static_cast<int>(scans.front().frame+1), end = static_cast<int>(scans.back().frame+1);
+    inspect = std::clamp(inspect, begin, end);
+    if (route) route_playback.Advance(scans, inspect, begin, end);
+    const int previous = inspect;
+    DrawMap(route_view, map, Original(), result->methods, map.map, false, 0, 0, inspect, scale, route);
+    if (!route) return;
+    if (inspect != previous) route_playback.playing = false;
+    route_playback.DrawButton(inspect, begin, end, "route_play", "route_pause");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(140*scale);
+    if (ImGui::SliderInt("Scan", &inspect, begin, end)) route_playback.playing = false;
+    if (route_counts[1] > 0) {
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Next blocked")) {
+        const auto blocked = [](const t::Sample & sample) {
+          return sample.status != t::Status::Clear && sample.status != t::Status::Unknown;
+        };
+        const auto start = route->samples.begin()+(inspect-begin)+1;
+        auto target = std::find_if(start, route->samples.end(), blocked);
+        if (target == route->samples.end()) target = std::find_if(route->samples.begin(), start, blocked);
+        inspect = static_cast<int>(target->frame+1);
+        route_playback.playing = false;
+      }
+    }
+    const auto & sample = route->samples[static_cast<std::size_t>(inspect-begin)];
+    ImGui::TextColored(RouteColor(sample.status), "%s", t::StatusName(sample.status));
+    if (sample.slope_deg && sample.step_m) {
+      ImGui::SameLine();
+      ImGui::TextDisabled("Slope %.1f deg  |  Step %.2f m", *sample.slope_deg, *sample.step_m);
+      if (sample.status == t::Status::Unknown) ImGui::TextDisabled("Body space observed %.0f%%", 100.f*sample.observed_fraction);
+    } else if (sample.status == t::Status::Unknown) {
+      ImGui::SameLine();
+      ImGui::TextDisabled("%s",sample.body ? "Ground support uncertain" : "No registered pose");
+    }
+  }
+
+  void Results(float scale)
+  {
+    ImGui::SeparatorText("Map and trajectory");
+    if (!result) {
+      ImGui::TextDisabled("Run mapping to compare maps and paths from the same scans.");
+      return;
+    }
+    ImGui::TextWrapped("%s", recording->name.empty() ? "Point cloud recording" : recording->name.c_str());
+    ImGui::BeginDisabled(Processing());
+    if (ImGui::BeginTable("Mapping results", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchSame)) {
+      ImGui::TableSetupColumn("Map");
+      ImGui::TableSetupColumn("Accepted");
+      ImGui::TableSetupColumn("Rejected");
+      ImGui::TableSetupColumn("P95 reg. ms");
+      ImGui::TableSetupColumn("Map points");
+      ImGui::TableHeadersRow();
+      for (std::size_t i = 0; i < result->methods.size(); ++i) {
+        const auto & method = result->methods[i];
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        ImGui::PushStyleColor(ImGuiCol_Text, MethodColor(method.method));
+        if (ImGui::Selectable(m::MethodName(method.method), selected == i, ImGuiSelectableFlags_SpanAllColumns) && selected != i) {
+          Select(i);
+        }
+        ImGui::PopStyleColor();
+        ImGui::TableSetColumnIndex(1); ImGui::Text("%zu", stats[i].accepted);
+        ImGui::TableSetColumnIndex(2); ImGui::Text("%zu", stats[i].rejected);
+        ImGui::TableSetColumnIndex(3);
+        if (stats[i].p95_ms) ImGui::Text("%.1f", *stats[i].p95_ms);
+        else ImGui::TextUnformatted("--");
+        ImGui::TableSetColumnIndex(4); ImGui::Text("%zu", method.map.size());
+      }
+      ImGui::EndTable();
+    }
+    ImGui::EndDisabled();
+    Trace("results");
+    if (Displayed().map.empty()) {
+      ImGui::TextDisabled("This method has no usable map.");
+      return;
+    }
+
+    if (ImGui::RadioButton("Map", !show_route)) {
+      show_route = false;
+      route_playback.playing = false;
+    }
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Route clearance", show_route)) {
+      show_route = true;
+      lidar_playback.playing = false;
+    }
+    Trace("route_view");
+    if (show_route) {
+      RouteResults(scale);
+      return;
+    }
+    if (preview) {
+      if (ImGui::Button(show_pair ? "Back to map" : "View alignment preview")) {
+        show_pair = !show_pair;
+        lidar_playback.playing = false;
+      }
+      Trace("toggle_pair");
+    }
+    if (show_pair) {
+      PairResults(scale);
+      return;
+    }
+    const auto & points = VisibleMap();
+    ViewControls(view, [&] {view.Fit(points.empty() ? Displayed().map : points);});
+    ImGui::SameLine();
+    ImGui::Checkbox("Compare paths", &compare);
+    ImGui::SameLine();
+    if (ImGui::Checkbox("LiDAR playback", &show_lidar)) lidar_playback.playing = false;
+    Trace("lidar_playback");
+    const auto & scans = Displayed().scans;
+    if (scans.empty()) return;
+    const int begin = static_cast<int>(scans.front().frame + 1), end = static_cast<int>(scans.back().frame + 1);
+    inspect = std::clamp(inspect, begin, end);
+    const PlaybackScan * playback = nullptr;
+    if (show_lidar) {
+      const auto & previous = scans[static_cast<std::size_t>(inspect-begin)];
+      if (!previous.pose || (MatchesPlaybackScan(previous) && !playback_scan.loading.valid())) {
+        lidar_playback.Advance(scans, inspect, begin, end);
+      }
+      playback = CurrentPlaybackScan(scans[static_cast<std::size_t>(inspect-begin)]);
+      ImGui::TextDisabled("%s", Displayed().loop_corrected ? "Fixed corrected map frame" : "Fixed odom frame");
+      if (playback && playback->overlay) Trace("lidar_overlay");
+    } else if (Displayed().loop_corrected) {
+      ImGui::TextDisabled("Gray: original path");
+    }
+    const int drawn_scan = inspect;
+    DrawMap(view, Displayed(), Original(), result->methods, points, compare, anchor, revisit, inspect, scale, nullptr,
+      playback && playback->overlay ? &*playback->overlay : nullptr);
+    if (inspect != drawn_scan) lidar_playback.playing = false;
+    if (Displayed().map_limit_reached) ImGui::TextWrapped("Map limited to 500,000 voxels. Increase the voxel size for longer recordings.");
+    if (show_lidar) {
+      lidar_playback.DrawButton(inspect, begin, end, "lidar_play", "lidar_pause");
+      ImGui::SameLine();
+    }
+    ImGui::SetNextItemWidth(150*scale);
+    if (ImGui::SliderInt("Inspect scan", &inspect, begin, end)) lidar_playback.playing = false;
+    ImGui::SetItemTooltip("You can also click the trajectory to pick a scan.");
+    const auto & scan = scans[static_cast<std::size_t>(inspect - begin)];
+    ImGui::SameLine();
+    ImGui::TextUnformatted(m::StatusName(scan.status));
+    if (show_lidar && scan.pose && inspect == drawn_scan) {
+      if (playback && !playback->error.empty()) ImGui::TextWrapped("%s", playback->error.c_str());
+      else if (!playback || !playback->overlay) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("Reading scan...");
+      }
+    }
+    if (scan.overlap && scan.inlier_rmse_m) {
+      ImGui::TextDisabled("Overlap %.0f%%  |  Inlier RMSE %.2f m", 100.f * *scan.overlap, *scan.inlier_rmse_m);
+    }
+    ImGui::BeginDisabled(Processing() || !scan.pose);
+    if (ImGui::SmallButton("Use as anchor A") && anchor != inspect) {
+      anchor = inspect;
+      ClearPreview();
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Use as revisit B") && revisit != inspect) {
+      revisit = inspect;
+      ClearPreview();
+    }
+    ImGui::EndDisabled();
+  }
+};
+
+MappingWorkspace::MappingWorkspace() : impl_(std::make_unique<Impl>()) {}
+MappingWorkspace::~MappingWorkspace() = default;
+
+void MappingWorkspace::Draw(bool & open, const std::vector<FrameHandle> & frames, const fs::path & source,
+  bool is_live, bool loading, float scale, const MappingGroundSettings & ground)
+{
+  impl_->Poll();
+  if (!open) {
+    impl_->lidar_playback.playing = false;
+    impl_->route_playback.playing = false;
+    return;
+  }
+  impl_->SetInput(frames, source);
+  const auto display = ImGui::GetIO().DisplaySize;
+  ImGui::SetNextWindowSize({std::min(1100.f*scale, display.x - 24), std::min(785.f*scale, display.y - 24)}, ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowSizeConstraints({std::min(590.f, display.x - 24), std::min(360.f, display.y - 24)},
+    {display.x - 24, display.y - 24});
+  if (ImGui::Begin("Mapping", &open, ImGuiWindowFlags_NoCollapse)) {
+    const float left = std::clamp(ImGui::GetContentRegionAvail().x * .29f, 185.f*scale, 273.f*scale);
+    if (ImGui::BeginChild("Mapping controls", {left, 0})) impl_->Controls(frames, is_live, loading, scale, ground);
+    ImGui::EndChild();
+    ImGui::SameLine();
+    if (ImGui::BeginChild("Mapping results panel", {0, 0})) impl_->Results(scale);
+    ImGui::EndChild();
+  }
+  ImGui::End();
+}
+}  // namespace lidar_viewer

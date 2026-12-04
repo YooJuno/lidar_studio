@@ -120,7 +120,7 @@ void RemoveGround(FrameData & frame, GeometryResult & output, const GeometryOpti
 {
   output.obstacles = frame.points.size();
   const bool learned = options.ground.mode == "terraseg";
-  if (!options.ground_enabled || (learned && !terraseg) || frame.points.empty()) {
+  if (!options.display.ground_enabled || (learned && !terraseg) || frame.points.empty()) {
     output.excluded_points = exclusions.CountRejected(frame.points);
     return;
   }
@@ -161,6 +161,14 @@ void RemoveGround(FrameData & frame, GeometryResult & output, const GeometryOpti
 }
 }  // namespace
 
+Vec3 SensorUp(const AlignmentOptions & options, const std::optional<FrameImuData> & imu)
+{
+  const auto leveling = options.imu_enabled ? ComputeImuLeveling(imu, options.imu_mount) : ImuLevelingResult{};
+  const auto resolved = ResolveDisplayAlignment(options.manual, options.imu_enabled, leveling);
+  const auto rotation = BuildTransform(resolved.effective).rotation;
+  return {rotation[6], rotation[7], rotation[8]};
+}
+
 void ApplyGlobalAlignment(FrameData & frame, float ground_offset)
 {
   if (frame.points.empty() || ground_offset == 0.0f) return;
@@ -171,9 +179,8 @@ void ApplyGlobalAlignment(FrameData & frame, float ground_offset)
   frame.ground_z -= ground_offset;
 }
 
-DisplayFrame BuildDisplayFrame(const std::shared_ptr<const FrameData> & processed, std::size_t obstacles,
-  const RoiCoordinateFrame & coordinates, const RoiSettings & display_roi,
-  bool ground_enabled, const algorithms::ClusteringParams & clustering)
+DisplayFrame BuildDisplayFrame(const std::shared_ptr<const FrameData> & processed, std::size_t non_ground,
+  const RoiCoordinateFrame & coordinates, const DisplayOptions & options)
 {
   const auto started = Clock::now();
   DisplayFrame result;
@@ -184,45 +191,79 @@ DisplayFrame BuildDisplayFrame(const std::shared_ptr<const FrameData> & processe
     result.elapsed_ms = Elapsed(started);
     return result;
   }
-  if (ground_enabled && clustering.enabled && obstacles) {
-    // Clustering sees the obstacle prefix before the visual crop.
+  const auto & points = processed->points;
+  non_ground = std::min(non_ground, points.size());
+  const auto & height = options.obstacle_height;
+  const float ground_z = height.GroundZ(coordinates.translation.z, options.expected_ground_z);
+  const auto in_height_band = [&](const KittiPoint & point) {
+    return !height.enabled || height.range.Contains(point.z - ground_z);
+  };
+  if ((options.ground_enabled || height.enabled) && options.clustering.enabled && non_ground) {
+    // Clustering consumes obstacle candidates before the visual crop.
     const auto clustering_started = Clock::now();
-    result.clusters = algorithms::RunClusteringPrefix(processed->points, obstacles, clustering);
+    if (height.enabled) {
+      std::vector<KittiPoint> candidates;
+      std::vector<std::size_t> indices;
+      candidates.reserve(non_ground);
+      indices.reserve(non_ground);
+      for (std::size_t i = 0; i < non_ground; ++i) {
+        if (in_height_band(points[i])) {
+          candidates.push_back(points[i]);
+          indices.push_back(i);
+        }
+      }
+      result.clusters = algorithms::RunClustering(candidates, options.clustering);
+      for (auto & cluster : result.clusters) {
+        for (auto & index : cluster.indices) index = indices[index];
+      }
+    } else {
+      result.clusters = algorithms::RunClusteringPrefix(points, non_ground, options.clustering);
+    }
     result.clustering_ms = Elapsed(clustering_started);
   }
   RoiSettings active_regions;
-  if (display_roi.enabled) {
-    for (const auto & box : display_roi.boxes) {
+  if (options.roi.enabled) {
+    for (const auto & box : options.roi.boxes) {
       if (box.enabled) active_regions.boxes.push_back(box);
     }
   }
-  std::size_t visible_obstacles = obstacles;
-  if (!active_regions.boxes.empty()) {
-    active_regions.enabled = true;
+  active_regions.enabled = !active_regions.boxes.empty();
+  if (active_regions.enabled || height.enabled) {
     FrameData frame;
     frame.frame_id = processed->frame_id;
     frame.imu = processed->imu;
+    frame.has_source_intensity = processed->has_source_intensity;
     frame.ground_z = processed->ground_z;
     frame.timestamp_ns = processed->timestamp_ns;
     frame.acquisition_timestamp_ns = processed->acquisition_timestamp_ns;
     frame.receipt_timestamp_ns = processed->receipt_timestamp_ns;
     const PreparedRoi display(active_regions, coordinates);
-    const auto & points = processed->points;
-    frame.points.reserve(std::min(points.size(), std::max<std::size_t>(8192, points.size()/2)));
-    visible_obstacles = 0;
-    for (std::size_t i = 0; i < points.size(); ++i) {
-      const auto & point = points[i];
-      if (!display.Contains({point.x, point.y, point.z})) continue;
-      frame.points.push_back(point);
-      if (i < obstacles) ++visible_obstacles;
+    frame.points.reserve(active_regions.enabled ? std::min(points.size(), std::max<std::size_t>(8192, points.size()/2)) :
+      points.size());
+    const auto append_if_visible = [&](const KittiPoint & point) {
+      if (!active_regions.enabled || display.Contains({point.x, point.y, point.z})) frame.points.push_back(point);
+    };
+    for (std::size_t i = 0; i < non_ground; ++i) {
+      if (in_height_band(points[i])) append_if_visible(points[i]);
     }
+    result.obstacle_points = frame.points.size();
+    // Keep out-of-band points in All points, without labeling them as ground.
+    if (height.enabled) {
+      for (std::size_t i = 0; i < non_ground; ++i) {
+        if (!in_height_band(points[i])) append_if_visible(points[i]);
+      }
+    }
+    const auto ground_begin = frame.points.size();
+    for (std::size_t i = non_ground; i < points.size(); ++i) append_if_visible(points[i]);
+    result.ground_points = frame.points.size() - ground_begin;
     RecomputeBounds(frame);
     result.frame = std::make_shared<const FrameData>(std::move(frame));
   } else {
     // The full display shares the classified points and their bounds.
     result.frame = processed;
+    result.obstacle_points = non_ground;
+    result.ground_points = points.size() - non_ground;
   }
-  result.ground_points = result.frame->points.size()-visible_obstacles;
   result.elapsed_ms = Elapsed(started);
   return result;
 }
@@ -250,6 +291,7 @@ GeometryResult ProcessFrame(const FrameData & source, const GeometryOptions & op
     output.obstacles = frame.points.size();
     output.processed = std::make_shared<const FrameData>(std::move(frame));
     output.display.frame = output.processed;
+    output.display.obstacle_points = output.obstacles;
     return output;
   }
 
@@ -273,8 +315,7 @@ GeometryResult ProcessFrame(const FrameData & source, const GeometryOptions & op
   RemoveGround(frame, output, options, exclusions, yaw, terraseg);
   RecomputeBounds(frame);
   output.processed = std::make_shared<const FrameData>(std::move(frame));
-  output.display = BuildDisplayFrame(output.processed, output.obstacles, output.coordinates, options.display_roi,
-    options.ground_enabled, options.clustering);
+  output.display = BuildDisplayFrame(output.processed, output.obstacles, output.coordinates, options.display);
   output.elapsed_ms = Elapsed(started);
   return output;
 }

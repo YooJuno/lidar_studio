@@ -3,6 +3,7 @@
 #include "lidar_viewer/algorithms/clustering.hpp"
 #include "lidar_viewer/algorithms/ground_removal.hpp"
 #include "lidar_viewer/display_alignment.hpp"
+#include "lidar_viewer/obstacle_height.hpp"
 #include "lidar_viewer/roi.hpp"
 
 #include <memory>
@@ -22,13 +23,21 @@ struct AlignmentOptions
   bool imu_enabled{false};
 };
 
+struct DisplayOptions
+{
+  RoiSettings roi;
+  algorithms::ClusteringParams clustering;
+  ObstacleHeightFilter obstacle_height;
+  float expected_ground_z{0};
+  bool ground_enabled{false};
+};
+
 struct GeometryOptions
 {
   AlignmentOptions alignment;
   algorithms::GroundRemovalParams ground;
-  algorithms::ClusteringParams clustering;
-  RoiSettings exclusions, display_roi;
-  bool ground_enabled{false};
+  RoiSettings exclusions;
+  DisplayOptions display;
 };
 
 struct DetectorFrame
@@ -41,7 +50,7 @@ struct DisplayFrame
 {
   std::shared_ptr<const FrameData> frame;
   std::vector<algorithms::Cluster> clusters;
-  std::size_t ground_points{0};
+  std::size_t ground_points{0}, obstacle_points{0};
   std::optional<double> clustering_ms;
   double elapsed_ms{0};
 };
@@ -60,9 +69,9 @@ struct GeometryResult
 };
 
 void ApplyGlobalAlignment(FrameData & frame, float ground_offset);
-DisplayFrame BuildDisplayFrame(const std::shared_ptr<const FrameData> & processed, std::size_t obstacles,
-  const RoiCoordinateFrame & coordinates, const RoiSettings & display_roi,
-  bool ground_enabled, const algorithms::ClusteringParams & clustering);
+Vec3 SensorUp(const AlignmentOptions & options, const std::optional<FrameImuData> & imu);
+DisplayFrame BuildDisplayFrame(const std::shared_ptr<const FrameData> & processed, std::size_t non_ground,
+  const RoiCoordinateFrame & coordinates, const DisplayOptions & options);
 DetectorFrame BuildDetectorFrame(const FrameData & source, const AlignmentOptions & options);
 
 // The source is already translated by the dataset floor offset. Keep it in

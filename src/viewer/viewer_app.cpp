@@ -39,6 +39,7 @@
 #include "lidar_viewer/dataset_curation.hpp"
 #include "lidar_viewer/training_ui.hpp"
 #include "lidar_viewer/benchmark_ui.hpp"
+#include "lidar_viewer/mapping_ui.hpp"
 #include "render/panorama_render_cache.hpp"
 #include "camera.hpp"
 #include "frame_processing.hpp"
@@ -356,8 +357,9 @@ struct ViewerState
   std::string ui_error;
   std::string frame_load_error;
   bool ground_removal_enabled{false};
+  lidar_viewer::ObstacleHeightFilter obstacle_height;
   GroundView ground_view{GroundView::All};
-  std::size_t ground_removed_count{0};
+  std::size_t ground_removed_count{0}, visible_obstacles{0};
   double playback_fps{8.0};
   std::optional<double> input_fps_estimate;
   double current_playback_fps{0.0};
@@ -401,7 +403,9 @@ struct ViewerState
   std::optional<std::size_t> dataset_list_index;
   std::unique_ptr<lidar_viewer::TrainingWorkspace> training_workspace;
   std::unique_ptr<lidar_viewer::BenchmarkWorkspace> benchmark_workspace;
+  std::unique_ptr<lidar_viewer::MappingWorkspace> mapping_workspace;
   bool open_benchmark{false};
+  bool open_mapping{false};
   bool export_folder_loaded{false};
   bool export_aligned{false};
   int export_scope{0},export_first{1},export_last{1},export_stride{1};
@@ -589,7 +593,7 @@ VisiblePointRange VisiblePoints(const ViewerState & state)
   const auto total=state.DisplayedFrame().points.size(),ground=std::min(total,state.ground_removed_count);
   switch (state.ground_view) {
     case ViewerState::GroundView::Ground:return {total-ground,ground};
-    case ViewerState::GroundView::Obstacles:return {0,total-ground};
+    case ViewerState::GroundView::Obstacles:return {0,std::min(total-ground,state.visible_obstacles)};
     case ViewerState::GroundView::All:return {0,total};
   }
   return {0,total};
@@ -1207,6 +1211,7 @@ void StoreDisplayResult(ViewerState & state, frames::DisplayFrame result)
     state.clustering_average.Add(*result.clustering_ms);
   }
   state.ground_removed_count = result.ground_points;
+  state.visible_obstacles = result.obstacle_points;
   state.display_frame = std::move(result.frame);
   state.clusters = std::move(result.clusters);
   state.roi_ms = result.elapsed_ms;
@@ -1237,21 +1242,30 @@ frames::AlignmentOptions AlignmentFor(const ViewerState & state, float ground_of
   return {state.calibration, state.imu_mount, ground_offset, state.imu_level_enabled};
 }
 
+frames::DisplayOptions DisplayOptionsFor(const ViewerState & state)
+{
+  return {state.display_roi, state.algorithm_config.clustering, state.obstacle_height,
+    state.algorithm_config.ground_removal.gseg3d_ground_height_m, state.ground_removal_enabled};
+}
+
+float InferredMountHeight(const ViewerState & state)
+{
+  return std::max(0.f, state.roi_frame.translation.z - state.algorithm_config.ground_removal.gseg3d_ground_height_m);
+}
+
 frames::GeometryOptions GeometryOptionsFor(const ViewerState & state, float ground_offset,
   const lidar_viewer::RoiSettings & exclusions)
 {
   auto ground = state.algorithm_config.ground_removal;
   ground.sequence_id = state.ground_sequence;
-  return {AlignmentFor(state, ground_offset), std::move(ground), state.algorithm_config.clustering,
-    exclusions, state.display_roi, state.ground_removal_enabled};
+  return {AlignmentFor(state, ground_offset), std::move(ground), exclusions, DisplayOptionsFor(state)};
 }
 
 void ApplyRoiResult(ViewerState & state)
 {
   state.clustering_stage_ms.reset();
   StoreDisplayResult(state, frames::BuildDisplayFrame(state.processed_frame,
-    state.processed_obstacles, state.roi_frame, state.display_roi,
-    state.ground_removal_enabled, state.algorithm_config.clustering));
+    state.processed_obstacles, state.roi_frame, DisplayOptionsFor(state)));
   RebuildRoiGeometry(state);
   FilterDetections(state);
   state.frame_dirty = true;
@@ -1290,6 +1304,7 @@ void ApplyCalibration(ViewerState & state, const FrameData * source = nullptr,
     state.display_frame = std::make_shared<const FrameData>(std::move(sample));
     state.processed_frame = state.display_frame;
     state.processed_obstacles = raw.points.size();
+    state.visible_obstacles = raw.points.size();
     state.ground_removed_count = 0;
     state.ground_view = ViewerState::GroundView::All;
     state.roi_frame = {};
@@ -1362,7 +1377,7 @@ void QueueGeometry(ViewerState & state, FrameData base, std::optional<std::size_
       auto & result = work.result;
       if (roi_only) {
         result.display = frames::BuildDisplayFrame(result.processed, result.obstacles,
-          result.coordinates, options.display_roi, options.ground_enabled, options.clustering);
+          result.coordinates, options.display);
         if (update_detector) result.detector = frames::BuildDetectorFrame(work.base_frame, options.alignment);
       } else {
         auto processed = frames::ProcessFrame(work.base_frame, options, update_detector && detector_enabled, terraseg.get());
@@ -1580,12 +1595,11 @@ bool CompleteGeometry(ViewerState & state)
           (state.geometry_updates_detector || !state.detector_input) && !work.result.detector.points;
         state.geometry_updates_detector |= prepare_detector;
         state.geometry_future = state.geometry_worker->Submit(
-          [work=std::move(work), display_roi=state.display_roi, clustering=state.algorithm_config.clustering,
-           ground_enabled=state.ground_removal_enabled, alignment=AlignmentFor(state, state.global_ground_offset),
-           prepare_detector]() mutable {
+          [work=std::move(work), options=DisplayOptionsFor(state),
+           alignment=AlignmentFor(state, state.global_ground_offset), prepare_detector]() mutable {
             auto & result = work.result;
             result.display = frames::BuildDisplayFrame(result.processed, result.obstacles,
-              result.coordinates, display_roi, ground_enabled, clustering);
+              result.coordinates, options);
             if (prepare_detector) result.detector = frames::BuildDetectorFrame(work.base_frame, alignment);
             return std::move(work);
           });
@@ -1846,6 +1860,7 @@ void OpenBagSource(ViewerState & state, std::size_t index, bool reload = false)
       staged.calibration = state.calibration;
       staged.algorithm_config = state.algorithm_config;
       staged.ground_removal_enabled = state.ground_removal_enabled;
+      staged.obstacle_height = state.obstacle_height;
       staged.ground_view=state.ground_view;
       staged.imu_level_enabled = state.imu_level_enabled;
       staged.imu_mount = state.imu_mount;
@@ -2080,7 +2095,8 @@ void ClearDeletedExampleInput(ViewerState & state,const fs::path & directory)
     state.frame_cache.clear();state.frame_cache_order.clear();state.frames.clear();state.file_groups.clear();
     state.base_frame={};state.display_frame={};state.processed_frame={};state.processed_obstacles=0;state.frame_dirty=true;
     state.is_playing=false;state.timeline_dragging=false;state.current_index=0;state.current_file_group=0;state.seek_draft=0;
-    state.ground_removed_count=0;state.exclusion_removed_count=0;state.ground_stage_ms.reset();state.clustering_stage_ms.reset();
+    state.ground_removed_count=0;state.visible_obstacles=0;state.exclusion_removed_count=0;
+    state.ground_stage_ms.reset();state.clustering_stage_ms.reset();
     state.ground_average.Reset();state.object_average.Reset();state.clustering_average.Reset();
     state.clusters.clear();state.detections.clear();state.detector_input.reset();
     InvalidateDetectorFrame(state);
@@ -2205,6 +2221,7 @@ void CompleteBagLoad(ViewerState & state)
       state.roi_purpose=staged.roi_purpose;
     }
     state.ground_removed_count = staged.ground_removed_count;
+    state.visible_obstacles = staged.visible_obstacles;
     state.clusters = std::move(staged.clusters);
     state.detections = std::move(staged.detections);
     state.cluster_boxes.batches = std::move(staged.cluster_boxes.batches);
@@ -2227,6 +2244,7 @@ void CompleteBagLoad(ViewerState & state)
       state.object_method=staged.object_method;
       state.tracking_params=staged.tracking_params;
       state.ground_removal_enabled = staged.ground_removal_enabled;
+      state.obstacle_height = staged.obstacle_height;
       state.ground_view=staged.ground_view;
       state.camera = staged.camera;
       if(!state.camera.has_saved_view && !state.frames.empty() && state.frames.front().dataset_sample &&
@@ -2402,7 +2420,7 @@ void ConnectLive(ViewerState & state)
   state.roi_renderer.vertices.clear(); state.roi_renderer.dirty = true;
   state.global_ground_offset = 0; state.alignment_initialized = true;
   state.current_index = 0; state.current_file_group = 0; state.seek_draft = 0;
-  state.is_playing = false; state.timeline_dragging = false; state.ground_removed_count = 0;
+  state.is_playing = false; state.timeline_dragging = false; state.ground_removed_count = 0; state.visible_obstacles = 0;
   state.live_mode = true; state.live_paused = false; state.live_has_frame = false; state.live_display_sequence = 0;
   state.live_stats = {};
   RefreshLiveStats(state);
@@ -2635,6 +2653,13 @@ void SaveSettings(ViewerState & state)
   out << "camera_2d_valid=" << (camera_snapshot.saved_2d_view.valid ? 1 : 0) << '\n';
   out << "ground_removal_enabled=" << (state.ground_removal_enabled ? 1 : 0) << '\n';
   out << "ground_view=" << GroundViewKey(state.ground_view) << '\n';
+  out << "obstacle_height_enabled=" << state.obstacle_height.enabled << '\n';
+  out << "obstacle_min_height_m=" << state.obstacle_height.range.minimum_m << '\n';
+  out << "obstacle_max_height_m=" << state.obstacle_height.range.maximum_m << '\n';
+  out << "obstacle_sensor_mount_m=";
+  if (state.obstacle_height.sensor_mount_m) out << *state.obstacle_height.sensor_mount_m;
+  else out << "auto";
+  out << '\n';
   out << "clustering_enabled=" << (state.algorithm_config.clustering.enabled ? 1 : 0) << '\n';
   out << "clustering_mode=" << state.algorithm_config.clustering.mode << '\n';
   out << "clustering_tolerance_m=" << state.algorithm_config.clustering.tolerance_m << '\n';
@@ -2683,6 +2708,7 @@ void LoadSettingsFile(ViewerState & state, const fs::path & path)
   using lidar_viewer::settings::ParseStrictInt;
   float height_min = state.height_color_min;
   float height_max = state.height_color_max;
+  auto obstacle_range = state.obstacle_height.range;
   std::size_t line_number = 0;
   std::string line;
   std::string settings_text;
@@ -2840,6 +2866,15 @@ void LoadSettingsFile(ViewerState & state, const fs::path & path)
         else if (value=="ground") state.ground_view=ViewerState::GroundView::Ground;
         else if (value=="obstacles") state.ground_view=ViewerState::GroundView::Obstacles;
         else throw std::invalid_argument("Unknown ground display mode");
+      } else if (key=="obstacle_height_enabled") {
+        state.obstacle_height.enabled = ParseStrictInt(value) != 0;
+      } else if (key=="obstacle_min_height_m") {
+        obstacle_range.minimum_m = std::clamp(ParseFiniteFloat(value),0.f,50.f);
+      } else if (key=="obstacle_max_height_m") {
+        obstacle_range.maximum_m = std::clamp(ParseFiniteFloat(value),0.f,50.f);
+      } else if (key=="obstacle_sensor_mount_m") {
+        if (value=="auto") state.obstacle_height.sensor_mount_m.reset();
+        else state.obstacle_height.sensor_mount_m = std::clamp(ParseFiniteFloat(value),0.f,20.f);
       } else if (key == "clustering_enabled") {
         state.algorithm_config.clustering.enabled = (ParseStrictInt(value) != 0);
       } else if (key == "clustering_mode") {
@@ -2914,6 +2949,8 @@ void LoadSettingsFile(ViewerState & state, const fs::path & path)
   } else {
     std::cerr << "Ignoring invalid height color range in " << path << '\n';
   }
+  if (obstacle_range.Valid()) state.obstacle_height.range = obstacle_range;
+  else std::cerr << "Ignoring invalid obstacle height range in " << path << '\n';
   if (in.bad()) {
     std::cerr << "Failed to completely read settings file " << path << '\n';
   }
@@ -2940,6 +2977,7 @@ void LoadSettings(ViewerState & state)
   }
   state.display_roi={};state.selected_display_roi=0;state.display_roi_pending=false;
   state.detector_model_loaded=false;
+  state.obstacle_height={};
   state.ground_view=ViewerState::GroundView::All;
 #ifdef LIDAR_VIEWER_USER_SETTINGS
   LoadSettingsFile(state,lidar_viewer::ProjectResourcePath(kProfilesDir)/(state.dataset_profile+".cfg"));
@@ -2965,7 +3003,10 @@ void LoadSettings(ViewerState & state)
   state.applied_exclusions=state.roi;
   if (state.app_settings_loaded) state.ui_scale=app_scale;
   if (state.detector_cli_override) state.algorithm_config.detection.enabled=true;
-  if (state.ground_view!=ViewerState::GroundView::All) state.ground_removal_enabled=true;
+  if (state.ground_view==ViewerState::GroundView::Ground ||
+      (state.ground_view==ViewerState::GroundView::Obstacles && !state.obstacle_height.enabled)) {
+    state.ground_removal_enabled=true;
+  }
 }
 
 
@@ -3399,6 +3440,7 @@ void KeyCallback(GLFWwindow * window, int key, int, int action, int mods)
       return;
     }
     if (key==GLFW_KEY_ESCAPE && state->input_load) {state->input_load->Cancel();return;}
+    if (key==GLFW_KEY_ESCAPE && studio.open_mapping) {studio.open_mapping=false;return;}
     if(key==GLFW_KEY_ESCAPE && state->studio_parent) {state->studio_parent->review_active=false;return;}
     if(key==GLFW_KEY_F && state->review_window) {state->fit_view_requested=true;return;}
     if (state->loading_bag_source) return;
@@ -5119,6 +5161,11 @@ void BuildViewerHeader(ViewerState & state, ViewerState & studio, bool dataset_i
   if (action("##PointsWorkspace", UiIcon::Eye, "Samples", state.review_window, true) && !state.review_window)
     state.open_point_review = true;
   TraceUi("open_dataset");Tip("Review point cloud samples and labels.");
+  if (!state.review_window) {
+    ImGui::SameLine();
+    if (action("##Mapping", UiIcon::Box, "Mapping", studio.open_mapping, true)) studio.open_mapping = true;
+    TraceUi("open_mapping");Tip("Compare offline registration, trajectories and accumulated maps.");
+  }
   ImGui::SameLine();
   if (action("##Training", UiIcon::Play, "Train", studio.open_training, true))
     studio.open_training = true;
@@ -5869,7 +5916,9 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
       if (ImGui::Checkbox("Classify ground", &state.ground_removal_enabled)) {
         reprocess=true;
         if (!state.ground_removal_enabled) {
-          state.ground_view=ViewerState::GroundView::All;
+          if (!state.obstacle_height.enabled || state.ground_view==ViewerState::GroundView::Ground) {
+            state.ground_view=ViewerState::GroundView::All;
+          }
           ReleaseTerraSeg(state);
         }
       }
@@ -5878,12 +5927,45 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
       int ground_view=static_cast<int>(state.ground_view);
       if (ImGui::Combo("##GroundView",&ground_view,"All points\0Ground only\0Obstacles only\0")) {
         state.ground_view=static_cast<ViewerState::GroundView>(ground_view);
-        if (state.ground_view!=ViewerState::GroundView::All && !state.ground_removal_enabled) {
+        if (!state.ground_removal_enabled && (state.ground_view==ViewerState::GroundView::Ground ||
+            (state.ground_view==ViewerState::GroundView::Obstacles && !state.obstacle_height.enabled))) {
           state.ground_removal_enabled=true;reprocess=true;
         }
       }
       TraceUi("ground_display");
       Tip("Display classified points only. ROI remains active. Switching views reuses the existing result and keeps playback running.");
+      auto & height = state.obstacle_height;
+      if (ImGui::Checkbox("Filter obstacle height", &height.enabled)) {
+        refresh_objects = true;
+        if (height.enabled) state.ground_view=ViewerState::GroundView::Obstacles;
+        else if (!state.ground_removal_enabled) state.ground_view=ViewerState::GroundView::All;
+      }
+      TraceUi("obstacle_height_enabled");
+      if (height.enabled) {
+        float mount = height.sensor_mount_m.value_or(InferredMountHeight(state));
+        ImGui::TextDisabled("Sensor mount height (m)");
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::InputFloat("##ObstacleMountHeight", &mount, .05f, .5f, "%.2f") && std::isfinite(mount)) {
+          height.sensor_mount_m = std::clamp(mount, 0.f, 20.f);
+          refresh_objects = true;
+        }
+        TraceUi("obstacle_sensor_mount");
+        Tip("Height from the LiDAR origin to a level floor. The default follows Align and Expected ground Z.");
+        if (height.sensor_mount_m && ImGui::SmallButton("Use expected ground Z")) {
+          height.sensor_mount_m.reset();
+          refresh_objects = true;
+        }
+        ImGui::TextDisabled("Height above ground (m)");
+        auto range = height.range;
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::DragFloatRange2("##ObstacleHeightRange", &range.minimum_m, &range.maximum_m,
+            .02f, 0.f, 50.f, "Min %.2f", "Max %.2f", ImGuiSliderFlags_AlwaysClamp) && range.Valid()) {
+          height.range = range;
+          refresh_objects = true;
+        }
+        TraceUi("obstacle_height_range");
+        Metric("Obstacle candidates", CountText(state.visible_obstacles));
+      }
       ImGui::TextDisabled("Method");
       const char * modes[] = {"fast_grid", "gseg3d", "patchworkpp", "fugseg", "grid", "ransac", "patchwork_classic", "terraseg", "linefit"};
       const char * labels[] = {"Fast grid", "GSeg3D", "Patchwork++", "FugSeg", "Grid", "RANSAC", "Patchwork (classic)", "TerraSeg Small", "LineFit"};
@@ -6413,7 +6495,8 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
       }
       ImGui::TableSetColumnIndex(1);
       const char * label=state.algorithm_config.detection.enabled ? "Objects" : "Clusters";
-      const bool active=state.algorithm_config.detection.enabled || (state.ground_removal_enabled && state.algorithm_config.clustering.enabled);
+      const bool active=state.algorithm_config.detection.enabled ||
+        ((state.ground_removal_enabled || state.obstacle_height.enabled) && state.algorithm_config.clustering.enabled);
       if(!active) ImGui::TextDisabled("Objects off");
       else if(state.status_object_average_ms<0) ImGui::TextDisabled("%s avg --",label);
       else ImGui::TextDisabled("%s avg %.3f s",label,state.status_object_average_ms*.001);
@@ -6507,7 +6590,9 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
       const bool all_skipped=state.exclusion_removed_count==state.base_frame.points.size();
       ImGui::TextUnformatted(ground_only ?
         "No ground points to show" : "No obstacle points to show");
-      ImGui::TextWrapped("%s",all_skipped ? "The applied ROI skips all points during ground detection." :
+      ImGui::TextWrapped("%s",!ground_only && state.obstacle_height.enabled ?
+        "Check the sensor mounting height and the obstacle height range in Ground." :
+        all_skipped ? "The applied ROI skips all points during ground detection." :
         ground_only && state.algorithm_config.ground_removal.mode=="gseg3d" ?
         "In Ground, set Expected ground Z to the floor height after Align." :
         "Check ground settings or show both classes.");
@@ -6525,6 +6610,13 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
   if(studio.training_workspace) studio.training_workspace->Draw(studio.open_training,CurrentDatasetRoot(state),s);
   if (studio.open_benchmark && !studio.benchmark_workspace) studio.benchmark_workspace=std::make_unique<lidar_viewer::BenchmarkWorkspace>();
   if (studio.benchmark_workspace) studio.benchmark_workspace->Draw(studio.open_benchmark,s);
+  if (studio.open_mapping && !studio.mapping_workspace) studio.mapping_workspace=std::make_unique<lidar_viewer::MappingWorkspace>();
+  if (studio.mapping_workspace) {
+    studio.mapping_workspace->Draw(studio.open_mapping, studio.frames, studio.loaded_source_path,
+      studio.live_mode, studio.loading_bag_source.has_value(), s,
+      {studio.calibration, studio.imu_mount, studio.obstacle_height.sensor_mount_m.value_or(InferredMountHeight(studio)),
+       studio.obstacle_height.range, studio.imu_level_enabled, studio.obstacle_height.enabled});
+  }
   if (has_input && state.imu_level_enabled && !panorama) {
     const bool applied = state.imu_level_result.applied;
     const bool estimated = state.base_frame.imu &&
@@ -7267,7 +7359,7 @@ int RunViewer(int argc, char ** argv)
                 << " / " << state.ProcessedFrame().points.size() << " points\n";
       std::cout << "Display: " << GroundViewKey(state.ground_view) << " | visible " << VisiblePoints(state).count
                 << " | ground " << state.ground_removed_count << " | obstacles "
-                << state.DisplayedFrame().points.size()-std::min(state.DisplayedFrame().points.size(),state.ground_removed_count)
+                << state.visible_obstacles
                 << " | ground passes " << state.ground_passes << '\n';
       std::cout << "Ground ROI: skipped " << state.exclusion_removed_count << " | input "
                 << state.base_frame.points.size()-state.exclusion_removed_count << " | detector input "
