@@ -2210,15 +2210,26 @@ void CompleteBagLoad(ViewerState & state)
     auto result = state.bag_load_future.get();
     if (state.input_load) state.input_load->CheckCancelled();
     if (!result.topic_options.empty()) {
+      const auto & path = state.bag_sources[selected].path;
+      const auto * active = !state.frames.empty() && state.loaded_source_path==path &&
+        state.frames.front().format==InputFormat::Ros2Bag ? &state.frames.front() : nullptr;
+      const auto preferred_topic = active ? active->bag_topic : state.bag_topic.empty() ? "/b2/points" : state.bag_topic;
       const auto preferred = std::find_if(result.topic_options.begin(),result.topic_options.end(),
-        [&](const auto & topic) {return topic.name == (state.bag_topic.empty() ? "/b2/points" : state.bag_topic);});
-      const auto reference = preferred == result.topic_options.end() ? 0 :
+        [&](const auto & topic) {return topic.name == preferred_topic;});
+      const bool has_preferred = preferred != result.topic_options.end();
+      const auto reference = !has_preferred ? 0 :
         static_cast<std::size_t>(preferred-result.topic_options.begin());
-      state.bag_topic_choice = ViewerState::BagTopicChoice{state.bag_sources[selected].path,
+      state.bag_topic_choice = ViewerState::BagTopicChoice{path,
         std::move(result.topic_options),{},reference,state.input_load_autoplay};
       auto & choice = *state.bag_topic_choice;
       choice.selected.resize(choice.topics.size());
       choice.selected[reference] = true;
+      if (active && has_preferred && active->bag_fusion) {
+        const auto & topics = *active->bag_fusion->topics;
+        for (std::size_t i = 0; i < choice.topics.size(); ++i) {
+          choice.selected[i] = std::find(topics.begin(),topics.end(),choice.topics[i].name)!=topics.end();
+        }
+      }
       state.loading_bag_source.reset();
       state.input_load.reset();
       state.is_playing = state.input_load_previous_playing && !state.frames.empty();
@@ -4190,7 +4201,15 @@ void BuildBagTopicChoice(ViewerState & state, float scale)
   if (!ImGui::BeginPopupModal(window,nullptr,ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
   ImGui::TextWrapped("%s",FileDisplayName(choice.path).c_str());
   ImGui::Spacing();
-  const float height = std::min(7.f,static_cast<float>(choice.topics.size()))*ImGui::GetFrameHeightWithSpacing()+8*scale;
+  if (choice.topics.size()>1) {
+    if (ImGui::SmallButton("Select all")) std::fill(choice.selected.begin(),choice.selected.end(),true);
+    TraceUi("bag_topics_all");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Clear selection")) std::fill(choice.selected.begin(),choice.selected.end(),false);
+    TraceUi("bag_topics_clear");
+  }
+  const float height = std::min(static_cast<float>(choice.topics.size())*ImGui::GetFrameHeightWithSpacing() +
+    2*ImGui::GetStyle().WindowPadding.y, ImGui::GetIO().DisplaySize.y*.4f);
   if (ImGui::BeginChild("Point-cloud topics",{0,height},ImGuiChildFlags_Borders)) {
     for (std::size_t i = 0; i < choice.topics.size(); ++i) {
       const auto & topic = choice.topics[i];
@@ -4205,8 +4224,9 @@ void BuildBagTopicChoice(ViewerState & state, float scale)
   }
   ImGui::EndChild();
   const auto first = std::find(choice.selected.begin(),choice.selected.end(),true);
-  const auto count = std::count(choice.selected.begin(),choice.selected.end(),true);
+  const auto count = static_cast<std::size_t>(std::count(choice.selected.begin(),choice.selected.end(),true));
   if (count && !choice.selected[choice.reference]) choice.reference=static_cast<std::size_t>(first-choice.selected.begin());
+  ImGui::TextDisabled("%zu of %zu topics selected",count,choice.topics.size());
   if (count > 1) {
     ImGui::TextDisabled("Reference LiDAR");
     ImGui::SetNextItemWidth(-1);
@@ -6591,16 +6611,18 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
       if (handle.format == InputFormat::Ros2Bag) {
         ImGui::SameLine();
         if (const auto & fusion = handle.bag_fusion) {
-          const auto total = 1+fusion->aligned.size()+fusion->missing_tf+fusion->unpaired;
-          ImGui::TextColored(fusion->missing_tf || fusion->unpaired ? ui::WarningColor() : ui::SuccessColor(),
-            "%zu/%zu LiDARs | %s",fusion->aligned.size()+1,total,handle.bag_topic.c_str());
-          TraceUi(fusion->missing_tf || fusion->unpaired ? "bag_lidars_partial" : "bag_lidars_aligned");
+          const bool complete = fusion->unavailable.empty();
+          ImGui::TextColored(complete ? ui::SuccessColor() : ui::WarningColor(),
+            "%zu/%zu topics | %s",fusion->aligned.size()+1,fusion->topics->size(),handle.bag_topic.c_str());
+          TraceUi(complete ? "bag_lidars_aligned" : "bag_lidars_partial");
           if (ImGui::BeginItemTooltip()) {
             ImGui::Text("Reference  %s",handle.bag_topic.c_str());
             if (!state.base_frame.frame_id.empty()) ImGui::Text("Target frame  %s",state.base_frame.frame_id.c_str());
             for (const auto & part : fusion->aligned) ImGui::Text("Aligned  %s",part.handle.bag_topic.c_str());
-            if (fusion->missing_tf) ImGui::Text("%zu missing TF",fusion->missing_tf);
-            if (fusion->unpaired) ImGui::Text("%zu without a scan within 50 ms",fusion->unpaired);
+            for (const auto & part : fusion->unavailable) {
+              ImGui::Text("%s  %s",(*fusion->topics)[part.topic_index].c_str(),
+                part.reason == lidar_viewer::BagScanFusion::Reason::MissingTf ? "missing TF" : "no scan within 50 ms");
+            }
             ImGui::EndTooltip();
           }
         } else {

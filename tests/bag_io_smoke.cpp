@@ -473,6 +473,13 @@ void TestStorage(const std::string & storage_id)
       auto missing_tf = right;
       missing_tf.header.frame_id = "unlinked";
       writer.write(missing_tf, "/unlinked/cloud", rclcpp::Time(2000000));
+      auto side = first;
+      side.header.stamp = second.header.stamp;
+      side.header.frame_id = "fixture_side";
+      writer.write(side, "/side/cloud", rclcpp::Time(2000000));
+      auto roof = side;
+      roof.header.frame_id = "fixture_roof";
+      writer.write(roof, "/roof/cloud", rclcpp::Time(2000000));
       writer.write(second, "/b2/points", rclcpp::Time(3000000));
       WriteLivox(writer, LivoxRecord({{3, 4, 5, 200}}), 2500000);
       sensor_msgs::msg::Imu imu;
@@ -502,6 +509,15 @@ void TestStorage(const std::string & storage_id)
       transform.child_frame_id = "fixture_hinge";
       transform.transform.translation.x=10;
       transforms.transforms.push_back(transform);
+      transform.child_frame_id = "fixture_side";
+      transform.transform.translation.x=-1;
+      transform.transform.translation.y=1;
+      transforms.transforms.push_back(transform);
+      transform.child_frame_id = "fixture_roof";
+      transform.transform.translation.x=0;
+      transform.transform.translation.y=0;
+      transform.transform.translation.z=2;
+      transforms.transforms.push_back(transform);
       writer.write(transforms, "/tf_static", rclcpp::Time(500000));
       transforms.transforms.clear();
       transform.header.frame_id="fixture_hinge";
@@ -509,6 +525,7 @@ void TestStorage(const std::string & storage_id)
       transform.header.stamp.sec=22;
       transform.header.stamp.nanosec=200000000;
       transform.transform.translation.x=0;
+      transform.transform.translation.z=0;
       transform.transform.rotation.z=std::sqrt(.5);
       transform.transform.rotation.w=std::sqrt(.5);
       transforms.transforms.push_back(transform);
@@ -576,23 +593,38 @@ void TestStorage(const std::string & storage_id)
     Check(ResolveBagFrames(folder / "metadata.yaml", "/another/cloud").size() == 1,
       "Explicit topic/metadata.yaml selection failed");
     const auto options = ReadBagPointTopics(folder);
-    Check(options.size()==4 && options.front().name=="/another/cloud",
+    Check(options.size()==6 && options.front().name=="/another/cloud",
       "Recording topics were not available for the picker");
     const auto single = ResolveBagFusion(folder,{"/another/cloud"});
     Check(single.size()==1 && LoadBagFrame(single.front()).frame_id=="fixture_right", "Picker changed single-topic playback");
 #ifdef LIDAR_VIEWER_HAS_STATIC_TF
-    const auto fused = ResolveBagFusion(folder,{"/b2/points","/another/cloud","/unlinked/cloud"});
-    Check(fused.size()==3 && fused[0].bag_fusion->unpaired==2 &&
-      fused[1].bag_fusion->aligned.size()==1 && fused[1].bag_fusion->missing_tf==1 &&
-      fused[2].bag_fusion->unpaired==2, "Multi-LiDAR pairing used a missing TF or reused a secondary frame");
+    const std::vector<std::string> selected{"/b2/points","/another/cloud","/side/cloud","/roof/cloud","/unlinked/cloud"};
+    const auto fused = ResolveBagFusion(folder,selected);
+    using Reason = lidar_viewer::BagScanFusion::Reason;
+    Check(fused.size()==3 && fused[0].bag_fusion->unavailable.size()==4 &&
+      fused[0].bag_fusion->unavailable.front().reason==Reason::NoPairedScan &&
+      fused[1].bag_fusion->aligned.size()==3 && fused[1].bag_fusion->unavailable.size()==1 &&
+      fused[2].bag_fusion->unavailable.size()==4, "Multi-LiDAR pairing used a missing TF or reused a secondary frame");
+    const auto & missing = fused[1].bag_fusion->unavailable.front();
+    Check(missing.reason==Reason::MissingTf &&
+      (*fused[1].bag_fusion->topics)[missing.topic_index]=="/unlinked/cloud",
+      "Unavailable topic was not reported individually");
     const auto composite = LoadBagFrame(fused[1],true,true);
-    Check(composite.frame_id=="pandar_xt32" && composite.points.size()==2 &&
-      composite.source_intensities && composite.source_intensities->size()==2,
+    Check(composite.frame_id=="pandar_xt32" && composite.points.size()==4 &&
+      composite.source_intensities && composite.source_intensities->size()==4,
       "Aligned composite lost its reference coordinates or raw intensity");
-    const auto & secondary = composite.points.back();
+    const auto & secondary = composite.points[1];
     Check(std::abs(secondary.x-9.f)<1e-4f && std::abs(secondary.y-9.f)<1e-4f &&
       secondary.z==-1.f && secondary.intensity==10.f,
       "Secondary point was not transformed through both static and interpolated TF");
+    Check(composite.points[2].x==0.f && composite.points[2].y==3.f && composite.points[3].z==1.f,
+      "Additional sensors did not use their individual TF links");
+    const auto from_roof = ResolveBagFusion(folder,{"/roof/cloud","/side/cloud","/another/cloud","/b2/points"});
+    Check(from_roof.size()==1 && from_roof[0].bag_fusion->unavailable.empty(),
+      "Selecting a different reference did not align all four streams");
+    const auto roof_composite = LoadBagFrame(from_roof.front(),false);
+    Check(roof_composite.frame_id=="fixture_roof" && roof_composite.points.size()==4 &&
+      roof_composite.points.back().z==-3.f, "Alternative reference coordinates were not used");
 #endif
     Check(ResolveBagFrames(folder, "").size() == 3, "Automatic preferred topic selection failed");
     const auto livox = ResolveBagFrames(folder, kLivoxTopic);
@@ -606,7 +638,7 @@ void TestStorage(const std::string & storage_id)
     for (const auto & entry : fs::directory_iterator(folder)) {
       if (entry.path().extension() == ".mcap" || entry.path().extension() == ".db3") {
         Check(ResolveBagFrames(entry.path()).size() == 3, "Direct storage-file input failed");
-        Check(ReadBagPointTopics(entry.path()).size()==4,"Direct storage file lost its topic inventory");
+        Check(ReadBagPointTopics(entry.path()).size()==6,"Direct storage file lost its topic inventory");
       }
     }
   } catch (...) {

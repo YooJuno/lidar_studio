@@ -21,8 +21,17 @@ struct BagAlignedScan
 
 struct BagScanFusion
 {
+  enum class Reason {NoPairedScan, MissingTf};
+  struct UnavailableScan
+  {
+    std::size_t topic_index;
+    Reason reason;
+  };
+
+  // Share topic names across all frames in this recording.
+  std::shared_ptr<const std::vector<std::string>> topics;
   std::vector<BagAlignedScan> aligned;
-  std::size_t unpaired{}, missing_tf{};
+  std::vector<UnavailableScan> unavailable;
 };
 
 // Recorded TF links, with interpolation between timed samples and fixed extrinsics.

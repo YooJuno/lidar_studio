@@ -551,7 +551,7 @@ struct IndexedCloud
   CloudHeader header;
 };
 
-void AttachFusion(std::vector<IndexedCloud> & primary, std::vector<IndexedCloud> & extra,
+void AttachFusion(const std::vector<IndexedCloud> & primary, std::vector<IndexedCloud> & extra, std::size_t topic_index,
   std::vector<std::shared_ptr<lidar_viewer::BagScanFusion>> & combinations,
   const lidar_viewer::BagTransforms & transforms, lidar_viewer::InputLoadState * load)
 {
@@ -571,14 +571,14 @@ void AttachFusion(std::vector<IndexedCloud> & primary, std::vector<IndexedCloud>
     if (load && i%256 == 0) load->CheckCancelled();
     auto & fusion = *combinations[i];
     if (!matches[i]) {
-      ++fusion.unpaired;
+      fusion.unavailable.push_back({topic_index,lidar_viewer::BagScanFusion::Reason::NoPairedScan});
       continue;
     }
     auto & scan = extra[*matches[i]];
     const auto transform = transforms.Match(scan.header.frame,primary[i].header.frame,
       scan.header.stamp,primary[i].header.stamp);
     if (!transform) {
-      ++fusion.missing_tf;
+      fusion.unavailable.push_back({topic_index,lidar_viewer::BagScanFusion::Reason::MissingTf});
       continue;
     }
     fusion.aligned.push_back({std::move(scan.handle),*transform});
@@ -641,6 +641,7 @@ static std::vector<FrameHandle> IndexBag(const fs::path & input, const std::stri
     if (point_formats.emplace(name,selected.format).second) filter.topics.push_back(name);
   }
   const bool fuse = point_formats.size() > 1;
+  const auto selected_topics = fuse ? std::make_shared<const std::vector<std::string>>(filter.topics) : nullptr;
   if (!imu->topic.empty()) filter.topics.push_back(imu->topic);
 #ifdef LIDAR_VIEWER_HAS_STATIC_TF
   if (!static_tf_topic.empty()) filter.topics.push_back(static_tf_topic);
@@ -746,9 +747,13 @@ static std::vector<FrameHandle> IndexBag(const fs::path & input, const std::stri
     transforms.Sort();
     std::vector<std::shared_ptr<lidar_viewer::BagScanFusion>> combinations;
     combinations.reserve(primary.size());
-    for (std::size_t i=0;i<primary.size();++i) combinations.push_back(std::make_shared<lidar_viewer::BagScanFusion>());
-    for (const auto & source : filter.topics) {
-      if (source!=topic && point_formats.count(source)) AttachFusion(primary,clouds[source],combinations,transforms,load);
+    for (std::size_t i=0;i<primary.size();++i) {
+      auto combination = std::make_shared<lidar_viewer::BagScanFusion>();
+      combination->topics = selected_topics;
+      combinations.push_back(std::move(combination));
+    }
+    for (std::size_t i=1;i<selected_topics->size();++i) {
+      AttachFusion(primary,clouds[(*selected_topics)[i]],i,combinations,transforms,load);
     }
     for (std::size_t i=0;i<primary.size();++i) primary[i].handle.bag_fusion=std::move(combinations[i]);
   }
