@@ -97,6 +97,9 @@ constexpr const char * kProfilesDir = "config/profiles";
 constexpr const char * kAlgorithmsConfigPath = "config/algorithms.yaml";
 constexpr const char * kDefaultInputPath = "dataset/gangnam/2019_10_04_12_28_25.bin";
 constexpr std::array<const char *, 8> kObjectModels{"tiny", nullptr, nullptr, "short_range", "base", "transfusion", "sigma", "short_range_v4"};
+constexpr std::array<const char *, kObjectModels.size()> kObjectMethodLabels{
+  "CenterPoint tiny (fast)", "Euclidean 3D (clusters)", "Projected XY (clusters)", "AWML ShortRange (quality)",
+  "CenterPoint base", "TransFusion LiDAR", "CenterPoint Sigma", "Autoware ShortRange v4.1"};
 
 int ObjectMethodForModel(const std::string & model)
 {
@@ -454,7 +457,10 @@ struct ViewerState
   std::shared_ptr<lidar_viewer::TerraSeg> terraseg;
   std::unique_ptr<lidar_viewer::DetectorSetup> detector_setup;
   lidar_viewer::DetectorSetupProgress detector_setup_progress;
-  bool detector_setup_applied{false};
+  std::string detector_setup_model;
+  std::map<std::string_view,lidar_viewer::DetectorModelInstallation> detector_model_installations;
+  lidar_viewer::DetectorSetupStage detector_installations_stage{lidar_viewer::DetectorSetupStage::Idle};
+  int detector_remove_method{0};
   std::shared_ptr<const std::vector<KittiPoint>> detector_input;
   std::vector<lidar_viewer::algorithms::Detection> full_detections;
   lidar_viewer::TrackingParams tracking_params;
@@ -1038,10 +1044,16 @@ bool UpdateDetector(ViewerState & state)
 void UpdateDetectorSetup(ViewerState & state)
 {
   if(!state.detector_setup) return;
+  const auto previous=state.detector_setup_progress.stage;
   state.detector_setup_progress=state.detector_setup->Progress();
-  if(state.detector_setup_progress.stage==lidar_viewer::DetectorSetupStage::Ready && !state.detector_setup_applied) {
-    state.detector_setup_applied=true;state.detector_retry=true;
-    state.detector_completed=0;state.detector_error.clear();
+  if (previous!=lidar_viewer::DetectorSetupStage::Ready &&
+      state.detector_setup_progress.stage==lidar_viewer::DetectorSetupStage::Ready) {
+    const auto method=ObjectMethodForModel(state.detector_setup_model);
+    SetTransientStatus(state,std::string(kObjectMethodLabels[method])+" installed");
+    if (state.detector_setup_model==state.algorithm_config.detection.model) {
+      state.detector_retry=true;
+      state.detector_completed=0;state.detector_error.clear();
+    }
   }
 }
 
@@ -5457,6 +5469,146 @@ void DrawPanoramaOverlay(ImDrawList & draw, const ViewerState & state)
   draw.PopClipRect();
 }
 
+bool BuildObjectMethodPicker(ViewerState & state, float scale)
+{
+  using lidar_viewer::DetectorModelInstallation;
+  const bool installing=state.detector_setup_progress.Active();
+  bool changed=false, confirm_remove=false;
+  const char * install_model=nullptr;
+  ImGui::TextDisabled("Method");
+  ImGui::SetNextItemWidth(-1);
+  if (ImGui::BeginCombo("##ObjectMethod",kObjectMethodLabels[state.object_method],ImGuiComboFlags_HeightLargest)) {
+    if (ImGui::IsWindowAppearing() || state.detector_model_installations.empty() ||
+        state.detector_installations_stage!=state.detector_setup_progress.stage) {
+      state.detector_model_installations=lidar_viewer::LearnedDetector::ModelInstallations(lidar_viewer::ProjectResourcePath("python"));
+      state.detector_installations_stage=state.detector_setup_progress.stage;
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign,{0,.5f});
+    const float height=ImGui::GetFrameHeight();
+    const float actions=ImGui::CalcTextSize("Installing...").x+2*ImGui::GetStyle().FramePadding.x;
+    const float gap=ImGui::GetStyle().ItemSpacing.x;
+    for (std::size_t i=0;i<kObjectModels.size();++i) {
+      const auto * model=kObjectModels[i];
+      const bool current=state.object_method==static_cast<int>(i);
+      const auto installation=model ? state.detector_model_installations.at(model) : DetectorModelInstallation::Bundled;
+      const bool missing=installation==DetectorModelInstallation::Missing;
+      ImGui::PushID(static_cast<int>(i));
+      if (missing) ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+      const float width=model ? std::max(1.f,ImGui::GetContentRegionAvail().x-actions-gap) : 0;
+      if (ImGui::Selectable(kObjectMethodLabels[i],current,0,{width,height}) && !current) {
+        state.object_method=static_cast<int>(i);
+        changed=true;
+      }
+      if (missing) ImGui::PopStyleColor();
+      TraceUi(("object_method_"+std::to_string(i)).c_str());
+      if (current) ImGui::SetItemDefaultFocus();
+      if (model) {
+        ImGui::SameLine();
+        if (installing && state.detector_setup_model==model) {
+          ImGui::AlignTextToFramePadding();
+          ImGui::TextDisabled("Installing...");
+        } else if (missing || installation==DetectorModelInstallation::Downloaded) {
+          ImGui::BeginDisabled(installing);
+          if (missing) {
+            if (ImGui::Button("Install",{actions,0})) {
+              install_model=model;
+              ImGui::CloseCurrentPopup();
+            }
+            TraceUi(("object_install_"+std::string(model)).c_str());
+          } else {
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX()+std::max(0.f,actions-height));
+            if (lidar_viewer::ActionButton("##RemoveModel",lidar_viewer::UiIcon::Trash,nullptr,{height,0},scale)) {
+              state.detector_remove_method=static_cast<int>(i);
+              confirm_remove=true;
+              ImGui::CloseCurrentPopup();
+            }
+            TraceUi(("object_remove_"+std::string(model)).c_str());
+            Tip("Installed. Remove this model download.");
+          }
+          ImGui::EndDisabled();
+        } else {
+          ImGui::AlignTextToFramePadding();
+          const bool bundled=installation==DetectorModelInstallation::Bundled;
+          ImGui::TextDisabled("%s",bundled ? "Bundled" : "External");
+          Tip(bundled ? "Installed with LiDAR Studio." : "Installed in a user-configured folder.");
+        }
+      }
+      ImGui::PopID();
+    }
+    ImGui::PopStyleVar();
+    ImGui::EndCombo();
+  }
+  TraceUi("object_method");
+  if (install_model) {
+    if (!state.detector_setup) state.detector_setup=std::make_unique<lidar_viewer::DetectorSetup>();
+    if (state.detector_setup->Start(lidar_viewer::ProjectResourcePath("python"),
+        lidar_viewer::ProjectResourcePath("tools/setup_detector.py"),install_model)) {
+      state.detector_setup_model=install_model;
+      UpdateDetectorSetup(state);
+    }
+  }
+  if (confirm_remove) ImGui::OpenPopup("Remove detection model?");
+  if (ImGui::BeginPopupModal("Remove detection model?",nullptr,
+      ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoSavedSettings)) {
+    const auto method=state.detector_remove_method;
+    const std::string model=kObjectModels[method];
+    ImGui::Text("Remove %s from this computer?",kObjectMethodLabels[method]);
+    ImGui::TextDisabled("You can install it again from the Method list.");
+    ImGui::Spacing();
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+    TraceUi("object_remove_cancel");
+    ImGui::SameLine();
+    if (ImGui::Button("Remove model")) {
+      // Release ONNX file handles before deleting, including when detection is off.
+      if (state.detector_active_model==model) state.detector.reset();
+      if (state.algorithm_config.detection.model==model) {
+        state.detector_retry=true;
+        InvalidateDetectorFrame(state);
+        ResetTracking(state);
+        FilterDetections(state);
+      }
+      try {
+        lidar_viewer::DetectorSetup::RemoveModel(model);
+        state.ui_error.clear();
+        SetTransientStatus(state,std::string(kObjectMethodLabels[method])+" download removed");
+      } catch (const std::exception & error) {
+        state.ui_error=std::string("Could not remove model: ")+error.what();
+      }
+      ImGui::CloseCurrentPopup();
+    }
+    TraceUi("object_remove_confirm");
+    ImGui::EndPopup();
+  }
+  return changed;
+}
+
+void BuildDetectorSetupProgress(ViewerState & state)
+{
+  using lidar_viewer::DetectorSetupStage;
+  const auto & progress=state.detector_setup_progress;
+  if (progress.stage==DetectorSetupStage::Idle || progress.stage==DetectorSetupStage::Ready) return;
+  const auto * label=kObjectMethodLabels[ObjectMethodForModel(state.detector_setup_model)];
+  ImGui::Spacing();
+  if (progress.Active()) {
+    ImGui::TextColored(ui::InfoColor(),"Installing %s",label);
+    ImGui::TextWrapped("%s",progress.message.c_str());
+    const float fraction=progress.total_bytes ?
+      std::clamp(static_cast<float>(progress.bytes)/progress.total_bytes,0.f,1.f) : 0.f;
+    ImGui::ProgressBar(fraction,{-1,0},progress.total_bytes ? nullptr : "Working...");
+    TraceUi("object_setup_progress");
+    if (ImGui::Button("Cancel preparation",{-1,0})) state.detector_setup->Cancel();
+    TraceUi("object_setup_cancel");
+  } else if (progress.stage==DetectorSetupStage::Failed) {
+    ImGui::TextColored(ui::ErrorColor(),"Could not install %s",label);
+    ImGui::TextWrapped("%s",progress.error.c_str());
+  } else {
+    ImGui::TextWrapped("Installation canceled. Downloaded files will be reused.");
+  }
+  if (!progress.log.empty() && ImGui::CollapsingHeader("Installation details"))
+    ImGui::TextWrapped("%s",progress.log.c_str());
+}
+
 void BuildViewerInterface(ViewerState & state, GLFWwindow *)
 {
   const auto layout = state.ui_layout;
@@ -5912,18 +6064,14 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
         TraceUi("tracking_ids");
         ImGui::EndDisabled();Tip("Keep the same ID across frames using 3D Kalman prediction and global matching.");
       }
-      ImGui::TextDisabled("Method");ImGui::SetNextItemWidth(-1);
-      const bool method_changed=ImGui::Combo("##ObjectMethod",&state.object_method,
-        "CenterPoint tiny (fast)\0Euclidean 3D (clusters)\0Projected XY (clusters)\0AWML ShortRange (quality)\0CenterPoint base\0TransFusion LiDAR\0CenterPoint Sigma\0Autoware ShortRange v4.1\0");
+      const bool method_changed=BuildObjectMethodPicker(state,s);
       object_settings_changed|=method_changed;
-      TraceUi("object_method");
       const char * model=kObjectModels[state.object_method];
       const bool learned=model!=nullptr;
       const bool base_model=learned && std::string_view(model)=="base";
       const bool transfusion=learned && std::string_view(model)=="transfusion";
       const bool sigma=learned && std::string_view(model)=="sigma";
       const bool short_v4=learned && std::string_view(model)=="short_range_v4";
-      const bool optional_model=base_model || transfusion || sigma || short_v4;
       if (toggled || method_changed) {
         const bool was_detection=detection.enabled;
         const bool was_clustering=clustering.enabled;
@@ -5947,13 +6095,12 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
         if (clustering.enabled && !state.ground_removal_enabled) {state.ground_removal_enabled=true;reprocess=true;}
         FilterDetections(state);
       }
+      BuildDetectorSetupProgress(state);
       if (learned) {
-        if(enabled) {
+        if (enabled && !(state.detector_setup_progress.Active() && state.detector_setup_model==model)) {
           const auto status=state.detector ? state.detector->Status() : lidar_viewer::DetectorStatus{};
           if(!state.detector_input || state.detector_input->empty()) {
             ImGui::TextColored(ui::WarningColor(),"Open a point cloud to start detection");
-          } else if(state.detector_setup_progress.Active()) {
-            ImGui::TextColored(ui::InfoColor(),"Preparing detection models...");
           } else if(status.failed || !state.detector_error.empty()) {
             ImGui::TextColored(ui::ErrorColor(),"Object detection unavailable");
             const auto & error=state.detector_error.empty() ? status.message : state.detector_error;
@@ -5961,7 +6108,7 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
           } else if(!status.configured && state.detector) {
             ImGui::TextColored(ui::WarningColor(),"Detection model is not installed");
             TraceUi("object_status_missing");
-            ImGui::TextWrapped("Install the selected model to start detection.");
+            ImGui::TextWrapped("Use Install beside the model in the Method list.");
           } else if(!status.ready) {
             ImGui::TextColored(ui::InfoColor(),"Loading detection model...");
           } else {
@@ -5981,45 +6128,7 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
           transfusion ? "Uses the original reflectivity from the full aligned scan. XY range +/-92.16 m." :
           "Original Autoware model; XY range +/-76.8 m. Uses the full gravity-aligned scan before ground/ROI filtering. Ground height and IMU alignment must be correct.");
         const auto model_status=state.detector ? state.detector->Status() : lidar_viewer::DetectorStatus{};
-        const auto & setup_progress=state.detector_setup_progress;
-        if(enabled && (setup_progress.Active() || !model_status.configured || model_status.failed)) {
-          ImGui::Spacing();
-          if(setup_progress.Active()) {
-            ImGui::TextWrapped("%s",setup_progress.message.c_str());
-            const float fraction=setup_progress.total_bytes ?
-              std::clamp(static_cast<float>(setup_progress.bytes)/setup_progress.total_bytes,0.f,1.f) : 0.f;
-            ImGui::ProgressBar(fraction,{-1,0},setup_progress.total_bytes ? nullptr : "Working...");
-            TraceUi("object_setup_progress");
-            if(ImGui::Button("Cancel preparation",{-1,0})) state.detector_setup->Cancel();
-            TraceUi("object_setup_cancel");
-          } else {
-            if(setup_progress.stage==lidar_viewer::DetectorSetupStage::Failed)
-              ImGui::TextWrapped("%s",setup_progress.error.c_str());
-            else if(setup_progress.stage==lidar_viewer::DetectorSetupStage::Canceled)
-              ImGui::TextWrapped("Preparation canceled. Downloaded files will be reused.");
-            const bool retry=setup_progress.stage==lidar_viewer::DetectorSetupStage::Failed ||
-              setup_progress.stage==lidar_viewer::DetectorSetupStage::Canceled;
-            if(ImGui::Button(retry ? "Retry preparation" : base_model ? "Install CenterPoint base" :
-                sigma ? "Install CenterPoint Sigma" :
-                short_v4 ? "Install Autoware ShortRange v4.1" :
-                transfusion ? "Install TransFusion LiDAR" : "Install CPU models",{-1,0})) {
-              if(!state.detector_setup) state.detector_setup=std::make_unique<lidar_viewer::DetectorSetup>();
-              state.detector_setup_applied=false;
-              state.detector_setup->Start(lidar_viewer::ProjectResourcePath("python"),
-                lidar_viewer::ProjectResourcePath("tools/setup_detector.py"),optional_model ? model : "all");
-              UpdateDetectorSetup(state);
-            }
-            TraceUi("object_setup_install");
-            ImGui::TextWrapped("%s",base_model ? "Downloads the optional base weights. Detection starts automatically when ready." :
-              sigma ? "Downloads the optional Sigma weights (20 MB). Detection starts automatically when ready." :
-              short_v4 ? "Downloads the optional ShortRange v4.1 weights (14 MB). Detection starts automatically when ready." :
-              transfusion ? "Downloads the optional TransFusion weights. Detection starts automatically when ready." :
-              "Downloads the tiny and ShortRange models once. Detection starts automatically when ready.");
-            if(model_status.configured && ImGui::Button("Retry model",{-1,0})) state.detector_retry=true;
-          }
-          if(!setup_progress.log.empty() && ImGui::CollapsingHeader("Installation details"))
-            ImGui::TextWrapped("%s",setup_progress.log.c_str());
-        }
+        if (enabled && model_status.failed && ImGui::Button("Retry model",{-1,0})) state.detector_retry=true;
         if(ImGui::TreeNode("Inference performance")) {
           ImGui::SetNextItemWidth(-1);
           ImGui::SliderInt("##DetectorCpuThreads",&detection.cpu_threads,0,

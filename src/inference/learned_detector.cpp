@@ -1,7 +1,9 @@
 #include "lidar_viewer/learned_detector.hpp"
 #include "lidar_viewer/platform.hpp"
+#include "detector_models.hpp"
 #include "model_process.hpp"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -22,6 +24,77 @@ namespace lidar_viewer
 namespace
 {
 using inference::ModelProcess;
+using inference::kDetectorModels;
+namespace fs=std::filesystem;
+
+struct DetectorConfig {
+  fs::path python;
+  std::array<fs::path,kDetectorModels.size()> models;
+  std::string provider{"auto"};
+  bool managed{false};
+};
+
+DetectorConfig ReadDetectorConfig()
+{
+  DetectorConfig config;
+  std::ifstream file(UserConfigurationDirectory()/"detector.cfg");
+  for (std::string line; std::getline(file,line);) {
+    if (!line.empty() && line.back()=='\r') line.pop_back();
+    const auto equal=line.find('=');
+    if (equal==std::string::npos) continue;
+    const auto key=line.substr(0,equal),value=line.substr(equal+1);
+    if (key=="python") config.python=fs::u8path(value);
+    else if (key=="provider" && value=="cpu") config.provider=value;
+    else if (key=="managed_runtime") config.managed=value=="1";
+    else {
+      for (std::size_t i=0;i<kDetectorModels.size();++i)
+        if (key==kDetectorModels[i].config_key) config.models[i]=fs::u8path(value);
+    }
+  }
+  return config;
+}
+
+bool HasModelWeights(const fs::path & directory,std::string_view model)
+{
+  if (directory.empty()) return false;
+  const auto nonempty_file=[&](const char * name) {
+    std::error_code error;
+    const auto path=directory/name;
+    return fs::is_regular_file(path,error) && fs::file_size(path,error)>0 && !error;
+  };
+  if (model=="transfusion") return nonempty_file("transfusion.onnx");
+  return nonempty_file("pts_voxel_encoder.onnx") && nonempty_file("pts_backbone_neck_head.onnx");
+}
+
+struct DetectorPaths {
+  fs::path python, weights;
+  std::string provider;
+  bool isolated{false}, bundled_weights{false};
+};
+
+DetectorPaths ResolveDetectorPaths(const fs::path & root,const DetectorConfig & config,std::size_t index)
+{
+  const auto & model=kDetectorModels[index];
+  const auto assets=root.parent_path()/"detector";
+  const auto bundled_python=inference::BundledDetectorPython(assets);
+  DetectorPaths paths{config.python,config.models[index],config.provider,config.managed || config.python==bundled_python};
+  if ((model.id=="short_range" || model.id=="base") && paths.weights.empty() && !config.models.front().empty())
+    paths.weights=config.models.front().parent_path()/model.folder;
+  // A removed or incomplete download can fall back to the copy shipped with the app.
+  if (model.id=="tiny" || model.id=="short_range") {
+    std::error_code error;
+    const auto bundled_weights=assets/"models"/model.folder;
+    const bool managed_path=paths.weights.lexically_normal()==(inference::DetectorDataDirectory()/model.folder).lexically_normal();
+    if (((paths.python.empty() && paths.weights.empty()) ||
+         (paths.python==bundled_python && !fs::is_directory(paths.weights,error)) ||
+         (managed_path && !HasModelWeights(paths.weights,model.id))) &&
+        fs::is_regular_file(bundled_python,error) && fs::is_directory(bundled_weights,error))
+      paths={bundled_python,bundled_weights,"cpu",true,true};
+    else
+      paths.bundled_weights=paths.weights==bundled_weights;
+  }
+  return paths;
+}
 
 // All supported release architectures are little endian. Encode fields
 // individually: the wire protocol contains no C++ struct padding.
@@ -67,56 +140,21 @@ void LearnedDetector::Stop() {
   {std::lock_guard<std::mutex> lock(impl_->process_mutex);impl_->child.Close();}
 }
 void LearnedDetector::Start(const std::filesystem::path & root,const std::string & variant,int cpu_threads) {
-  if (!algorithms::IsDetectorModel(variant)) throw std::invalid_argument("Unknown detector model");
+  const auto definition=std::find_if(kDetectorModels.begin(),kDetectorModels.end(),
+    [&](const auto & model){return model.id==variant;});
+  if (definition==kDetectorModels.end()) throw std::invalid_argument("Unknown detector model");
   if(cpu_threads<0 || cpu_threads>64) throw std::invalid_argument("CPU thread count must be 0..64");
   Stop();
   const auto config=UserConfigurationDirectory()/"detector.cfg";
-  std::filesystem::path python,model,short_model,base_model,transfusion_model,sigma_model,short_v4_model;std::string provider="auto",line;bool managed=false;
-  std::ifstream file(config);
-  while (std::getline(file,line)) {
-    if (!line.empty() && line.back()=='\r') line.pop_back();
-    const auto equal=line.find('=');if (equal==std::string::npos) continue;
-    const auto value=line.substr(equal+1),key=line.substr(0,equal);
-    if (key=="python") python=std::filesystem::u8path(value);
-    else if (key=="model_dir") model=std::filesystem::u8path(value);
-    else if (key=="short_range_model_dir") short_model=std::filesystem::u8path(value);
-    else if (key=="base_model_dir") base_model=std::filesystem::u8path(value);
-    else if (key=="transfusion_model_dir") transfusion_model=std::filesystem::u8path(value);
-    else if (key=="sigma_model_dir") sigma_model=std::filesystem::u8path(value);
-    else if (key=="short_range_v4_model_dir") short_v4_model=std::filesystem::u8path(value);
-    else if (key=="provider" && value=="cpu") provider=value;
-    else if (key=="managed_runtime") managed=value=="1";
-  }
-  const auto model_root = model.empty() ? std::filesystem::path{} : model.parent_path();
-  if (variant=="short_range") model=!short_model.empty() ? short_model : model_root.empty() ?
-    std::filesystem::path{} : model_root/"centerpoint-shortrange-v2.0.0";
-  if (variant=="base") model=!base_model.empty() ? base_model : model_root.empty() ?
-    std::filesystem::path{} : model_root/"centerpoint-base-v4.1";
-  if (variant=="transfusion") model=transfusion_model;
-  if (variant=="sigma") model=sigma_model;
-  if (variant=="short_range_v4") model=short_v4_model;
-  // Packaged Mac builds contain an offline, relocatable CPU runtime. Explicit
-  // user configurations retain priority; a new Mac needs no setup command.
-  const auto assets=root.parent_path()/"detector";
-  const auto runtime=assets/"runtime/bin/python3";
-  bool bundled=managed || python==runtime;
-  // Installing only Base with the bundled interpreter leaves the two
-  // optional user model directories empty. Continue using their bundled weights.
-  if ((variant=="tiny" || variant=="short_range") && ((python.empty() && model.empty()) ||
-      (python==runtime && !std::filesystem::is_directory(model)))) {
-    const auto weights=assets/"models"/(variant=="short_range" ? "centerpoint-shortrange-v2.0.0" : "centerpoint-tiny-v4.1");
-    if(std::filesystem::is_regular_file(runtime) && std::filesystem::is_directory(weights)) {
-      python=runtime;model=weights;provider="cpu";bundled=true;
-    }
-  }
+  const auto paths=ResolveDetectorPaths(root,ReadDetectorConfig(),definition-kDetectorModels.begin());
   {std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->stop=false;impl_->result.reset();impl_->status={};
-    if (!std::filesystem::is_regular_file(python) || !std::filesystem::is_directory(model)) {
+    if (!fs::is_regular_file(paths.python) || !fs::is_directory(paths.weights)) {
       impl_->status.message="Model runtime is not installed. Run detector setup.";return;
     }
-    impl_->status.configured=true;impl_->status.message="Loading "+std::string(bundled ? "bundled " : "")+variant+" model...";
+    impl_->status.configured=true;impl_->status.message="Loading "+std::string(paths.bundled_weights ? "bundled " : "")+variant+" model...";
   }
-  impl_->thread=std::thread([this,root,python,model,variant,provider,config,bundled,cpu_threads] {
+  impl_->thread=std::thread([this,root,paths,variant,config,cpu_threads] {
 #ifndef _WIN32
     // A closed worker pipe must raise an error, never terminate the GUI.
     sigset_t blocked;sigemptyset(&blocked);sigaddset(&blocked,SIGPIPE);pthread_sigmask(SIG_BLOCK,&blocked,nullptr);
@@ -126,11 +164,11 @@ void LearnedDetector::Start(const std::filesystem::path & root,const std::string
       {std::lock_guard<std::mutex> process_lock(impl_->process_mutex);
         std::lock_guard<std::mutex> lock(impl_->mutex);if (impl_->stop) return;
         std::vector<std::filesystem::path> arguments{"-B","-u"};
-        if (bundled) arguments.insert(arguments.end(),{"-E","-s"});
-        arguments.insert(arguments.end(),{root/"detector_worker.py","--model-dir",model,
-          "--provider",provider,"--model",variant,"--native-dir",ExecutablePath().parent_path()});
+        if (paths.isolated) arguments.insert(arguments.end(),{"-E","-s"});
+        arguments.insert(arguments.end(),{root/"detector_worker.py","--model-dir",paths.weights,
+          "--provider",paths.provider,"--model",variant,"--native-dir",ExecutablePath().parent_path()});
         if(cpu_threads) arguments.insert(arguments.end(),{"--cpu-threads",std::to_string(cpu_threads)});
-        impl_->child.Open(python,arguments,config.parent_path()/"detector.log");
+        impl_->child.Open(paths.python,arguments,config.parent_path()/"detector.log");
       }
       auto ready=ReadReply(impl_->child,0);
       if (ready.revision || !ready.error.empty()) throw std::runtime_error(ready.error.empty() ? "Invalid detector startup reply" : ready.error);
@@ -167,6 +205,22 @@ void LearnedDetector::Start(const std::filesystem::path & root,const std::string
       if (!impl_->stop) {impl_->status.failed=true;impl_->status.ready=false;impl_->status.message=error.what();}
     }
   });
+}
+std::map<std::string_view,DetectorModelInstallation> LearnedDetector::ModelInstallations(const fs::path & root)
+{
+  const auto config=ReadDetectorConfig();
+  std::map<std::string_view,DetectorModelInstallation> installations;
+  for (std::size_t i=0;i<kDetectorModels.size();++i) {
+    const auto & model=kDetectorModels[i];
+    const auto paths=ResolveDetectorPaths(root,config,i);
+    auto & installation=installations[model.id];
+    std::error_code error;
+    if (!fs::is_regular_file(paths.python,error) || !HasModelWeights(paths.weights,model.id)) continue;
+    if (paths.bundled_weights) installation=DetectorModelInstallation::Bundled;
+    else if (inference::IsManagedModelDirectory(paths.weights,model)) installation=DetectorModelInstallation::Downloaded;
+    else installation=DetectorModelInstallation::External;
+  }
+  return installations;
 }
 DetectorStatus LearnedDetector::Status() const {std::lock_guard<std::mutex> lock(impl_->mutex);return impl_->status;}
 void LearnedDetector::Submit(std::uint64_t revision,const std::vector<KittiPoint> & scan,float threshold,float yaw) {

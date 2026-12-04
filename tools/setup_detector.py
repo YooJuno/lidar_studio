@@ -63,8 +63,8 @@ def main():
     selected=DEFAULT_MODELS if args.model=='all' else (args.model,)
     requested_python=args.runtime_python.expanduser().absolute() if args.runtime_python else None
     configured_python=Path(previous['python']).expanduser().absolute() if previous.get('python') else None
-    reuse_runtime=(args.model not in ('all',*DEFAULT_MODELS) and not args.cuda and configured_python is not None
-        and configured_python.is_file() and requested_python in (None,configured_python))
+    reuse_runtime=(args.model!='all' and not args.cuda and configured_python is not None and configured_python.is_file()
+        and (requested_python==configured_python or (args.model not in DEFAULT_MODELS and requested_python is None)))
     runtime_python=configured_python if reuse_runtime else requested_python
     if not runtime_python and not (3,10)<=sys.version_info[:2]<=(3,13):
         parser.error('Use Python 3.10 through 3.13 for the pinned model runtime')

@@ -153,9 +153,7 @@ Supported models include **Hesai XT32, XT16, XT32M2X, AT128 / AT128P; Velodyne V
 
 **Mac downloads include the original tiny and AWML ShortRange models with a private CPU runtime.** Open a cloud, then enable a model in **Objects**; Homebrew and a separate Python installation are not required. The first model load can take a few seconds. An explicit user detector configuration takes priority over the built-in runtime.
 
-If the models are missing, choose **Objects → Install CPU models**. Preparation runs in the background with download progress, cancellation and retry. Both models load automatically after validation. Apple Silicon source builds and Linux/Windows x64 builds prepare a private Python runtime automatically; no terminal or separate Python installation is needed.
-
-For the optional original Autoware Base weights, select **CenterPoint base** and choose **Install CenterPoint base**. The installer can reuse an existing model runtime.
+In **Objects → Method**, gray entries have an **Install** button for that model. Downloads run in the background and can be canceled or retried. Use the trash icon to remove a downloaded model and keep the shared runtime. The list labels copies shipped with the app as **Bundled** and copies in custom folders as **External**. Apple Silicon source builds and Linux/Windows x64 builds prepare a private Python runtime automatically.
 
 **CenterPoint Sigma** and **Autoware ShortRange v4.1** also install directly from
 **Objects**, using checksum-pinned original weights. Sigma displays the mean
@@ -168,7 +166,7 @@ recording. **Auto** keeps the bounded default. Tune against the displayed object
 processing time; more threads do not always improve playback. CUDA keeps its own
 execution pool. [Repeatable performance checks](docs/performance.md).
 
-Select **Objects → TransFusion LiDAR → Install TransFusion LiDAR** for the optional Autoware ONNX model. It takes XYZ and raw 8-bit-scale reflectivity from the source. Its installer downloads about 165 MB of weights. [Autoware model card](https://huggingface.co/AutowareFoundation/lidar_transfusion).
+**TransFusion LiDAR** takes XYZ and raw 8-bit-scale reflectivity from the source. Its installer downloads about 165 MB of weights. [Autoware model card](https://huggingface.co/AutowareFoundation/lidar_transfusion).
 
 The optional command-line installer remains available for custom CUDA environments:
 

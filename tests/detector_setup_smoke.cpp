@@ -92,6 +92,15 @@ config=Path(os.environ['XDG_CONFIG_HOME'])/'lidar_viewer'
       if(progress.stage==DetectorSetupStage::Failed) throw std::runtime_error(progress.error+"\n"+progress.log);
       return fs::exists(entered) && progress.bytes==4;});
     Check(setup.Progress().Active(),"Preparation ran on the calling thread");
+    const auto data=DetectorSetup::DataDirectory();
+    const auto tiny=data/"centerpoint-tiny-v4.1",other=data/"centerpoint-base-v4.1";
+    fs::create_directory(tiny);
+    fs::create_directory(other);
+    std::ofstream(tiny/"pts_voxel_encoder.onnx")<<"downloaded fixture";
+    std::ofstream(other/"pts_voxel_encoder.onnx")<<"unrelated model";
+    bool removal_blocked=false;
+    try {DetectorSetup::RemoveModel("tiny");} catch(const std::runtime_error &) {removal_blocked=true;}
+    Check(removal_blocked && fs::exists(tiny),"Model removal did not honor the installation lock");
     {DetectorSetup concurrent{fs::u8path(argv[1])};concurrent.Start(root,script);
       Wait([&]{return !concurrent.Progress().Active();});
       Check(concurrent.Progress().stage==DetectorSetupStage::Failed,"Concurrent installer did not honor the model lock");}
@@ -103,9 +112,19 @@ config=Path(os.environ['XDG_CONFIG_HOME'])/'lidar_viewer'
     Check(Read(config/"detector.cfg")=="previous configuration","Failure changed a working configuration");
     std::ofstream(mode)<<"ready";setup.Start(root,script);Wait([&]{return !setup.Progress().Active();});
     Check(setup.Progress().stage==DetectorSetupStage::Ready && Read(config/"detector.cfg")=="new validated configuration","Retry did not publish the successful setup");
-    Check(DetectorSetup::DataDirectory()==root/"data/lidar_viewer/detector","Data directory ignored its override");
+    Check(data==root/"data/lidar_viewer/detector","Data directory ignored its override");
+    DetectorSetup::RemoveModel("tiny");
+    DetectorSetup::RemoveModel("tiny");
+    Check(!fs::exists(tiny) && fs::exists(other/"pts_voxel_encoder.onnx") &&
+      Read(config/"detector.cfg")=="new validated configuration","Removal changed files outside the selected model");
+#ifndef _WIN32
+    fs::create_directory_symlink(other,tiny);
+    removal_blocked=false;
+    try {DetectorSetup::RemoveModel("tiny");} catch(const std::runtime_error &) {removal_blocked=true;}
+    Check(removal_blocked && fs::is_symlink(tiny) && fs::exists(other/"pts_voxel_encoder.onnx"),
+      "Removal followed an external model link");
+#endif
 #if (defined(__APPLE__) && defined(__aarch64__)) || (defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))) || (defined(__linux__) && defined(__x86_64__))
-    const auto data=DetectorSetup::DataDirectory();
     const auto digest=RuntimeArchive(data/"app-runtime.tar.gz",fs::u8path(argv[2]));
     fs::create_directories(root/"lidar_detection");
 #ifdef _WIN32

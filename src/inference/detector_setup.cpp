@@ -1,6 +1,7 @@
 #include "lidar_viewer/detector_setup.hpp"
 #include "lidar_viewer/platform.hpp"
 #include "lidar_viewer/training_job.hpp"
+#include "detector_models.hpp"
 #include "runtime_archive.hpp"
 #include <boost/property_tree/json_parser.hpp>
 #include <curl/curl.h>
@@ -77,16 +78,20 @@ std::string Sha256(const fs::path & path) {
 }
 }
 fs::path DetectorSetup::DataDirectory() {
-  if(const char * data=std::getenv("XDG_DATA_HOME");data && *data && fs::u8path(data).is_absolute())
-    return fs::u8path(data)/"lidar_viewer/detector";
-#ifdef _WIN32
-  if(const char * data=std::getenv("LOCALAPPDATA");data && *data) return fs::u8path(data)/"LiDARViewer/detector";
-  return UserHome()/"AppData/Local/LiDARViewer/detector";
-#elif defined(__APPLE__)
-  return UserHome()/"Library/Application Support/LiDARViewer/detector";
-#else
-  return UserHome()/".local/share/lidar_viewer/detector";
-#endif
+  return inference::DetectorDataDirectory();
+}
+void DetectorSetup::RemoveModel(const std::string & id) {
+  const auto & models=inference::kDetectorModels;
+  const auto model=std::find_if(models.begin(),models.end(),[&](const auto & entry){return entry.id==id;});
+  if (model==models.end()) throw std::invalid_argument("Unknown detector model");
+  const auto data=DataDirectory();
+  if (!fs::exists(data)) return;
+  const SetupLock lock(data/".setup-lock");
+  const auto path=data/model->folder;
+  if (!fs::exists(path)) return;
+  if (!inference::IsManagedModelDirectory(path,*model))
+    throw std::runtime_error("Only model files downloaded into app storage can be removed.");
+  fs::remove_all(path);
 }
 struct DetectorSetup::Impl {
   mutable std::mutex mutex;
@@ -226,13 +231,9 @@ struct DetectorSetup::Impl {
       const auto log=config/"detector-setup.log",status=config/"detector-setup-progress.json";
       {std::error_code error;fs::remove(status,error);}
 #ifdef LIDAR_STANDALONE_RUNTIME
-#ifdef _WIN32
-      const auto bundled=root.parent_path()/"detector/runtime/python.exe";
-#else
-      const auto bundled = root.parent_path()/"detector/runtime/bin/python3";
-#endif
+      const auto bundled=inference::BundledDetectorPython(root.parent_path()/"detector");
       fs::path existing;
-      if (model=="base" || model=="transfusion" || model=="sigma" || model=="short_range_v4") {
+      if (model!="all") {
         std::ifstream configured(config/"detector.cfg");
         for (std::string line; std::getline(configured,line);) {
           if (!line.empty() && line.back()=='\r') line.pop_back();

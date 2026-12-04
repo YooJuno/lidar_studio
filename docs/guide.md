@@ -454,8 +454,8 @@ xvfb-run -a -s '-screen 0 1920x1200x24' /usr/bin/python3 tests/ui_app_settings_s
 
 - **AWML ShortRange (quality)** — 기본값: [TIER IV AWML CenterPoint-ShortRange base v2.0.0](https://github.com/tier4/AWML/blob/9e44a974aae03a196003950898dc909cd0c680ad/projects/CenterPoint/docs/CenterPoint-ShortRange/v2/base.md)의 원본 ConvNeXt 모델입니다. 공식 T4 평가 5,703프레임에서 mAP 83.9, 보행자 AP 77.5를 보고합니다. 이 수치는 해당 평가셋 결과이며 XT32 현장 정확도가 아닙니다. 앱은 오검출을 줄이는 시작값으로 Min score 0.50을 사용합니다.
 - **CenterPoint tiny (fast)**: [CenterPoint 논문(CVPR 2021)](https://arxiv.org/abs/2006.11275)에 기반한 [Autoware의 원본 CenterPoint tiny v4.1 모델](https://huggingface.co/AutowareFoundation/lidar_centerpoint)입니다. **Targets**에서 Person·Bicycle·Car·Truck·Bus를 각각 켜고 끌 수 있고 All/Clear로 전체 선택·해제합니다. 대상과 Min score는 저장된 모델 결과를 즉시 필터링하며, 모델 로딩이나 추론을 다시 하지 않습니다. 선택은 프로파일에 저장합니다.
-- **CenterPoint base**는 Autoware가 공개한 v4.1 원본 표준 모델입니다. XY 범위는 ±76.8m이며 시작 점수는 0.50입니다. Method에서 선택한 뒤 **Install CenterPoint base**를 눌러 선택적으로 설치합니다. [Autoware 모델 카드](https://huggingface.co/AutowareFoundation/lidar_centerpoint)
-- **TransFusion LiDAR**는 Autoware의 LiDAR 전용 v2.1 원본 ONNX 모델입니다. **Install TransFusion LiDAR**로 약 165 MB를 추가 설치합니다. 원본 8비트 범위 반사 강도가 보존된 점군을 입력으로 받습니다. 기본 점수는 0.25이며 Targets, 추적 ID와 함께 사용할 수 있습니다. [TransFusion 모델 카드](https://huggingface.co/AutowareFoundation/lidar_transfusion)
+- **CenterPoint base**는 Autoware가 공개한 v4.1 원본 표준 모델입니다. XY 범위는 ±76.8m이며 시작 점수는 0.50입니다. [Autoware 모델 카드](https://huggingface.co/AutowareFoundation/lidar_centerpoint)
+- **TransFusion LiDAR**는 Autoware의 LiDAR 전용 v2.1 원본 ONNX 모델입니다. 설치 용량은 약 165 MB입니다. 원본 8비트 범위 반사 강도가 보존된 점군을 입력으로 받습니다. 기본 점수는 0.25이며 Targets, 추적 ID와 함께 사용할 수 있습니다. [TransFusion 모델 카드](https://huggingface.co/AutowareFoundation/lidar_transfusion)
 - **Euclidean 3D (clusters)**: 지면분리 후 가까운 장애물 점을 3차원 거리로 묶습니다. 사람·차량 클래스는 만들지 않습니다.
 - **Projected XY (clusters)**: XY 거리와 수직 간격으로 묶습니다. 높이가 떨어진 면을 합칠 수 있으므로 보통 Euclidean 3D부터 사용합니다.
 
@@ -470,7 +470,7 @@ source /opt/ros/jazzy/setup.bash
 
 공식 **Mac DMG/ZIP에는 tiny·ShortRange 원본 모델과 별도 CPU Python 실행환경이 포함**됩니다. Applications에 복사한 뒤 **Objects → Enable objects**를 켜면 됩니다. Homebrew나 시스템 Python 설치가 필요 없으며, 첫 모델 로딩에는 시간이 걸릴 수 있습니다. 사용자 `detector.cfg`에 지정한 환경은 번들보다 우선합니다. 모델 로딩·미설치·오류 상태는 Method 바로 아래에 표시합니다.
 
-모델이 없는 경우 **Objects → Install CPU models**를 누르면 앱 안에서 두 CPU 모델을 준비합니다. 다운로드 진행 상태와 설치 상세 로그를 표시하며, 취소 후 재시도할 수 있습니다. 검증이 끝나면 선택한 모델로 검출을 자동 시작합니다. Windows x64·Linux x64·Apple Silicon Mac은 전용 Python 런타임도 직접 준비하므로 터미널이나 별도 Python 설치가 필요 없습니다. 시스템 Python 패키지는 변경하지 않습니다.
+**Objects → Method**에서 흐리게 표시된 모델 옆 **Install**을 누르면 해당 모델을 설치합니다. 설치 진행률과 로그를 확인하고, 취소하거나 다시 시도할 수 있습니다. 검출이 켜져 있고 해당 모델을 선택한 상태라면 검증 후 자동으로 로딩합니다. 앱이 내려받은 모델은 같은 줄의 휴지통으로 삭제하고, 공유 실행환경은 다른 모델에서 계속 사용합니다. 앱에 포함된 모델은 **Bundled**, 사용자가 연결한 모델은 **External**로 표시합니다. Windows x64·Linux x64·Apple Silicon Mac은 필요한 전용 Python 런타임도 설치합니다.
 
 **CenterPoint Sigma**, **Autoware ShortRange v4.1**도 Objects에서 선택한 뒤 설치할 수 있습니다. 기존 AWML ShortRange v2.0과 Autoware v4.1은 서로 다른 가중치이며 각각 유지됩니다. Sigma는 분산 예측 채널을 제외한 평균 박스를 표시하고, 분산·속도 예측은 Studio 추적기에 사용하지 않습니다. 두 모델 모두 CPU와 기존 CUDA 실행 경로를 공유합니다.
 

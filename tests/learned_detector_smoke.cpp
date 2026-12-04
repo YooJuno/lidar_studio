@@ -61,6 +61,15 @@ while True:
 #endif
     std::ofstream(folder/"detector.cfg")<<"python="<<argv[1]<<"\nmodel_dir="<<temporary.u8string()<<
       "\ntransfusion_model_dir="<<temporary.u8string()<<"\nprovider=cpu\n";
+    using Installation=DetectorModelInstallation;
+    std::ofstream(temporary/"pts_voxel_encoder.onnx")<<"fixture";
+    Check(LearnedDetector::ModelInstallations(temporary).at("tiny")==Installation::Missing,
+      "Partial weights appeared installed");
+    std::ofstream(temporary/"pts_backbone_neck_head.onnx")<<"fixture";
+    std::ofstream(temporary/"transfusion.onnx")<<"fixture";
+    const auto installations=LearnedDetector::ModelInstallations(temporary);
+    Check(installations.at("tiny")==Installation::External && installations.at("transfusion")==Installation::External &&
+      installations.at("sigma")==Installation::Missing,"External model inventory did not inspect each model's weights");
     {
       LearnedDetector detector;detector.Start(temporary);
       Wait([&]{auto status=detector.Status();Check(!status.failed,status.message.c_str());return status.ready;});
@@ -111,7 +120,12 @@ while True:
     std::filesystem::create_directories(runtime);
     std::filesystem::create_symlink(std::filesystem::absolute(argv[1]),runtime/"python3");
     for(const auto & variant:{std::string("tiny"),std::string("short_range")}) {
-      std::filesystem::create_directories(bundle/"detector/models"/(variant=="tiny" ? "centerpoint-tiny-v4.1" : "centerpoint-shortrange-v2.0.0"));
+      const auto weights=bundle/"detector/models"/(variant=="tiny" ? "centerpoint-tiny-v4.1" : "centerpoint-shortrange-v2.0.0");
+      std::filesystem::create_directories(weights);
+      std::ofstream(weights/"pts_voxel_encoder.onnx")<<"fixture";
+      std::ofstream(weights/"pts_backbone_neck_head.onnx")<<"fixture";
+      Check(LearnedDetector::ModelInstallations(scripts).at(variant)==Installation::Bundled,
+        "Bundled weights appeared downloadable");
       LearnedDetector bundled;bundled.Start(scripts,variant);
       Wait([&]{const auto status=bundled.Status();Check(!status.failed,status.message.c_str());return status.ready;});
       bundled.Submit(301,{{1,2,3,0}},.35f,0);

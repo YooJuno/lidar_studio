@@ -71,6 +71,18 @@ class InstallerTests(unittest.TestCase):
             f'short_range_model_dir=/custom/short\nbase_model_dir={self.data/"base-model"}\n'
             'provider=auto\nmanaged_runtime=1\n')
 
+    def test_app_can_install_tiny_without_replacing_the_other_models_or_provider(self):
+        python=self.root/'existing-python'
+        python.touch()
+        config=self.config/'detector.cfg'
+        config.write_text(f'python={python}\nshort_range_model_dir=/custom/short\nprovider=auto\n')
+        with patch.object(sys,'argv',['setup','--model','tiny','--runtime-python',str(python)]), \
+                patch.object(setup.urllib.request,'urlopen',side_effect=self.response) as download:
+            setup.main()
+        self.assertEqual(download.call_count,1)
+        self.assertEqual(self.run.call_count,2)
+        self.assertIn('short_range_model_dir=/custom/short\nprovider=auto\n',config.read_text())
+
     def test_base_keeps_legacy_sibling_weights_and_custom_python_imports(self):
         python=self.root/'manual-python'
         python.touch()

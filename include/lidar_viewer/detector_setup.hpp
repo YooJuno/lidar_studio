@@ -24,6 +24,7 @@ public:
   void Cancel();
   DetectorSetupProgress Progress() const;
   static std::filesystem::path DataDirectory();
+  static void RemoveModel(const std::string & model);
 private:
   struct Impl;std::unique_ptr<Impl> impl_;
 };
