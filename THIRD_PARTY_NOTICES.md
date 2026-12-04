@@ -26,7 +26,7 @@ The third-party algorithm adapters retain their upstream attribution.
 PCL (BSD-3-Clause), Dear ImGui (MIT), GLFW (Zlib), GLEW (its BSD/MIT/SGI
 notices), nanoflann (BSD-2-Clause), Eigen (MPL-2.0 and accompanying notices),
 Boost (BSL-1.0), curl (curl license), libarchive (BSD and accompanying
-notices), HDF5 (BSD-style and accompanying notices), Blosc (BSD-3-Clause),
+notices), HDF5 (BSD-style and accompanying notices), Blosc (BSD-3-Clause), SQLite (public domain),
 zlib (Zlib) and OpenSSL (Apache-2.0) retain their
 upstream licenses. Bundled runtimes and Python packages retain their own
 notices, including Python, NumPy, ONNX and ONNX Runtime.
@@ -65,7 +65,13 @@ its noncommercial model terms during setup.
   it locally. See `docs/examples.md` for the authors and source.
 - GrandTour recordings: CC BY-SA 4.0, credited to Jonas Frey et al. in
   `docs/examples.md`. The app converts the publisher's selected LiDAR stream
-  to timestamped XYZI scans under the same license.
+  to timestamped XYZI scans and downloads its ADIS IMU stream under the same license.
+- Elevator-LIO recordings: CC BY 4.0, credited to Yifan Zhang et al. in
+  `docs/examples.md`. The app prepares timestamped XYZI scans and IMU replay
+  from the authors' ROS recordings.
+- Driving SLAM Test with Livox MID360: CC BY 4.0, credited to Kenji Koide
+  (AIST) in `docs/examples.md`. The app extracts LiDAR and IMU from the
+  publisher's ROS 2 SQLite recording for replay.
 - Patchwork++ sample scans: retain the source repository's applicable terms
   and attribution described in `docs/examples.md`.
 

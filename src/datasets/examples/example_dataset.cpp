@@ -4,6 +4,7 @@
 #include "example_archive.hpp"
 #include "grandtour_clip.hpp"
 #include "movin_clip.hpp"
+#include "mid360_clip.hpp"
 #include <curl/curl.h>
 #include <openssl/evp.h>
 #include <algorithm>
@@ -34,30 +35,51 @@ fs::path DrivingExampleDirectory(ExampleKind kind) {
 }
 namespace {
 constexpr auto kArchiveReady=".example-ready";
-constexpr auto kGrandTourScans="grandtour-scans";
-constexpr auto kGrandTourManifest="scans.sha256";
-constexpr std::uint64_t kGrandTourMaxScanBytes=69000*16;
+const char * ScanDirectory(const ExampleDefinition & example) {
+  return example.preparation==ExamplePreparation::GrandTour ? "grandtour-scans" : "scans";
+}
+const ExampleFile * AdditionalImu(const ExampleDefinition & example) {
+  return example.preparation==ExamplePreparation::GrandTour && example.count==2 ? example.files+1 : nullptr;
+}
+constexpr auto kScanManifest="scans.sha256";
+constexpr auto kImuManifest="imu.sha256";
+bool HasMid360Imu(const fs::path & directory) {
+  std::error_code error;
+  const auto bytes=fs::file_size(directory/kMid360ImuFile,error);
+  if(error || !bytes || bytes>100000000) return false;
+  return fs::file_size(directory/kImuManifest,error)==64 && !error;
+}
+bool HasPreparedImu(const ExampleDefinition & example,const fs::path & directory) {
+  if(const auto * imu=AdditionalImu(example)) {
+    std::error_code error;
+    return fs::file_size(directory/imu->name,error)==imu->bytes && !error;
+  }
+  return HasMid360Imu(directory/ScanDirectory(example));
+}
+std::uint64_t MaximumScanBytes(const ExampleDefinition & example) {
+  return example.preparation==ExamplePreparation::GrandTour ? 69000*16 : 100000*16;
+}
 bool ArchiveReady(const fs::path & directory) {
   std::error_code error;
   return fs::is_regular_file(directory/kArchiveReady,error);
 }
-struct GrandTourFile {std::string stamp;std::uint64_t bytes;std::string sha256;};
-std::vector<GrandTourFile> ReadGrandTourManifest(const ExampleDefinition & example,const fs::path & directory) {
-  const auto path=directory/kGrandTourScans/kGrandTourManifest;
+struct PreparedScan {std::string stamp;std::uint64_t bytes;std::string sha256;};
+std::vector<PreparedScan> ReadScanManifest(const ExampleDefinition & example,const fs::path & directory) {
+  const auto path=directory/ScanDirectory(example)/kScanManifest;
   std::error_code error;
   const auto size=fs::file_size(path,error);
   if(error || !size || size>128*(example.scan_count+1)) return {};
   std::ifstream in(path);
   std::string source;
   if(!(in>>source) || source!=example.files[0].sha256) return {};
-  std::vector<GrandTourFile> files;files.reserve(example.scan_count);
+  std::vector<PreparedScan> files;files.reserve(example.scan_count);
   for(std::size_t i=0;i<example.scan_count;++i) {
-    GrandTourFile file{};
+    PreparedScan file{};
     if(!(in>>file.stamp>>file.bytes>>file.sha256) || file.stamp.size()!=16 ||
        file.stamp.find_first_not_of("0123456789")!=std::string::npos ||
        file.stamp>"4000000000000000" ||
        (!files.empty() && file.stamp<=files.back().stamp) || !file.bytes || file.bytes%16 ||
-       file.bytes>kGrandTourMaxScanBytes || file.sha256.size()!=64 ||
+       file.bytes>MaximumScanBytes(example) || file.sha256.size()!=64 ||
        file.sha256.find_first_not_of("0123456789abcdef")!=std::string::npos) return {};
     files.push_back(std::move(file));
   }
@@ -72,7 +94,7 @@ const ExampleDefinition * FindExampleAtPath(const fs::path & path) {
   for(const auto & example:DrivingExamples()) {
     const auto root=fs::weakly_canonical(DrivingExampleDirectory(example.kind),error);if(error) continue;
     if(selected==root || selected.parent_path()==root ||
-       (example.grandtour_recording && selected.parent_path()==root/kGrandTourScans)) return &example;
+       (example.IsPreparedRecording() && selected.parent_path()==root/ScanDirectory(example))) return &example;
   }
   return nullptr;
 }
@@ -81,37 +103,55 @@ bool IsIncompleteExample(const fs::path & path) {
   const auto * example=FindExampleAtPath(path);
   if(!example || !example->archive) return false;
   const auto directory=DrivingExampleDirectory(example->kind);
-  return example->grandtour_recording ? ReadGrandTourManifest(*example,directory).empty() : !ArchiveReady(directory);
+  return example->IsPreparedRecording() ?
+    ReadScanManifest(*example,directory).empty() || !HasPreparedImu(*example,directory) : !ArchiveReady(directory);
 }
-std::vector<fs::path> GrandTourExampleScans(const ExampleDefinition & example,const fs::path & directory) {
-  if(!example.grandtour_recording) return {};
-  const auto files=ReadGrandTourManifest(example,directory);
-  if(files.empty()) throw std::runtime_error("GrandTour recording is missing its scan list");
+std::vector<fs::path> PreparedExampleScans(const ExampleDefinition & example,const fs::path & directory) {
+  if(!example.IsPreparedRecording()) return {};
+  const auto files=ReadScanManifest(example,directory);
+  if(files.empty()) throw std::runtime_error("Recording is missing its scan list");
   std::vector<fs::path> paths;paths.reserve(files.size());
   for(const auto & file:files) {
-    auto path=directory/kGrandTourScans/(file.stamp+".bin");
+    auto path=directory/ScanDirectory(example)/(file.stamp+".bin");
     std::error_code error;
     if(fs::file_size(path,error)!=file.bytes || error)
-      throw std::runtime_error("GrandTour recording is incomplete. Reopen it from Open → Examples to repair the download");
+      throw std::runtime_error("Recording is incomplete. Reopen it from Open → Examples to repair the download");
     paths.push_back(std::move(path));
   }
   return paths;
 }
+std::shared_ptr<const ImuTimeline> PreparedExampleImu(const ExampleDefinition & example,const fs::path & directory,
+    const std::function<bool()> & keep_running) {
+  if(const auto * file=AdditionalImu(example)) {
+    return std::make_shared<ImuTimeline>(ReadGrandTourImu(directory/file->name,keep_running));
+  }
+  if(example.IsPreparedRecording())
+    return std::make_shared<ImuTimeline>(ReadMid360Imu(directory/ScanDirectory(example),keep_running));
+  return {};
+}
 ExampleCacheInfo InspectExampleCache(ExampleKind kind) {
   ExampleCacheInfo info;const auto directory=DrivingExampleDirectory(kind);const auto & example=DrivingExample(kind);
-  if(example.grandtour_recording) {
+  if(example.IsPreparedRecording()) {
     std::error_code error;
-    info.present=fs::exists(fs::symlink_status(directory/kGrandTourScans,error));
-    const auto files=ReadGrandTourManifest(example,directory);
+    info.present=fs::exists(fs::symlink_status(directory/ScanDirectory(example),error));
+    const auto files=ReadScanManifest(example,directory);
     std::size_t verified=0;
     for(const auto & file:files) {
-      const auto bytes=fs::file_size(directory/kGrandTourScans/(file.stamp+".bin"),error);
+      const auto bytes=fs::file_size(directory/ScanDirectory(example)/(file.stamp+".bin"),error);
       if(!error) {
         info.bytes+=bytes;
         if(bytes==file.bytes) ++verified;
       }
     }
-    if(verified==example.scan_count) info.files=example.count;
+    info.scans_ready=verified==example.scan_count;
+    if(info.scans_ready && (AdditionalImu(example) || HasPreparedImu(example,directory))) info.files=1;
+    if(const auto * file=AdditionalImu(example)) {
+      const auto bytes=fs::file_size(directory/file->name,error);
+      if(!error) {
+        info.present=true;info.bytes+=bytes;
+        if(bytes==file->bytes) ++info.files;
+      }
+    }
     return info;
   }
   const auto * files=example.archive ? example.archive_members : example.files;
@@ -137,7 +177,7 @@ void DeleteExampleCache(ExampleKind kind) {
       if(error && error!=std::errc::no_such_file_or_directory) throw fs::filesystem_error("Cannot inspect example directory",directory,error);
       if(!fs::exists(status)) return;
       if(fs::is_symlink(directory)) {fs::remove(directory);return;}
-      if(example.grandtour_recording) fs::remove_all(directory/kGrandTourScans);
+      if(example.IsPreparedRecording()) fs::remove_all(directory/ScanDirectory(example));
       if(example.archive) fs::remove(directory/kArchiveReady);
       for(std::size_t i=0;i<example.count;++i) fs::remove(directory/example.files[i].name);
       for(std::size_t i=0;i<example.archive_member_count;++i) fs::remove(directory/example.archive_members[i].name);
@@ -177,23 +217,30 @@ bool Matches(const fs::path & path,const ExampleFile & file) {
   std::error_code ec;
   return fs::file_size(path,ec)==file.bytes && !ec && FileDigest(path)==file.sha256;
 }
+bool Mid360ImuMatches(const fs::path & directory) {
+  if(!HasMid360Imu(directory)) return false;
+  std::ifstream digest(directory/kImuManifest);
+  std::string expected;
+  return (digest>>expected) && FileDigest(directory/kMid360ImuFile)==expected;
+}
 
-void WriteGrandTourManifest(const ExampleDefinition & example,const fs::path & stage,
+void WriteScanManifest(const ExampleDefinition & example,const fs::path & stage,
     const std::function<bool()> & keep_running) {
   std::vector<fs::path> scans;
-  for(const auto & entry:fs::directory_iterator(stage)) scans.push_back(entry.path());
-  if(scans.size()!=example.scan_count) throw std::runtime_error("GrandTour scan count differs from the recording");
+  for(const auto & entry:fs::directory_iterator(stage))
+    if(entry.path().extension()==".bin") scans.push_back(entry.path());
+  if(scans.size()!=example.scan_count) throw std::runtime_error("Prepared scan count differs from the recording");
   std::sort(scans.begin(),scans.end());
-  std::ofstream out(stage/kGrandTourManifest);
+  std::ofstream out(stage/kScanManifest);
   out<<example.files[0].sha256<<'\n';
   for(const auto & scan:scans) {
     if(!keep_running()) throw std::runtime_error("Download canceled");
     const auto digest=FileDigest(scan);
-    if(digest.empty()) throw std::runtime_error("Cannot verify prepared GrandTour scan");
+    if(digest.empty()) throw std::runtime_error("Cannot verify prepared scan");
     out<<scan.stem().string()<<' '<<fs::file_size(scan)<<' '<<digest<<'\n';
   }
   out.close();
-  if(!out) throw std::runtime_error("Cannot save the GrandTour scan list");
+  if(!out) throw std::runtime_error("Cannot save the prepared scan list");
 }
 struct CurlGlobal {
   CurlGlobal() {if(curl_global_init(CURL_GLOBAL_DEFAULT)!=CURLE_OK) throw std::runtime_error("Cannot initialize HTTPS downloads");}
@@ -247,7 +294,7 @@ public:
     curl_easy_setopt(curl,CURLOPT_SSL_VERIFYPEER,1L);curl_easy_setopt(curl,CURLOPT_SSL_VERIFYHOST,2L);
     curl_easy_setopt(curl,CURLOPT_FAILONERROR,1L);curl_easy_setopt(curl,CURLOPT_NOSIGNAL,1L);
     curl_easy_setopt(curl,CURLOPT_CONNECTTIMEOUT_MS,5000L);
-    curl_easy_setopt(curl,CURLOPT_TIMEOUT_MS,example.grandtour_recording ? 0L : example.archive ? 900000L : 90000L);
+    curl_easy_setopt(curl,CURLOPT_TIMEOUT_MS,example.IsPreparedRecording() ? 0L : example.archive ? 900000L : 90000L);
     curl_easy_setopt(curl,CURLOPT_LOW_SPEED_TIME,15L);curl_easy_setopt(curl,CURLOPT_LOW_SPEED_LIMIT,1024L);
     curl_easy_setopt(curl,CURLOPT_USERAGENT,"LiDAR-Studio/0.2 example-downloader");
     curl_easy_setopt(curl,CURLOPT_WRITEFUNCTION,Receive);curl_easy_setopt(curl,CURLOPT_WRITEDATA,&write);
@@ -306,7 +353,7 @@ struct ExampleDataset::Impl {
   bool Fetch(const ExampleDefinition & example,const ExampleFile & file,std::size_t index,
     const fs::path & path,std::unique_ptr<CurlSession> & session)
   {
-    {std::lock_guard<std::mutex> lock(mutex);progress.stage=ExampleStage::Downloading;}
+    {std::lock_guard<std::mutex> lock(mutex);progress.stage=ExampleStage::Downloading;progress.filename=file.name;}
     const auto report=[&,index](std::uint64_t bytes) {
       if(!Continue()) return false;
       Report(index,bytes);return true;
@@ -328,13 +375,15 @@ struct ExampleDataset::Impl {
 
   void RunArchive(const ExampleDefinition & example) {
     const auto & archive=*example.files;
-    const bool grandtour=example.grandtour_recording;
+    const bool prepared=example.IsPreparedRecording();
     bool cached=false;
-    if(grandtour) {
-      const auto files=ReadGrandTourManifest(example,directory);
-      cached=!files.empty() && std::all_of(files.begin(),files.end(),[&](const GrandTourFile & file) {
+    if(prepared) {
+      const auto files=ReadScanManifest(example,directory);
+      const auto scans=directory/ScanDirectory(example);
+      cached=!files.empty() && (AdditionalImu(example) || Mid360ImuMatches(scans)) &&
+        std::all_of(files.begin(),files.end(),[&](const PreparedScan & file) {
         const auto name=file.stamp+".bin";
-        return Continue() && Matches(directory/kGrandTourScans/name,{name.c_str(),file.bytes,file.sha256.c_str()});
+        return Continue() && Matches(directory/ScanDirectory(example)/name,{name.c_str(),file.bytes,file.sha256.c_str()});
       });
     } else {
       const auto * begin=example.archive_members;
@@ -345,10 +394,11 @@ struct ExampleDataset::Impl {
     if(!cached) {
       if(!Continue()) return;
       fs::remove(directory/kArchiveReady);
-      if(grandtour) {
+      if(prepared) {
         std::error_code error;
         const auto space=fs::space(directory,error);
-        if(!error && space.available<archive.bytes+example.scan_count*kGrandTourMaxScanBytes)
+        const auto scratch=example.preparation==ExamplePreparation::LivoxSqlite ? kMid360DrivingDbBytes : 0;
+        if(!error && space.available<archive.bytes+scratch+example.scan_count*MaximumScanBytes(example))
           throw std::runtime_error("Not enough disk space to download and prepare this recording");
       }
       auto prefix=TemporaryPrefix(directory.parent_path(),archive);
@@ -363,9 +413,14 @@ struct ExampleDataset::Impl {
       ArchiveStage stage{std::move(prefix)};
       const auto keep_running=[this]{return Continue();};
       const auto * begin=example.archive_members;
-      if(grandtour) {
-        ConvertGrandTourRecording(download.path,stage.path,example.scan_count,keep_running);
-        WriteGrandTourManifest(example,stage.path,keep_running);
+      if(prepared) {
+        if(example.preparation==ExamplePreparation::GrandTour)
+          ConvertGrandTourRecording(download.path,stage.path,example.scan_count,keep_running);
+        else
+          ConvertMid360Recording(download.path,stage.path,example.preparation,keep_running);
+        WriteScanManifest(example,stage.path,keep_running);
+        if(example.preparation!=ExamplePreparation::GrandTour)
+          settings::AtomicWriteText(stage.path/kImuManifest,FileDigest(stage.path/kMid360ImuFile));
       } else if(const auto * clip=example.movin_clip) {
         ConvertMovinClip(download.path,stage.path,clip->hdf5_bytes,clip->hdf5_sha256,clip->first_frame,
           begin,example.archive_member_count,keep_running);
@@ -380,8 +435,8 @@ struct ExampleDataset::Impl {
           throw std::runtime_error(std::string("Unpacked example checksum mismatch: ")+member.name);
       }
       if(!Continue()) return;
-      if(grandtour) {
-        const auto scans=directory/kGrandTourScans;
+      if(prepared) {
+        const auto scans=directory/ScanDirectory(example);
         fs::remove_all(scans);
         fs::rename(stage.path,scans);
       } else {
@@ -389,10 +444,29 @@ struct ExampleDataset::Impl {
           fs::rename(stage.path/begin[i].name,directory/begin[i].name);
       }
     }
-    if(!grandtour && !ArchiveReady(directory)) settings::AtomicWriteText(directory/kArchiveReady,archive.sha256);
+    if(!prepared && !ArchiveReady(directory)) settings::AtomicWriteText(directory/kArchiveReady,archive.sha256);
     Report(0,archive.bytes,cached);
+    std::size_t cached_files=cached ? 1 : 0;
+    if(const auto * imu=AdditionalImu(example)) {
+      const auto destination=directory/imu->name;
+      const bool imu_cached=Matches(destination,*imu);
+      if(!imu_cached) {
+        if(!Continue()) return;
+        auto temporary=TemporaryPrefix(directory.parent_path(),*imu);temporary+=".part";
+        PartialFile download{std::move(temporary)};
+        std::unique_ptr<CurlSession> session;
+        {std::lock_guard<std::mutex> lock(mutex);progress.files=1;}
+        if(!Fetch(example,*imu,1,download.path,session)) return;
+        if(!Matches(destination,*imu)) {
+          fs::remove(destination);
+          fs::rename(download.path,destination);
+        }
+      }
+      Report(1,imu->bytes,imu_cached);
+      cached_files+=imu_cached ? 1 : 0;
+    }
     std::lock_guard<std::mutex> lock(mutex);
-    progress.files=1;progress.cached=cached ? 1 : 0;
+    progress.files=example.count;progress.cached=cached_files;
   }
 
   void Run() {

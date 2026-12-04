@@ -392,5 +392,9 @@ FrameData LoadFrame(const FrameHandle & handle, FrameIntensity intensity, FrameR
   auto frame=LoadKittiFrame(handle.path,intensity,handle.binary_has_source_intensity);
   frame.timestamp_ns=handle.scan_timestamp_ns;
   frame.acquisition_timestamp_ns=handle.scan_timestamp_ns;
+  if(handle.scan_timestamp_ns && handle.imu_timeline) {
+    frame.frame_id=handle.imu_timeline->recording_lidar_frame;
+    frame.imu=lidar_viewer::MatchFrameImu(*handle.imu_timeline,*handle.scan_timestamp_ns,frame.frame_id);
+  }
   return frame;
 }

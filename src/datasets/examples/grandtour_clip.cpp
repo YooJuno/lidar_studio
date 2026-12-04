@@ -20,7 +20,6 @@
 namespace lidar_viewer {
 namespace {
 namespace fs=std::filesystem;
-constexpr std::string_view source_group="hesai_points_undistorted/";
 constexpr std::size_t max_chunk_bytes=512ull*1024*1024;
 
 void CheckRunning(const std::function<bool()> & keep_running) {
@@ -33,7 +32,7 @@ class TarMembers {
   std::unordered_map<std::string,Member> members_;
 
 public:
-  TarMembers(const fs::path & source,const std::function<bool()> & keep_running):
+  TarMembers(const fs::path & source,std::string_view source_group,const std::function<bool()> & keep_running):
     input_(source,std::ios::binary) {
     std::unique_ptr<struct archive,decltype(&archive_read_free)> reader(archive_read_new(),archive_read_free);
     if (!input_ || !reader || archive_read_support_format_tar(reader.get())!=ARCHIVE_OK)
@@ -81,6 +80,13 @@ public:
 };
 
 using boost::property_tree::ptree;
+ptree ReadMetadata(TarMembers & tar,const std::string & path) {
+  const auto data=tar.Read(path,4096);
+  std::istringstream in(std::string(data.begin(),data.end()));
+  ptree metadata;
+  boost::property_tree::read_json(in,metadata);
+  return metadata;
+}
 std::vector<std::size_t> Dimensions(const ptree & metadata,const char * field) {
   std::vector<std::size_t> result;
   for (const auto & child:metadata.get_child(field)) result.push_back(child.second.get_value<std::size_t>());
@@ -100,10 +106,7 @@ class ScanArray {
 public:
   ScanArray(TarMembers & tar,std::string name,const char * dtype,const std::vector<std::size_t> & shape):
     tar_(tar),name_(std::move(name)),rows_(shape.front()) {
-    const auto data=tar_.Read(name_+"/.zarray",4096);
-    std::istringstream in(std::string(data.begin(),data.end()));
-    ptree metadata;
-    boost::property_tree::read_json(in,metadata);
+    const ptree metadata=ReadMetadata(tar_,name_+"/.zarray");
     const auto chunks=Dimensions(metadata,"chunks");
     if (metadata.get<int>("zarr_format")!=2 || metadata.get<std::string>("dtype")!=dtype ||
         metadata.get<std::string>("order")!="C" || metadata.get<std::string>("filters")!="null" ||
@@ -154,7 +157,7 @@ void ConvertGrandTourRecording(const fs::path & source,const fs::path & stage,st
   const std::uint16_t little_endian=1;
   if (*reinterpret_cast<const unsigned char *>(&little_endian)!=1)
     throw std::runtime_error("GrandTour examples require little-endian playback");
-  TarMembers tar(source,keep_running);
+  TarMembers tar(source,"hesai_points_undistorted/",keep_running);
   ScanArray<float> points(tar,"points","<f4",{scan_count,points_per_scan,3});
   ScanArray<float> intensity(tar,"intensity","<f4",{scan_count,points_per_scan});
   ScanArray<std::uint32_t> valid(tar,"valid","<u4",{scan_count,1});
@@ -186,5 +189,47 @@ void ConvertGrandTourRecording(const fs::path & source,const fs::path & stage,st
     output.close();
     if (scan.empty() || !output) throw std::runtime_error("Cannot save GrandTour scan "+std::to_string(frame+1));
   }
+}
+
+ImuTimeline ReadGrandTourImu(const fs::path & source,const std::function<bool()> & keep_running) {
+  TarMembers tar(source,"adis_imu/",keep_running);
+  const auto shape=Dimensions(ReadMetadata(tar,"timestamp/.zarray"),"shape");
+  if (shape.size()!=1 || !shape.front() || shape.front()>1000000)
+    throw std::runtime_error("Unsupported GrandTour IMU sample count");
+  const auto count=shape.front();
+  ScanArray<double> times(tar,"timestamp","<f8",{count});
+  ScanArray<double> acceleration(tar,"lin_acc","<f8",{count,3});
+  ScanArray<double> angular_velocity(tar,"ang_vel","<f8",{count,3});
+  const auto attrs=ReadMetadata(tar,".zattrs");
+  const auto vector=[](const double * values) {return ImuVector{values[0],values[1],values[2]};};
+  ImuTimeline result;
+  result.frame_id=attrs.get<std::string>("frame_id");
+  result.recording_lidar_frame="hesai_lidar";
+  result.topic="/boxi/adis/imu";
+  // Both sensor rotations are reported as box_base from sensor. The Hesai
+  // quaternion is shared by the three pinned recordings.
+  const auto & rotation=attrs.get_child("transform.rotation");
+  result.static_rotations={
+    {attrs.get<std::string>("transform.base_frame_id"),result.frame_id,
+      {rotation.get<double>("x"),rotation.get<double>("y"),rotation.get<double>("z"),rotation.get<double>("w")}},
+    {"box_base","hesai_lidar",{-0.7093301791430758,0.7048516039326548,0.003921407292290494,-0.004419949690193552}}
+  };
+  std::vector<ImuObservation> samples;
+  samples.reserve(count);
+  for (std::size_t index=0;index<count;++index) {
+    if (index%256==0) CheckRunning(keep_running);
+    const double stamp=*times.Row(index);
+    if (!std::isfinite(stamp) || stamp<=0 || stamp>4e9) throw std::runtime_error("Invalid GrandTour IMU timestamp");
+    ImuObservation sample;
+    sample.timestamp_ns=std::llround(stamp*1e9);
+    sample.acceleration=vector(acceleration.Row(index));
+    sample.angular_velocity=vector(angular_velocity.Row(index));
+    sample.acceleration_valid=sample.gyro_valid=true;
+    samples.push_back(sample);
+    result.received_timestamps.push_back(sample.timestamp_ns);
+  }
+  std::sort(result.received_timestamps.begin(),result.received_timestamps.end());
+  result.samples=EstimateImuGravity(samples);
+  return result;
 }
 }

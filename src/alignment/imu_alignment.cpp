@@ -57,6 +57,34 @@ ImuVector RotateImuVector(const ImuQuaternion & q, const ImuVector & v)
   return {p.x, p.y, p.z};
 }
 
+void NormalizeLivoxImuAcceleration(std::vector<ImuObservation> & observations)
+{
+  // Livox Driver2 forwards acceleration in g from the sensor. Confirm the
+  // units from the recording, since some publishers already convert to SI.
+  constexpr double gravity = 9.80665;
+  std::size_t valid = 0, near_one_g = 0;
+  for (const auto & sample : observations) {
+    if (!sample.acceleration_valid) continue;
+    const auto & gyro = sample.angular_velocity;
+    const double turn_rate = std::hypot(gyro.x, gyro.y, gyro.z);
+    // Use stationary samples to distinguish units, as in gravity estimation.
+    const bool gyro_usable = sample.gyro_valid && turn_rate < 20;
+    if (gyro_usable && turn_rate >= .35) continue;
+    const auto & acceleration = sample.acceleration;
+    const double magnitude = std::hypot(acceleration.x, acceleration.y, acceleration.z);
+    if (!std::isfinite(magnitude)) continue;
+    ++valid;
+    if (std::abs(magnitude - 1) < 1.5 / gravity) ++near_one_g;
+  }
+  if (near_one_g <= valid / 2) return;
+  for (auto & sample : observations) {
+    auto & acceleration = sample.acceleration;
+    acceleration.x *= gravity;
+    acceleration.y *= gravity;
+    acceleration.z *= gravity;
+  }
+}
+
 std::vector<ImuGravitySample> EstimateImuGravity(const std::vector<ImuObservation> & observations)
 {
   constexpr double gravity = 9.80665;

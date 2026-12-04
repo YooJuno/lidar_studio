@@ -105,7 +105,10 @@ int main(int argc,char ** argv) {
       const std::string_view contents=recording.included_data;
       const bool ouster=example.kind==ExampleKind::OusterOs0 || example.kind==ExampleKind::OusterOs1 ||
         example.kind==ExampleKind::OusterOs2;
-      Check(recording.imu==(ouster ? ExampleImuAvailability::RawPcapOnly : ExampleImuAvailability::NotIncluded),
+      const bool imu_playback=example.IsPreparedRecording();
+      const auto imu=imu_playback ? ExampleImuAvailability::Playback :
+        ouster ? ExampleImuAvailability::RawPcapOnly : ExampleImuAvailability::NotIncluded;
+      Check(recording.imu==imu,
         "Wrong IMU availability in saved example details");
       Check((contents.find("PCAP")!=std::string_view::npos)==ouster,
         "Saved example details confuse packet captures and point cloud files");
@@ -113,13 +116,18 @@ int main(int argc,char ** argv) {
       if(example.movin_clip) Check(contents.find("XYZ-only")!=std::string_view::npos,
         "MOVIN saved example details should describe its source XYZ-only point clouds");
       if(example.kind==ExampleKind::Quick) continue;
-      Check((example.channels>0 || example.movin_clip) && example.frame_rate>0 && example.scan_count>0,
+      Check((example.channels>0 || example.movin_clip || example.IsPreparedRecording()) && example.frame_rate>0 && example.scan_count>0,
         "Missing sensor or playback metadata");
-      if(example.grandtour_recording) {
-        Check(example.archive && example.count==1 && !example.archive_members && !example.movin_clip &&
-          fs::path(example.files[0].name).extension()==".tar" && example.files[0].bytes>1000000000 &&
-          std::strlen(example.files[0].sha256)==64 && example.scan_count>2000,
-          "GrandTour needs a pinned full-length TAR recording");
+      if(example.IsPreparedRecording()) {
+        const bool grandtour=example.preparation==ExamplePreparation::GrandTour;
+        const auto extension=grandtour ? ".tar" : example.preparation==ExamplePreparation::LivoxBag ? ".bag" : ".zip";
+        Check(example.archive && example.count==(grandtour ? 2u : 1u) && !example.archive_members &&
+          !example.movin_clip && fs::path(example.files[0].name).extension()==extension &&
+          example.files[0].bytes>0 && std::strlen(example.files[0].sha256)==64,
+          "Prepared example needs a pinned source recording");
+        if(grandtour)
+          Check(std::string_view(example.files[1].name)=="adis-imu.tar" && example.files[1].bytes &&
+            std::strlen(example.files[1].sha256)==64,"GrandTour needs the matching pinned IMU stream");
         continue;
       }
       if(example.archive) {

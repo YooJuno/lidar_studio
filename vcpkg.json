@@ -13,6 +13,7 @@
     },
     "openssl",
     "blosc",
+    "sqlite3",
     "zlib",
     {
       "name": "hdf5",

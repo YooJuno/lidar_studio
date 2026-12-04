@@ -424,34 +424,6 @@ FrameData DecodeLivoxCloud(const rmw_serialized_message_t & message, bool preser
   return frame;
 }
 
-void NormalizeLivoxImuAcceleration(std::vector<lidar_viewer::ImuObservation> & observations)
-{
-  // Livox Driver2 forwards acceleration in g from the sensor. Confirm the
-  // units from the recording, since some publishers already convert to SI.
-  constexpr double gravity = 9.80665;
-  std::size_t valid = 0, near_one_g = 0;
-  for (const auto & sample : observations) {
-    if (!sample.acceleration_valid) continue;
-    const auto & gyro = sample.angular_velocity;
-    const double turn_rate = std::hypot(gyro.x, gyro.y, gyro.z);
-    // Use stationary samples to distinguish units, as in gravity estimation.
-    const bool gyro_usable = sample.gyro_valid && turn_rate < 20;
-    if (gyro_usable && turn_rate >= .35) continue;
-    const auto & acceleration = sample.acceleration;
-    const double magnitude = std::hypot(acceleration.x, acceleration.y, acceleration.z);
-    if (!std::isfinite(magnitude)) continue;
-    ++valid;
-    if (std::abs(magnitude - 1) < 1.5 / gravity) ++near_one_g;
-  }
-  if (near_one_g <= valid / 2) return;
-  for (auto & sample : observations) {
-    auto & acceleration = sample.acceleration;
-    acceleration.x *= gravity;
-    acceleration.y *= gravity;
-    acceleration.z *= gravity;
-  }
-}
-
 void BuildBagImuTimelines(lidar_viewer::ImuTimeline & timeline,
   std::vector<lidar_viewer::ImuObservation> & observations)
 {
@@ -796,7 +768,7 @@ static std::vector<FrameHandle> IndexBag(const fs::path & input, const std::stri
     if (point_topic.format == PointFormat::Livox && imu->frame_id == "livox_frame" &&
       (imu->topic == "/livox/imu" || imu->topic.rfind("/livox/imu_", 0) == 0))
     {
-      NormalizeLivoxImuAcceleration(observations);
+      lidar_viewer::NormalizeLivoxImuAcceleration(observations);
     }
     BuildBagImuTimelines(*imu, observations);
     imu->status = imu->topic.empty() ? "No IMU topic recorded" : "No reliable IMU gravity estimate";

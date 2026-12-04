@@ -1812,8 +1812,13 @@ std::vector<FrameHandle> ResolveViewerInput(const fs::path & path,const std::str
   if (lidar_viewer::IsIncompleteExample(path))
     throw std::runtime_error("Finish the example download under Open before opening its recording");
   const auto * example=lidar_viewer::FindExampleAtPath(path);
-  if (example && example->grandtour_recording && fs::is_directory(path)) {
-    const auto paths=lidar_viewer::GrandTourExampleScans(*example,lidar_viewer::DrivingExampleDirectory(example->kind));
+  if (example && example->IsPreparedRecording() && fs::is_directory(path)) {
+    const auto directory=lidar_viewer::DrivingExampleDirectory(example->kind);
+    const auto paths=lidar_viewer::PreparedExampleScans(*example,directory);
+    const auto imu=lidar_viewer::PreparedExampleImu(*example,directory,[load]{
+      if(load) load->CheckCancelled();
+      return true;
+    });
     std::vector<FrameHandle> scans;
     scans.reserve(paths.size());
     for (const auto & file:paths) {
@@ -1822,6 +1827,7 @@ std::vector<FrameHandle> ResolveViewerInput(const fs::path & path,const std::str
       scan.path=file;
       scan.label=FileDisplayName(file);
       scan.scan_timestamp_ns=1000*std::stoll(file.stem().string());
+      scan.imu_timeline=imu;
       scans.push_back(std::move(scan));
     }
     return scans;
@@ -5025,7 +5031,10 @@ void BuildExampleDetails(ViewerState & state, float scale)
       field("Playback rate",rate);
     }
     field("Included data",info.included_data);
-    field("IMU",info.imu==lidar_viewer::ExampleImuAvailability::RawPcapOnly ?
+    if(info.imu==lidar_viewer::ExampleImuAvailability::Playback)
+      field("IMU",entry.preparation==lidar_viewer::ExamplePreparation::GrandTour ?
+        "ADIS16475-2 · synchronized replay" : "MID-360 built-in IMU · synchronized replay");
+    else field("IMU",info.imu==lidar_viewer::ExampleImuAvailability::RawPcapOnly ?
       "In raw PCAP (unavailable during replay)" : "Not included");
     field("Publisher",entry.source);
     field("License",entry.license);
@@ -5151,12 +5160,14 @@ void BuildExampleChooser(ViewerState & state, float scale, bool input_busy,
   } else if(state.example_kind==example.kind && progress.stage==lidar_viewer::ExampleStage::Canceled) ImGui::TextDisabled("Download canceled. Completed files are kept.");
   const auto & info=state.example_cache_info;
   const auto & current=lidar_viewer::DrivingExample(state.example_kind);
-  if(state.example_cache_future.valid()) ImGui::TextDisabled("Checking saved files...");
-  else if(info.files && current.archive) ImGui::TextDisabled("Saved  |  %zu frames  |  %.1f MB",current.scan_count,info.bytes/1000000.);
-  else if(info.files) ImGui::TextDisabled("Saved  |  %zu / %zu frames  |  %.1f MB",info.files,current.count,info.bytes/1000000.);
-  else ImGui::TextDisabled("Not downloaded");
-  ImGui::Spacing();
   const bool saved=info.files==current.count;
+  if(state.example_cache_future.valid()) ImGui::TextDisabled("Checking saved files...");
+  else if(info.scans_ready && current.preparation==lidar_viewer::ExamplePreparation::GrandTour && !saved)
+    ImGui::TextDisabled("Saved LiDAR  |  IMU required");
+  else if(saved && current.archive) ImGui::TextDisabled("Saved  |  %zu frames  |  %.1f MB",current.scan_count,info.bytes/1000000.);
+  else if(info.files) ImGui::TextDisabled("Saved  |  %zu / %zu frames  |  %.1f MB",info.files,current.count,info.bytes/1000000.);
+  else ImGui::TextDisabled("%s",current.IsPreparedRecording() ? "LiDAR + IMU  |  Not downloaded" : "Not downloaded");
+  ImGui::Spacing();
   ImGui::BeginDisabled(input_busy);
   ImGui::PushStyleColor(ImGuiCol_Button,ui::SelectionColor());
   if(ImGui::Button(failed ? "Retry" : saved ? "Open saved recording" : "Download and open",{200*scale,0})) StartDrivingExample(state);

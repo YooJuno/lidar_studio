@@ -24,8 +24,10 @@ struct ExampleFile {
 enum class ExampleKind {
   Quick,Urban30,Urban60,Velodyne30,Velodyne60,At12830,At12860,OusterOs0,OusterOs1,OusterOs2,
   LcasPeople,BoreasTraffic,BoreasPedestrians,BoreasWinter,UrbanRoadside,HeightFusionIntersection,HeightFusionRoad,Movin,
-  GrandTourEth,GrandTourAlbis,GrandTourIndustrial
+  GrandTourEth,GrandTourAlbis,GrandTourIndustrial,
+  Mid360Driving,Mid360CampusLong,Mid360Dormitory,Mid360Campus,Mid360Office,Mid360Mall
 };
+enum class ExamplePreparation { None, GrandTour, LivoxBag, LivoxSqlite };
 struct MovinExampleClip {
   std::uint64_t archive_offset;
   std::uint64_t hdf5_bytes;
@@ -51,13 +53,14 @@ struct ExampleDefinition {
   bool archive_member_subset{false};
   std::optional<float> default_ground_z{};
   const MovinExampleClip * movin_clip{nullptr};
-  bool grandtour_recording{false};
+  ExamplePreparation preparation{ExamplePreparation::None};
   std::uint64_t TotalBytes() const;
   bool IsExampleVariant(const ExampleDefinition & other) const {return files==other.files;}
+  bool IsPreparedRecording() const {return preparation!=ExamplePreparation::None;}
 };
-const std::array<ExampleDefinition,21> & DrivingExamples();
+const std::array<ExampleDefinition,27> & DrivingExamples();
 const ExampleDefinition & DrivingExample(ExampleKind kind);
-enum class ExampleImuAvailability { NotIncluded, RawPcapOnly };
+enum class ExampleImuAvailability { NotIncluded, RawPcapOnly, Playback };
 struct ExampleRecordingInfo {
   const char * location;
   const char * description;
@@ -72,10 +75,16 @@ std::filesystem::path DrivingExampleDirectory(ExampleKind kind=ExampleKind::Quic
 bool IsDrivingExample(const std::filesystem::path & path);
 bool IsIncompleteExample(const std::filesystem::path & path);
 const ExampleDefinition * FindExampleAtPath(const std::filesystem::path & path);
-// Reads the published, validated frame list for an installed GrandTour recording.
-std::vector<std::filesystem::path> GrandTourExampleScans(const ExampleDefinition & example,
+// The frame list of an installed portable recording, in acquisition order.
+std::vector<std::filesystem::path> PreparedExampleScans(const ExampleDefinition & example,
   const std::filesystem::path & directory);
-struct ExampleCacheInfo {std::size_t files{0};std::uint64_t bytes{0};bool present{false};};
+std::shared_ptr<const ImuTimeline> PreparedExampleImu(const ExampleDefinition & example,
+  const std::filesystem::path & directory, const std::function<bool()> & keep_running);
+struct ExampleCacheInfo {
+  std::size_t files{0};
+  std::uint64_t bytes{0};
+  bool present{false},scans_ready{false};
+};
 // Metadata only; full SHA-256 verification is performed before opening.
 ExampleCacheInfo InspectExampleCache(ExampleKind kind);
 // Deletes only this app-owned cache selection. Does not follow directory symlinks.

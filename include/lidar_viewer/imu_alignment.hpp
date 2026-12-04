@@ -62,9 +62,11 @@ struct ImuTimeline
   std::vector<std::int64_t> received_timestamps;
   std::vector<ImuStaticRotation> static_rotations;
   AcquisitionClock acquisition;
+  std::string recording_lidar_frame;
 };
 
 std::vector<ImuGravitySample> EstimateImuGravity(const std::vector<ImuObservation> & observations);
+void NormalizeLivoxImuAcceleration(std::vector<ImuObservation> & observations);
 std::optional<ImuQuaternion> FindImuStaticRotation(
   const std::vector<ImuStaticRotation> & transforms,
   const std::string & source, const std::string & target);
