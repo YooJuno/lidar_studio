@@ -371,6 +371,47 @@ int main()
         !kiss.scans[2].pose && kiss.scans[3].pose,"KISS-ICP failed the sparse-frame recovery");
     }
 
+    {
+      const auto untimed=m::RunComparison(frames,10,opts,{m::Method::ContinuousIcp},{},progress);
+      Require(untimed.methods.empty() && untimed.odometry_error.find("per-point times")!=std::string::npos,
+        "Continuous-time ICP silently accepted missing point times");
+      auto timed_frames=frames;
+      for (std::size_t i=0;i<timed_frames.size();++i) {
+        auto & handle=timed_frames[i];
+        handle.motion_profile=MotionProfile::Mid360Indoor;
+        auto sidecar=handle.path;
+        sidecar.replace_extension(".livox");
+        std::ofstream timing(sidecar,std::ios::binary);
+        const auto count=fs::file_size(handle.path)/sizeof(KittiPoint);
+        const std::int64_t base=10000000000ll+static_cast<std::int64_t>(i)*100000000;
+        timing.write(reinterpret_cast<const char *>(&base),sizeof(base));
+        for (std::uint64_t j=0;j<count;++j) {
+          const auto offset=static_cast<std::uint32_t>(j*90000000/count);
+          timing.write(reinterpret_cast<const char *>(&offset),sizeof(offset));
+          timing.write("\0\0",2);
+        }
+      }
+      const auto timed=m::RunComparison(timed_frames,10,opts,{m::Method::ContinuousIcp},{},progress);
+      Require(timed.methods.size()==1 && timed.odometry_error.empty(),"Continuous-time ICP replay failed");
+      const auto & estimate=timed.methods.front();
+      Require(estimate.scans[1].pose && std::abs(estimate.scans[1].pose->position.x-.26f)<.20f &&
+        !estimate.scans[2].pose && !estimate.map.empty(),"Timed ICP failed motion recovery");
+    }
+    if (m::HasKissIcp()) {
+      m::LioInput input;
+      input.wheel.csv=fixture.directory/"wheel.csv";
+      {
+        std::ofstream wheel(input.wheel.csv);
+        wheel<<"scan,x_m,y_m,yaw_deg\n11,0,0,0\n12,0.26,0,1.604\n14,0.33,0,2.177\n15,0,0,0\n";
+      }
+      progress.completed.store(0);
+      const auto comparison=m::RunComparison(frames,10,opts,{m::Method::KinematicIcp},input,progress);
+      Require(comparison.methods.size()==1 && comparison.odometry_error.empty(),"Kinematic-ICP replay failed");
+      const auto & estimate=comparison.methods.front();
+      Require(!estimate.scans[2].pose && estimate.scans[3].pose && !estimate.map.empty(),
+        "Kinematic-ICP invented a wheel pose or lost a matched scan");
+    }
+
     const float quarter_turn = std::sqrt(.5f);
     const m::Pose playback_pose{{2.f,3.f,4.f}, {0,0,quarter_turn,quarter_turn}};
     const auto overlay = m::LoadScanOverlay(frames[2], opts, playback_pose);

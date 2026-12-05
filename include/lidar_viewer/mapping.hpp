@@ -7,9 +7,13 @@
 
 namespace lidar_viewer::mapping
 {
-enum class Method {Icp, Gicp, Ndt, Lio, ElevatorLio, KissIcp, RkoLio};
+enum class Method {Icp, Gicp, Ndt, Lio, ElevatorLio, KissIcp, RkoLio, Loam, ContinuousIcp, KinematicIcp};
 inline constexpr std::array<Method, 3> kMethods{Method::Icp, Method::Gicp, Method::Ndt};
 const char * MethodName(Method method);
+inline bool IsNativeOdometry(Method method) {
+  return method==Method::KissIcp || method==Method::Loam ||
+    method==Method::ContinuousIcp || method==Method::KinematicIcp;
+}
 inline bool IsLio(Method method) {return method==Method::Lio || method==Method::ElevatorLio || method==Method::RkoLio;}
 
 struct Options
@@ -64,7 +68,7 @@ struct Progress
   std::atomic<std::size_t> completed{0};
   std::atomic<bool> cancel{false};
   std::atomic<bool> awaiting_lio{false};
-  std::atomic<bool> estimating_kiss{false};
+  std::atomic<int> active_odometry{-1};
 };
 
 struct ScanOverlay

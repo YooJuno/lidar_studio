@@ -1,13 +1,11 @@
-#include "lidar_viewer/lio_mapping.hpp"
+#include "mapping_motion_internal.hpp"
 
 #ifdef LIDAR_STUDIO_HAS_KISS_ICP
-#include "lidar_viewer/example_dataset.hpp"
 #include <kiss_icp/pipeline/KissICP.hpp>
 #include <tbb/task_arena.h>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <fstream>
 #endif
 
 namespace lidar_viewer::mapping {
@@ -22,29 +20,6 @@ bool HasKissIcp()
 }
 
 #ifdef LIDAR_STUDIO_HAS_KISS_ICP
-namespace {
-
-std::vector<double> PointTimes(const FrameHandle & frame, std::size_t count)
-{
-  if (frame.motion_profile==MotionProfile::None || count==0) return {};
-  auto sidecar=frame.path;
-  sidecar.replace_extension(kLivoxTimingExtension);
-  std::error_code error;
-  if (fs::file_size(sidecar,error)!=8+count*6 || error) return {};
-  std::ifstream input(sidecar,std::ios::binary);
-  input.seekg(8);
-  std::vector<double> times;
-  times.reserve(count);
-  for (std::size_t i=0;i<count;++i) {
-    std::uint32_t ns{};
-    if (!input.read(reinterpret_cast<char *>(&ns),4) || !input.ignore(2) || ns>=1000000000) return {};
-    times.push_back(ns);
-  }
-  return times;
-}
-
-}  // namespace
-
 MethodResult EstimateKissIcp(const std::vector<FrameHandle> & frames, std::size_t first_frame,
   const Options & options, Progress & progress)
 {
@@ -80,7 +55,7 @@ MethodResult EstimateKissIcp(const std::vector<FrameHandle> & frames, std::size_
     }
     row.timestamp_ns=scan.acquisition_timestamp_ns ? scan.acquisition_timestamp_ns : scan.timestamp_ns;
     const auto started=std::chrono::steady_clock::now();
-    const auto point_times=PointTimes(frames[i],scan.points.size());
+    const auto point_times=ScanPointTimes(frames[i],scan);
     std::vector<double> times;
     std::vector<Eigen::Vector3d> points;
     points.reserve(scan.points.size());
@@ -120,8 +95,7 @@ MethodResult EstimateKissIcp(const std::vector<FrameHandle> & frames, std::size_
       if (!lost) {
         const auto & p=pose.translation();
         const auto q=pose.unit_quaternion();
-        row.pose=Pose{{float(p.x()),float(p.y()),float(p.z())},
-          {float(q.x()),float(q.y()),float(q.z()),float(q.w())}};
+        row.pose=OdometryPose(p,q);
         row.status=previous_pose ? Status::Registered : Status::Seed;
         previous_pose=true;
       }

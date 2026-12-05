@@ -241,6 +241,18 @@ source /opt/ros/jazzy/setup.bash
 - **KISS-ICP**는 IMU 없이 BIN·NPY·PCD·PCAP 등 앱에서 열 수 있는 스캔 시퀀스에 사용 가능. 준비된 MID-360 예제에서는 포인트별 시각으로 스캔 왜곡을 보정.
 - 소스 빌드에서 KISS-ICP와 RKO-LIO를 포함하려면 CMake 3.22 이상, C++20 지원 컴파일러, oneTBB와 함께 `-DLIDAR_STUDIO_ENABLE_EXTENDED_ODOMETRY=ON` 사용.
 
+### 포인트별 시각, 스캔 라인, 휠 오도메트리
+
+| Mapping 방식 | 추가 입력 |
+| --- | --- |
+| **LOAM features** | 포인트별 `ring` 또는 `scan_id`가 있는 회전형 LiDAR 녹화. Ouster PCAP나 해당 필드를 담은 PCD 사용 가능 |
+| **Continuous-time ICP** | 기록된 포인트별 시각. 앱의 MID-360 시각 파일, Ouster PCAP 컬럼 시각, `timestamp_ns`가 포함된 PCD 사용 가능 |
+| **Kinematic-ICP** | 휠 오도메트리 CSV와 LiDAR의 로봇 베이스 기준 장착 위치·방향 |
+
+**Continuous-time ICP**는 스캔 시작·끝의 자세를 함께 맞추는 LiDAR Studio 구현. **LOAM features**는 스캔 라인에서 모서리와 평면 특징을 추출해 정합. **Kinematic-ICP**는 평면을 주행하는 바퀴 로봇의 이동 제약과 휠 오도메트리를 사용.
+
+**Kinematic-ICP → Open wheel poses CSV**에서 CSV를 연 다음 **LiDAR to robot calibration**에 라이다 원점의 베이스 기준 XYZ와 roll/pitch/yaw 입력. CSV 헤더는 `timestamp_ns,x_m,y_m,yaw_deg` 또는 `scan,x_m,y_m,yaw_deg`. 시각은 LiDAR와 같은 시계의 나노초, 스캔 번호는 전체 녹화의 1번부터 시작. 시각 기반 입력은 두 휠 포즈 간격이 200 ms 이내일 때 보간. **LOAM features**를 소스 빌드에 포함하려면 Ceres 2.1 이상 필요.
+
 ## Controls
 
 - **Scan Viewer**에서 점군을 재생하고 분석. 캔버스 아래 **Open**으로 파일·녹화·예제 열기, **Live**로 센서 연결.

@@ -92,6 +92,9 @@ struct BagReadIssue
 struct FrameData
 {
   std::vector<KittiPoint> points;
+  // Optional sensor metadata, aligned one-to-one with the raw points.
+  std::vector<std::uint16_t> point_rings;
+  std::vector<std::int64_t> point_times_ns;
   // Display-normalized input retains decoded intensities in point order.
   // A null buffer on display input means there are no source intensities.
   // Copies share this immutable buffer; derived or reordered clouds clear it.

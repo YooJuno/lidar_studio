@@ -44,6 +44,8 @@ void Trace(const char * name)
 ImVec4 MethodColor(m::Method method)
 {
   const auto & palette = ui::LabelColors();
+  if (method==m::Method::ContinuousIcp) return ui::Tone({.71f,.89f,.43f,1},{.32f,.49f,.09f,1});
+  if (method==m::Method::KinematicIcp) return ui::Tone({.92f,.89f,.56f,1},{.58f,.47f,.08f,1});
   return palette[static_cast<std::size_t>(method)];
 }
 
@@ -485,6 +487,9 @@ struct MappingWorkspace::Impl
   m::Options settings;
   std::array<bool, m::kMethods.size()> methods{true, true, true};
   bool kiss_on{false}, lio_on{false}, elevator_on{false}, rko_on{false};
+  bool loam_on{false}, continuous_on{false}, kinematic_on{false};
+  m::WheelInput wheel;
+  FileDialog wheel_picker;
   const fs::path lio_worker=m::FindLioWorker();
   const fs::path rko_worker=m::FindLioWorker(m::Method::RkoLio);
   MappingInput input;
@@ -670,7 +675,9 @@ struct MappingWorkspace::Impl
       return;
     }
     input = latest;
-    kiss_on=lio_on=elevator_on=rko_on=false;
+    kiss_on=lio_on=elevator_on=rko_on=loam_on=continuous_on=kinematic_on=false;
+    wheel_picker.Cancel();
+    wheel={};
     if (std::none_of(methods.begin(),methods.end(),[](bool on) {return on;})) methods[1]=true;
     first = 1;
     last = static_cast<int>(std::clamp<std::size_t>(input.scan_count,1,120));
@@ -692,7 +699,11 @@ struct MappingWorkspace::Impl
     for (std::size_t i = 0; i < methods.size(); ++i) if (methods[i]) chosen.push_back(m::kMethods[i]);
     if (kiss_on && m::HasKissIcp()) chosen.push_back(m::Method::KissIcp);
     m::LioInput lio;
+    lio.wheel=wheel;
     const auto & first_scan=frames.at(input.first_index);
+    if (loam_on && m::HasLoam() && m::CanUseScanRings(first_scan)) chosen.push_back(m::Method::Loam);
+    if (continuous_on && m::CanUseScanTiming(first_scan)) chosen.push_back(m::Method::ContinuousIcp);
+    if (kinematic_on && m::HasKissIcp() && !wheel.csv.empty()) chosen.push_back(m::Method::KinematicIcp);
     const bool timed=m::HasLioPointTiming(first_scan);
     if (timed && first_scan.motion_profile==MotionProfile::Mid360Indoor && !lio_worker.empty()) {
       if (lio_on) chosen.push_back(m::Method::Lio);
@@ -711,9 +722,9 @@ struct MappingWorkspace::Impl
     message.clear();
     pending_recording = job;
     const auto independent=std::count_if(chosen.begin(),chosen.end(),
-      [](m::Method method) {return m::IsLio(method) || method==m::Method::KissIcp;});
-    job_total=job->frames.size()*(independent+(static_cast<std::size_t>(independent)<chosen.size())+
-      (std::find(chosen.begin(),chosen.end(),m::Method::KissIcp)!=chosen.end()));
+      [](m::Method method) {return m::IsLio(method) || m::IsNativeOdometry(method);});
+    const auto native=std::count_if(chosen.begin(),chosen.end(),m::IsNativeOdometry);
+    job_total=job->frames.size()*(independent+(static_cast<std::size_t>(independent)<chosen.size())+native);
     progress = std::make_shared<m::Progress>();
     if (std::getenv("LIDAR_VIEWER_UI_TRACE"))
       std::cout << "Mapping source frames " << begin << ' ' << end-1 << std::endl;
@@ -938,6 +949,10 @@ struct MappingWorkspace::Impl
         } else {
           message = "2D map generation cancelled.";
         }
+      }
+      if (const auto file=wheel_picker.Poll()) {
+        if (!file->error.empty()) error=file->error;
+        else if (!file->path.empty()) wheel.csv=file->path;
       }
       if (const auto folder = picker.Poll()) {
         auto exported = std::move(pending_export);
@@ -1164,6 +1179,16 @@ struct MappingWorkspace::Impl
       Trace("kiss_icp");
       ImGui::SetItemTooltip("LiDAR-only odometry. Deskews scans that have per-point timestamps.");
     }
+    const bool loam_ready=m::HasLoam() && m::CanUseScanRings(first_scan);
+    const bool continuous_ready=m::CanUseScanTiming(first_scan);
+    if (loam_ready) {
+      ImGui::Checkbox("LOAM features",&loam_on);
+      ImGui::SetItemTooltip("Matches edge and plane features using recorded scan lines.");
+    }
+    if (continuous_ready) {
+      ImGui::Checkbox("Continuous-time ICP",&continuous_on);
+      ImGui::SetItemTooltip("Fits motion within each scan using recorded per-point timestamps.");
+    }
     const bool timed=m::HasLioPointTiming(first_scan);
     const bool lio_ready=timed && first_scan.motion_profile==MotionProfile::Mid360Indoor && !lio_worker.empty();
     const bool rko_ready=timed && !rko_worker.empty();
@@ -1193,6 +1218,31 @@ struct MappingWorkspace::Impl
       ImGui::TextWrapped("%s",timed ? "No compatible LIO engine in this build." :
         "For LIO, reopen this example using Prepare LIO input.");
     }
+    if (m::HasKissIcp()) {
+      ImGui::SeparatorText("LiDAR + wheel odometry");
+      ImGui::Checkbox("Kinematic-ICP",&kinematic_on);
+      if (kinematic_on) {
+        ImGui::BeginDisabled(wheel_picker.Active());
+        if (ImGui::Button(wheel.csv.empty() ? "Open wheel poses CSV" : "Replace wheel poses CSV"))
+          wheel_picker.OpenFile(wheel.csv.empty() ? UserHome() : wheel.csv.parent_path());
+        ImGui::EndDisabled();
+        if (!wheel.csv.empty()) ImGui::TextWrapped("%s",wheel.csv.filename().u8string().c_str());
+        ImGui::TextDisabled("CSV column format");
+        ImGui::SetItemTooltip("Header: timestamp_ns,x_m,y_m,yaw_deg or scan,x_m,y_m,yaw_deg. Scan numbers start at 1.");
+        if (ImGui::CollapsingHeader("LiDAR to robot calibration",ImGuiTreeNodeFlags_DefaultOpen)) {
+          float origin[]{wheel.lidar_origin_in_base_m.x,wheel.lidar_origin_in_base_m.y,wheel.lidar_origin_in_base_m.z};
+          float rotation[]{wheel.lidar_rpy_in_base_deg.x,wheel.lidar_rpy_in_base_deg.y,wheel.lidar_rpy_in_base_deg.z};
+          ImGui::TextUnformatted("LiDAR origin in base (m)");
+          ImGui::SetNextItemWidth(-1);
+          if (ImGui::InputFloat3("##WheelLidarTranslation",origin,"%.3f"))
+            wheel.lidar_origin_in_base_m={origin[0],origin[1],origin[2]};
+          ImGui::TextUnformatted("Roll, pitch, yaw (deg)");
+          ImGui::SetNextItemWidth(-1);
+          if (ImGui::InputFloat3("##WheelLidarRotation",rotation,"%.1f"))
+            wheel.lidar_rpy_in_base_deg={rotation[0],rotation[1],rotation[2]};
+        }
+      }
+    }
     ImGui::SetNextItemWidth(94*scale);
     ImGui::SliderFloat("Map voxel (m)", &settings.voxel_m, .2f, 2.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     if (ImGui::CollapsingHeader("LiDAR registration settings")) {
@@ -1205,7 +1255,9 @@ struct MappingWorkspace::Impl
     }
     ImGui::Spacing();
     const bool any_method=std::any_of(methods.begin(),methods.end(),[](bool on) {return on;}) ||
-      (kiss_on && m::HasKissIcp()) || (lio_ready && (lio_on || elevator_on)) || (rko_ready && rko_on);
+      (kiss_on && m::HasKissIcp()) || (lio_ready && (lio_on || elevator_on)) || (rko_ready && rko_on) ||
+      (loam_ready && loam_on) || (continuous_ready && continuous_on) ||
+      (kinematic_on && m::HasKissIcp() && !wheel.csv.empty());
     ImGui::BeginDisabled(first >= last || !any_method);
     ImGui::PushStyleColor(ImGuiCol_Button,ui::SelectionColor());
     if (ImGui::Button("Run mapping", {-1, 30*scale})) Start(frames,ground);
@@ -1232,8 +1284,11 @@ struct MappingWorkspace::Impl
       if (ImGui::Button("Cancel preview")) progress->cancel.store(true);
       ImGui::EndDisabled();
     } else if (Processing() && !(editing_grid && grid_job.valid())) {
-      if (run.valid()) ImGui::TextWrapped("%s",progress->awaiting_lio.load() ?
-        "Replaying LiDAR + IMU..." : progress->estimating_kiss.load() ? "Running KISS-ICP..." : "Building maps...");
+      if (run.valid()) {
+        const auto estimating=progress->active_odometry.load();
+        if (estimating>=0) ImGui::TextWrapped("Running %s...",m::MethodName(static_cast<m::Method>(estimating)));
+        else ImGui::TextWrapped("%s",progress->awaiting_lio.load() ? "Replaying LiDAR + IMU..." : "Building maps...");
+      }
       const auto done = progress->completed.load();
       ImGui::ProgressBar(job_total ? static_cast<float>(done) / job_total : 0, {-1, 0});
       ImGui::TextDisabled("%s %zu / %zu scans", grid_job.valid() ? "Projected" : route_job.valid() ? "Checked" :

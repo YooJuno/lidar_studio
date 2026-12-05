@@ -418,6 +418,8 @@ FrameData DecodeLivoxCloud(const rmw_serialized_message_t & message, bool preser
     if (std::isfinite(decoded.x) && std::isfinite(decoded.y) && std::isfinite(decoded.z)) {
       if (original) original->push_back(decoded.intensity);
       frame.points.push_back(decoded);
+      const auto offset=ReadNumber<std::uint32_t>(point,swap);
+      if (header.stamp) frame.point_times_ns.push_back(offset<1000000000u ? *header.stamp+offset : 0);
     }
   }
   frame.source_intensities = std::move(original);
@@ -496,6 +498,9 @@ FrameData DecodePointCloud2(const PointCloud & cloud, bool preserve_source_inten
   if (!intensity) {
     intensity = FindField(cloud, "reflectivity", false);
   }
+  const Field * ring=FindField(cloud,"ring",false);
+  const Field * timestamp_ns=FindField(cloud,"timestamp_ns",false);
+  const Field * timestamp=timestamp_ns ? timestamp_ns : FindField(cloud,"timestamp",false);
   frame.has_source_intensity = intensity != nullptr;
   if (count > frame.points.max_size()) {
     throw std::runtime_error("PointCloud2 point count exceeds addressable memory");
@@ -525,6 +530,20 @@ FrameData DecodePointCloud2(const PointCloud & cloud, bool preserve_source_inten
         decoded.intensity = 0.0f;
       }
       frame.points.push_back(decoded);
+      if (ring) {
+        const double value=ReadScalar(point,*ring,swap);
+        frame.point_rings.push_back(value>=0 && value<256 && std::floor(value)==value ?
+          static_cast<std::uint16_t>(value) : UINT16_MAX);
+      }
+      if (timestamp && frame.acquisition_timestamp_ns) {
+        double value=ReadScalar(point,*timestamp,swap);
+        // An unqualified timestamp is usable only if its units and clock
+        // can be confirmed against this cloud's acquisition header.
+        if (!timestamp_ns && timestamp->datatype==Field::FLOAT64 && value>1e8 && value<4e9) value*=1e9;
+        const double delta=value-static_cast<double>(*frame.acquisition_timestamp_ns);
+        frame.point_times_ns.push_back(value>0 && value<=4e18 && std::abs(delta)<1e9 ?
+          static_cast<std::int64_t>(value) : 0);
+      }
     }
   }
   frame.source_intensities = std::move(original);

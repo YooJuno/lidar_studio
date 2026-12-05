@@ -47,16 +47,30 @@ void FinalizeFrame(FrameData & frame, FrameIntensity intensity, bool cropped_dat
   const auto & original = frame.source_intensities;
   if (original && original->size() != frame.points.size())
     throw std::runtime_error("Original intensity buffer does not match the source frame");
+  if (frame.point_rings.size()!=frame.points.size()) frame.point_rings.clear();
+  if (frame.point_times_ns.size()!=frame.points.size()) frame.point_times_ns.clear();
+  const auto keep_metadata=[&](std::size_t to,std::size_t from) {
+    if (!frame.point_rings.empty()) frame.point_rings[to]=frame.point_rings[from];
+    if (!frame.point_times_ns.empty()) frame.point_times_ns[to]=frame.point_times_ns[from];
+  };
+  const auto resize_metadata=[&](std::size_t kept) {
+    if (!frame.point_rings.empty()) frame.point_rings.resize(kept);
+    if (!frame.point_times_ns.empty()) frame.point_times_ns.resize(kept);
+  };
   if (!summarize) {
     std::size_t kept = 0;
     for (std::size_t i = 0; i < frame.points.size(); ++i) {
       auto & point = frame.points[i];
       if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z)) continue;
       if (!std::isfinite(point.intensity)) point.intensity = 0.f;
-      if (kept != i) frame.points[kept] = point;
+      if (kept!=i) {
+        frame.points[kept]=point;
+        keep_metadata(kept,i);
+      }
       ++kept;
     }
     frame.points.resize(kept);
+    resize_metadata(kept);
     frame.source_intensities.reset();
     return;
   }
@@ -107,10 +121,14 @@ void FinalizeFrame(FrameData & frame, FrameIntensity intensity, bool cropped_dat
     min_intensity = std::min(min_intensity, p.intensity);
     max_intensity = std::max(max_intensity, p.intensity);
     z_samples.push_back(p.z);
-    if (kept != index) frame.points[kept] = p;
+    if (kept!=index) {
+      frame.points[kept]=p;
+      keep_metadata(kept,index);
+    }
     ++kept;
   }
   frame.points.resize(kept);
+  resize_metadata(kept);
   if (retained) frame.source_intensities = std::move(retained);
   else if (!preserve_intensity) frame.source_intensities.reset();
 

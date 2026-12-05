@@ -172,6 +172,9 @@ void OusterCalibration::AppendColumn(FrameData & frame, const std::uint8_t * dat
         (transform_[4]*x+transform_[5]*y+transform_[6]*z+transform_[7])*.001f,
         (transform_[8]*x+transform_[9]*y+transform_[10]*z+transform_[11])*.001f,
         static_cast<float>(value[reflectivity_offset_])});
+      frame.point_rings.push_back(static_cast<std::uint16_t>(row));
+      const auto time=packet.column_timestamps[column];
+      frame.point_times_ns.push_back(time<=4000000000000000000ULL ? static_cast<std::int64_t>(time) : 0);
     };
     append(pixel);
     if (dual_) append(pixel + 4);

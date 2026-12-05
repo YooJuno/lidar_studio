@@ -180,7 +180,8 @@ target_link_libraries(lidar_viewer_export PUBLIC lidar_viewer_roi lidar_viewer_b
 lidar_warnings(lidar_viewer_export)
 
 add_library(lidar_viewer_mapping STATIC
-  src/algorithms/mapping.cpp src/algorithms/lio_mapping.cpp src/algorithms/mapping_kiss.cpp src/algorithms/occupancy_grid.cpp src/algorithms/traversability.cpp)
+  src/algorithms/mapping.cpp src/algorithms/lio_mapping.cpp src/algorithms/mapping_kiss.cpp
+  src/algorithms/mapping_motion.cpp src/algorithms/mapping_loam.cpp src/algorithms/occupancy_grid.cpp src/algorithms/traversability.cpp)
 target_link_libraries(lidar_viewer_mapping PUBLIC lidar_viewer_export PRIVATE pcl_registration pcl_filters Eigen3::Eigen)
 lidar_warnings(lidar_viewer_mapping)
 
@@ -376,7 +377,11 @@ option(LIDAR_STUDIO_ENABLE_EXTENDED_ODOMETRY "Build KISS-ICP and the offline RKO
 if(LIDAR_STUDIO_ENABLE_EXTENDED_ODOMETRY)
   add_subdirectory(tools/rko_lio)
   target_compile_definitions(lidar_viewer_mapping PRIVATE LIDAR_STUDIO_HAS_KISS_ICP=1)
-  target_link_libraries(lidar_viewer_mapping PRIVATE lidar_studio_kiss_core)
+  target_link_libraries(lidar_viewer_mapping PRIVATE lidar_studio_kinematic_core)
+  if(TARGET lidar_studio_loam_core)
+    target_compile_definitions(lidar_viewer_mapping PRIVATE LIDAR_STUDIO_HAS_LOAM=1)
+    target_link_libraries(lidar_viewer_mapping PRIVATE lidar_studio_loam_core)
+  endif()
   add_dependencies(lidar_studio lidar_studio_rko_lio)
   set_property(TARGET lidar_studio APPEND PROPERTY LINK_DEPENDS "$<TARGET_FILE:lidar_studio_rko_lio>")
   add_custom_command(TARGET lidar_studio POST_BUILD

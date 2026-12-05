@@ -163,13 +163,15 @@ FrameData Pcd(const fs::path & path, bool preserve_source_intensity, std::vector
     throw std::runtime_error("Invalid PCD fields or point count");
   std::vector<std::size_t> offsets(names.size()),columns(names.size());std::size_t stride=0,fields=0;
   std::array<int,4> selected{{-1,-1,-1,-1}};
-  int reflectivity = -1;
+  int reflectivity = -1, ring = -1, time_ns = -1;
   for(std::size_t i=0;i<names.size();++i) {
     if((sizes[i]!=1 && sizes[i]!=2 && sizes[i]!=4 && sizes[i]!=8) || counts[i]<1 || counts[i]>64)
       throw std::runtime_error("Invalid PCD field size");
     offsets[i]=stride;columns[i]=fields;stride+=sizes[i]*counts[i];fields+=counts[i];
     for(int j=0;j<4;++j) if(names[i]==std::array<const char *,4>{{"x","y","z","intensity"}}[static_cast<std::size_t>(j)]) selected[static_cast<std::size_t>(j)]=static_cast<int>(i);
     if (names[i] == "reflectivity") reflectivity = static_cast<int>(i);
+    if (counts[i]==1 && (names[i]=="ring" || names[i]=="scan_id")) ring=static_cast<int>(i);
+    if (counts[i]==1 && names[i]=="timestamp_ns") time_ns=static_cast<int>(i);
   }
   if(selected[0]<0 || selected[1]<0 || selected[2]<0 || (format!="binary" && format!="ascii"))
     throw std::runtime_error("PCD needs x/y/z fields and binary or ascii data; binary_compressed is not supported");
@@ -181,7 +183,7 @@ FrameData Pcd(const fs::path & path, bool preserve_source_intensity, std::vector
     raw_reflectivity.reserve(points);
   }
   const std::uint16_t endian=1;
-  bool packed=format=="binary" && stride==sizeof(KittiPoint) && *reinterpret_cast<const unsigned char *>(&endian)==1;
+  bool packed=format=="binary" && ring<0 && time_ns<0 && stride==sizeof(KittiPoint) && *reinterpret_cast<const unsigned char *>(&endian)==1;
   for(std::size_t j=0;j<4 && packed;++j) {
     const auto field=selected[j];
     packed=field>=0 && offsets[static_cast<std::size_t>(field)]==j*4 && sizes[static_cast<std::size_t>(field)]==4 &&
@@ -195,8 +197,7 @@ FrameData Pcd(const fs::path & path, bool preserve_source_intensity, std::vector
   }
   const char * record=nullptr;
   const auto read_field = [&](std::size_t field) {
-    return static_cast<float>(format == "binary" ?
-      Scalar(record + offsets[field], sizes[field], types[field]) : values[columns[field]]);
+    return format == "binary" ? Scalar(record + offsets[field], sizes[field], types[field]) : values[columns[field]];
   };
   // Keep memory bounded even for large PCD records; never retain a second cloud.
   const auto block_rows=std::max<std::size_t>(1,1048576/stride);
@@ -213,9 +214,18 @@ FrameData Pcd(const fs::path & path, bool preserve_source_intensity, std::vector
     else for(auto & value:values) if(!(file>>value)) throw std::runtime_error("Invalid ASCII PCD data");
     std::array<float,4> point{{0,0,0,1}};
     for (std::size_t j = 0; j < point.size(); ++j)
-      if (selected[j] >= 0) point[j] = read_field(static_cast<std::size_t>(selected[j]));
+      if (selected[j] >= 0) point[j] = static_cast<float>(read_field(static_cast<std::size_t>(selected[j])));
     if (save_reflectivity) raw_reflectivity.push_back(read_field(static_cast<std::size_t>(reflectivity)));
     frame.points.push_back({point[0],point[1],point[2],point[3]});
+    if (ring>=0) {
+      const auto value=read_field(static_cast<std::size_t>(ring));
+      frame.point_rings.push_back(value>=0 && value<256 && std::floor(value)==value ?
+        static_cast<std::uint16_t>(value) : UINT16_MAX);
+    }
+    if (time_ns>=0) {
+      const auto value=read_field(static_cast<std::size_t>(time_ns));
+      frame.point_times_ns.push_back(value>0 && value<=4e18 ? static_cast<std::int64_t>(value) : 0);
+    }
   }
   return frame;
 }
@@ -229,12 +239,18 @@ FrameData BinaryXyzi(const fs::path & path, bool with_ring=false)
   FrameData frame;frame.points.resize(static_cast<std::size_t>(bytes/stride));
   std::ifstream input(path,std::ios::binary);
   if(with_ring) {
+    frame.point_rings.reserve(frame.points.size());
     std::array<std::array<float,5>,16384> block{};
     for(std::size_t begin=0;begin<frame.points.size();begin+=block.size()) {
       const auto count=std::min(block.size(),frame.points.size()-begin);
       input.read(reinterpret_cast<char *>(block.data()),static_cast<std::streamsize>(count*stride));
       if(!input) throw std::runtime_error("Truncated nuScenes point cloud");
-      for(std::size_t i=0;i<count;++i) frame.points[begin+i]={block[i][0],block[i][1],block[i][2],block[i][3]};
+      for(std::size_t i=0;i<count;++i) {
+        frame.points[begin+i]={block[i][0],block[i][1],block[i][2],block[i][3]};
+        const float ring=block[i][4];
+        frame.point_rings.push_back(ring>=0 && ring<256 && std::floor(ring)==ring ?
+          static_cast<std::uint16_t>(ring) : UINT16_MAX);
+      }
     }
   } else input.read(reinterpret_cast<char *>(frame.points.data()),static_cast<std::streamsize>(bytes));
   if(!input) throw std::runtime_error("Cannot read BIN point cloud: "+path.u8string());

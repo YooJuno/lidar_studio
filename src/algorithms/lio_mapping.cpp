@@ -1,4 +1,4 @@
-#include "lidar_viewer/lio_mapping.hpp"
+#include "mapping_motion_internal.hpp"
 
 #include "lidar_viewer/example_dataset.hpp"
 #include "lidar_viewer/platform.hpp"
@@ -15,10 +15,6 @@
 #include <thread>
 
 namespace lidar_viewer::mapping {
-MethodResult EstimateKissIcp(const std::vector<FrameHandle> & frames, std::size_t first_frame,
-  const Options & options, Progress & progress);
-
-
 namespace {
 constexpr auto kProtocol="lidar-studio-lio-v1";
 
@@ -157,7 +153,7 @@ Result RunComparison(const std::vector<FrameHandle> & frames, std::size_t first_
 {
   if (frames.size()<2 || methods.empty()) throw std::invalid_argument("Pick at least two scans and one method");
   std::vector<Method> baseline;
-  for (auto method:methods) if (!IsLio(method) && method!=Method::KissIcp) baseline.push_back(method);
+  for (auto method:methods) if (!IsLio(method) && !IsNativeOdometry(method)) baseline.push_back(method);
   auto result=baseline.empty() ? Result{} : Run(frames,first_frame,options,baseline,progress);
   const auto reported_error=[&](Method method,const std::exception & e) {
     if (!result.odometry_error.empty()) result.odometry_error+='\n';
@@ -166,14 +162,20 @@ Result RunComparison(const std::vector<FrameHandle> & frames, std::size_t first_
   std::optional<ReplayFiles> files;
   for (auto method:methods) {
     if (progress.cancel.load()) break;
-    if (!IsLio(method) && method!=Method::KissIcp) continue;
-    const auto complete=progress.completed.load()+frames.size()*(method==Method::KissIcp ? 2 : 1);
+    if (!IsLio(method) && !IsNativeOdometry(method)) continue;
+    const auto complete=progress.completed.load()+frames.size()*(IsNativeOdometry(method) ? 2 : 1);
     try {
       std::optional<MethodResult> estimate;
-      if (method==Method::KissIcp) {
-        progress.estimating_kiss.store(true);
-        estimate=EstimateKissIcp(frames,first_frame,options,progress);
-        progress.estimating_kiss.store(false);
+      if (IsNativeOdometry(method)) {
+        progress.active_odometry.store(static_cast<int>(method));
+        switch (method) {
+          case Method::KissIcp: estimate=EstimateKissIcp(frames,first_frame,options,progress);break;
+          case Method::Loam: estimate=EstimateLoam(frames,first_frame,options,progress);break;
+          case Method::ContinuousIcp: estimate=EstimateContinuousIcp(frames,first_frame,options,progress);break;
+          case Method::KinematicIcp: estimate=EstimateKinematicIcp(frames,first_frame,options,lio.wheel,progress);break;
+          default: throw std::invalid_argument("Unknown native odometry method");
+        }
+        progress.active_odometry.store(-1);
       } else {
         const auto & worker=method==Method::RkoLio ? lio.rko_worker : lio.worker;
         if (worker.empty() || lio.before_range>lio.scan_paths.size() ||
@@ -209,7 +211,7 @@ Result RunComparison(const std::vector<FrameHandle> & frames, std::size_t first_
       else progress.completed.store(complete);
       if (!progress.cancel.load()) result.methods.push_back(std::move(*estimate));
     } catch (const std::exception & e) {
-      progress.estimating_kiss.store(false);
+      progress.active_odometry.store(-1);
       reported_error(method,e);
       progress.completed.store(complete);
     }

@@ -87,3 +87,65 @@ if(APPLE)
     endif()
   endforeach()
 endif()
+
+if(TARGET lidar_viewer_mapping)
+  FetchContent_Declare(kinematic_icp
+    URL https://codeload.github.com/PRBonn/kinematic-icp/tar.gz/d5b513e7a4822362e8307fbed5ff52f0b502a9eb
+    URL_HASH SHA256=c4d292d7ffa1b5b5fe01346d59d65661b7a378a27cbedc8da458d59610248258
+    SOURCE_SUBDIR lidar-studio-unused)
+  FetchContent_MakeAvailable(kinematic_icp)
+  set(kinematic_source "${kinematic_icp_SOURCE_DIR}/cpp/kinematic_icp")
+  add_library(lidar_studio_kinematic_core STATIC
+    "${kinematic_source}/pipeline/KinematicICP.cpp"
+    "${kinematic_source}/registration/Registration.cpp"
+    "${kinematic_source}/correspondence_threshold/CorrespondenceThreshold.cpp")
+  target_include_directories(lidar_studio_kinematic_core SYSTEM PUBLIC "${kinematic_icp_SOURCE_DIR}/cpp")
+  target_link_libraries(lidar_studio_kinematic_core PUBLIC lidar_studio_kiss_core)
+  configure_file("${kinematic_icp_SOURCE_DIR}/LICENSE" "${CMAKE_CURRENT_BINARY_DIR}/licenses/Kinematic-ICP-MIT.txt" COPYONLY)
+
+  find_package(Ceres 2.1 QUIET CONFIG)
+  if(TARGET Ceres::ceres)
+    find_package(nanoflann 1.5.5 QUIET CONFIG)
+    if(NOT TARGET nanoflann::nanoflann)
+      FetchContent_Declare(nanoflann
+        URL https://codeload.github.com/jlblancoc/nanoflann/tar.gz/refs/tags/v1.5.5
+        URL_HASH SHA256=fd28045eabaf0e7f12236092f80905a1750e0e6b580bb40eadd64dc4f75d641d
+        SOURCE_SUBDIR lidar-studio-unused)
+      FetchContent_MakeAvailable(nanoflann)
+      add_library(lidar_studio_nanoflann INTERFACE)
+      add_library(nanoflann::nanoflann ALIAS lidar_studio_nanoflann)
+      target_include_directories(lidar_studio_nanoflann SYSTEM INTERFACE "${nanoflann_SOURCE_DIR}/include")
+      configure_file("${nanoflann_SOURCE_DIR}/COPYING" "${CMAKE_CURRENT_BINARY_DIR}/licenses/Nanoflann-BSD.txt" COPYONLY)
+    endif()
+    if(APPLE AND IS_DIRECTORY "${Ceres_DIR}")
+      file(REAL_PATH "${Ceres_DIR}" ceres_dir)
+      foreach(notice LICENSE LICENSE.txt COPYING)
+        if(EXISTS "${ceres_dir}/../../../${notice}")
+          configure_file("${ceres_dir}/../../../${notice}"
+            "${CMAKE_CURRENT_BINARY_DIR}/licenses/Ceres-${notice}" COPYONLY)
+        endif()
+      endforeach()
+    endif()
+    FetchContent_Declare(studio_loam
+      URL https://codeload.github.com/DanMcGann/loam/tar.gz/48fc3a8c05ec3ea19c57f9565f453292c36b9bdf
+      URL_HASH SHA256=0c3dbdd45ffbc1cff4306cefd5d43520c8a96b2e35e8bceb077e762099e5587e
+      SOURCE_SUBDIR lidar-studio-unused)
+    FetchContent_MakeAvailable(studio_loam)
+    set(loam_source "${studio_loam_SOURCE_DIR}/loam")
+    file(READ "${loam_source}/src/geometry.cpp" studio_loam_geometry)
+    string(REPLACE "points.rows >= 2 && points.cols == 3" "points.rows() >= 2 && points.cols() == 3"
+      studio_loam_geometry "${studio_loam_geometry}")
+    string(REPLACE "if (pca.eigenvalues()(2) > 1e-12) pca.eigenvalues()(2) / pca.eigenvalues()(0);"
+      "if (pca.eigenvalues()(1) > 1e-12) condition_number = pca.eigenvalues()(2) / pca.eigenvalues()(1);"
+      studio_loam_geometry "${studio_loam_geometry}")
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/loam_geometry.cpp"
+      CONTENT "#include <cassert>
+${studio_loam_geometry}" @ONLY)
+    add_library(lidar_studio_loam_core STATIC
+      "${loam_source}/src/features.cpp" "${CMAKE_CURRENT_BINARY_DIR}/loam_geometry.cpp"
+      "${loam_source}/src/kdtree.cpp" "${loam_source}/src/registration.cpp")
+    target_include_directories(lidar_studio_loam_core SYSTEM PUBLIC "${loam_source}/include")
+    target_link_libraries(lidar_studio_loam_core PUBLIC Eigen3::Eigen Ceres::ceres nanoflann::nanoflann)
+    configure_file("${studio_loam_SOURCE_DIR}/LICENSE" "${CMAKE_CURRENT_BINARY_DIR}/licenses/LOAM-MIT.txt" COPYONLY)
+  endif()
+endif()

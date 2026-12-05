@@ -93,6 +93,9 @@ Registration::Ptr MakeRegistration(Method method, const Options & options)
     case Method::ElevatorLio:
     case Method::RkoLio:
     case Method::KissIcp:
+    case Method::Loam:
+    case Method::ContinuousIcp:
+    case Method::KinematicIcp:
       break;
   }
   if (!registration) throw std::invalid_argument("Unknown mapping method");
@@ -407,6 +410,9 @@ const char * MethodName(Method method)
     case Method::ElevatorLio: return "Elevator-LIO";
     case Method::RkoLio: return "RKO-LIO";
     case Method::KissIcp: return "KISS-ICP";
+    case Method::Loam: return "LOAM features";
+    case Method::ContinuousIcp: return "Continuous-time ICP";
+    case Method::KinematicIcp: return "Kinematic-ICP";
   }
   return "Unknown";
 }
