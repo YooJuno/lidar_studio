@@ -87,6 +87,19 @@ else()
     string(APPEND CPACK_PACKAGE_FILE_NAME "-standalone")
   endif()
 endif()
+if(TARGET lidar_studio_lio)
+  if(APPLE)
+    set(lio_destination "LiDAR Studio.app/Contents/MacOS")
+  elseif(WIN32)
+    set(lio_destination ".")
+  else()
+    set(lio_destination "lib/lidar_studio")
+  endif()
+  install(TARGETS lidar_studio_lio RUNTIME DESTINATION "${lio_destination}")
+  install(DIRECTORY "$<TARGET_FILE_DIR:lidar_studio_lio>/lio-config"
+    DESTINATION "${lio_destination}")
+endif()
+
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/config/" DESTINATION "${resource_destination}/config"
   FILES_MATCHING PATTERN "*.cfg" PATTERN "*.yaml")
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/python/" DESTINATION "${resource_destination}/python"

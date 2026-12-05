@@ -1834,6 +1834,7 @@ std::vector<FrameHandle> ResolveViewerInput(const fs::path & path,const std::str
       scan.label=FileDisplayName(file);
       scan.scan_timestamp_ns=1000*std::stoll(file.stem().string());
       scan.imu_timeline=imu;
+      scan.calibrated_livox_recording=example->preparation==lidar_viewer::ExamplePreparation::LivoxBag;
       scans.push_back(std::move(scan));
     }
     return scans;
@@ -2192,7 +2193,7 @@ void DeleteDrivingExample(ViewerState & state)
   });
 }
 
-void StartDrivingExample(ViewerState & state)
+void StartDrivingExample(ViewerState & state,bool prepare_point_timing=false)
 {
   if(state.example_removing || state.live.Active() || state.loading_bag_source || state.folder_scan_future.valid() || state.bag_picker.Active()) return;
   state.example_cache_kind.reset();
@@ -2200,7 +2201,7 @@ void StartDrivingExample(ViewerState & state)
   if(!state.example_dataset || state.example_dataset->Definition().kind!=state.example_kind)
     state.example_dataset=std::make_unique<lidar_viewer::ExampleDataset>(state.example_kind);
   state.open_data_panel=true;
-  try {if(state.example_dataset->Start()) {state.example_pending=true;state.ui_error.clear();}}
+  try {if(state.example_dataset->Start(prepare_point_timing)) {state.example_pending=true;state.ui_error.clear();}}
   catch(const std::exception & error) {state.ui_error=error.what();}
 }
 
@@ -5255,6 +5256,12 @@ void BuildExampleChooser(ViewerState & state, float scale, bool input_busy,
       DeleteDrivingExample(state);
     TraceUi("example_delete");ImGui::EndDisabled();
     Tip("Delete this cached recording. If it is open, playback closes first. Other lengths, sensors, exports and original recordings are kept. Shared frames remain on disk while another cached length uses them.");
+  }
+  if(saved && current.preparation==lidar_viewer::ExamplePreparation::LivoxBag && !info.point_timing_ready) {
+    ImGui::BeginDisabled(input_busy || state.example_cache_future.valid());
+    if(ImGui::Button("Prepare LIO input")) StartDrivingExample(state,true);
+    Tip("Download the original bag again to add per-point timestamps to the saved recording.");
+    ImGui::EndDisabled();
   }
   BuildExampleDetails(state,scale);
 }

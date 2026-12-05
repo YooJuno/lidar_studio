@@ -77,6 +77,7 @@ struct FrameHandle
   bool binary_has_source_intensity{true};
   std::shared_ptr<const lidar_viewer::BagScanFusion> bag_fusion{};
   std::optional<std::int64_t> scan_timestamp_ns{};
+  bool calibrated_livox_recording{false};
 };
 
 namespace lidar_viewer

@@ -51,6 +51,38 @@ m::Occupancy GridCell(const m::OccupancyGrid & image, double x, double y)
   return image.cells.at(static_cast<std::size_t>(image.height-1-iy)*image.width+ix);
 }
 
+void CheckLioAlignment(const fs::path & directory)
+{
+  const auto scan=WriteScan(directory/"lio-alignment.bin",{{1,2,3,1}},0,0);
+  const std::vector<FrameHandle> frames{scan,scan,scan};
+  m::MethodResult estimate{m::Method::ElevatorLio,{},{}};
+  m::MethodResult reference{m::Method::Gicp,{},{}};
+  estimate.scans.resize(frames.size());
+  reference.scans.resize(frames.size());
+  reference.scans[0].pose=m::Pose{};
+  reference.scans[1].pose=m::Pose{{2,3,1}};
+  estimate.scans[0].status=m::Status::NoLioPose;
+  estimate.scans[1].pose=m::Pose{{100,0,4}};
+  estimate.scans[2].pose=m::Pose{{100,0,7}};
+  estimate.scans[2].elevator_displacement_m=3.f;
+
+  m::Progress progress;
+  m::FuseLioMap(estimate,frames,{},&reference,progress);
+  Require(!estimate.scans[0].pose,"Invented a pose during IMU initialization");
+  Require(estimate.scans[1].pose && estimate.scans[2].pose &&
+    estimate.scans[1].pose->position.x==2.f && estimate.scans[2].pose->position.z==4.f,
+    "The common-scan anchor moved or the vertical motion was lost");
+  Require(estimate.gravity_up && estimate.gravity_up->z==1.f && estimate.map.size()==2 &&
+    progress.completed.load()==frames.size(),"The estimated trajectory did not produce a full map");
+  Require(estimate.scans[2].elevator_displacement_m==3.f,"Fusion discarded elevator telemetry");
+
+  for (auto & row:reference.scans) row.pose.reset();
+  bool rejected=false;
+  try {m::FuseLioMap(estimate,frames,{},&reference,progress);}
+  catch(const std::runtime_error &) {rejected=true;}
+  Require(rejected,"Overlaid two trajectories with no common pose");
+}
+
 void CheckOccupancyGrid(const fs::path & directory)
 {
   const std::vector<FrameHandle> frames{
@@ -409,6 +441,7 @@ int main()
     Require(LoadFrame(pcd).points.size() == obstacle_fixture.map.size(), "Obstacle export changed the full map");
 
     CheckTraversability(fixture.directory);
+    CheckLioAlignment(fixture.directory);
     CheckOccupancyGrid(fixture.directory);
     CheckLocalGroundGrid(fixture.directory);
     CheckTerrainSensorBlindArea(fixture.directory);

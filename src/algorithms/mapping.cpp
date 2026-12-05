@@ -89,6 +89,9 @@ Registration::Ptr MakeRegistration(Method method, const Options & options)
       registration = ndt;
       break;
     }
+    case Method::Lio:
+    case Method::ElevatorLio:
+      break;
   }
   if (!registration) throw std::invalid_argument("Unknown mapping method");
   registration->setMaximumIterations(options.iterations);
@@ -199,7 +202,7 @@ class ScanMapper
 {
 public:
   ScanMapper(Method method, const Options & options)
-  : result{method, {}, {}, false}, options_(options), registration_(MakeRegistration(method, options))
+  : result{method, {}, {}, false, false, {}}, options_(options), registration_(MakeRegistration(method, options))
   {
     registration_->setSearchMethodTarget(search_,true);
   }
@@ -365,7 +368,7 @@ void WriteMap(const fs::path & path, const std::vector<Vec3> & map)
 void WriteTrajectory(const fs::path & path, const std::vector<ScanResult> & scans)
 {
   auto out = OpenOutput(path);
-  out << "frame,timestamp_ns,status,x_m,y_m,z_m,qx,qy,qz,qw,overlap,inlier_rmse_m,registration_ms\n";
+  out << "frame,timestamp_ns,status,x_m,y_m,z_m,qx,qy,qz,qw,overlap,inlier_rmse_m,registration_ms,elevator_displacement_m\n";
   out << std::setprecision(9);
   for (const auto & scan : scans) {
     out << scan.frame + 1 << ',';
@@ -384,6 +387,8 @@ void WriteTrajectory(const fs::path & path, const std::vector<ScanResult> & scan
     if (scan.inlier_rmse_m) out << *scan.inlier_rmse_m;
     out << ',';
     if (scan.registration_ms) out << *scan.registration_ms;
+    out << ',';
+    if (scan.elevator_displacement_m) out << *scan.elevator_displacement_m;
     out << '\n';
   }
   out.close();
@@ -396,6 +401,8 @@ const char * MethodName(Method method)
     case Method::Icp: return "ICP";
     case Method::Gicp: return "GICP";
     case Method::Ndt: return "NDT";
+    case Method::Lio: return "LIO";
+    case Method::ElevatorLio: return "Elevator-LIO";
   }
   return "Unknown";
 }
@@ -410,6 +417,9 @@ const char * StatusName(Status status)
     case Status::NoConvergence: return "Did not converge";
     case Status::ExcessMotion: return "Pose jump";
     case Status::LowOverlap: return "Low overlap";
+    case Status::LioPose: return "LIO pose";
+    case Status::NoLioPose: return "No LIO pose";
+    case Status::LioLost: return "LIO tracking lost";
   }
   return "Unknown";
 }
@@ -463,6 +473,44 @@ Result Run(const std::vector<FrameHandle> & frames, std::size_t first_frame,
   }
   for (auto & engine : engines) result.methods.push_back(std::move(engine.result));
   return result;
+}
+
+void FuseLioMap(MethodResult & estimate, const std::vector<FrameHandle> & frames,
+  const Options & options, const MethodResult * reference, Progress & progress)
+{
+  ValidateOptions(options);
+  if (estimate.scans.size()!=frames.size() || (reference && reference->scans.size()!=frames.size()))
+    throw std::invalid_argument("Trajectory and scan ranges differ");
+
+  // Anchor all methods at an observed pose on the same scan. Do not mix
+  // the IMU origin with the first raw scan or treat an unestimated pose as identity.
+  std::optional<Transform> align;
+  for (std::size_t i=0; i<frames.size(); ++i) {
+    if (!estimate.scans[i].pose || (reference && !reference->scans[i].pose)) continue;
+    const Transform anchor=reference ? FromPose(*reference->scans[i].pose) : Transform::Identity().eval();
+    align=anchor*FromPose(*estimate.scans[i].pose).inverse();
+    break;
+  }
+  if (!align) throw std::runtime_error(reference ? "No shared scan pose for comparing trajectories" :
+    "No LIO poses in the selected scan range");
+  const Eigen::Vector3f up=align->block<3,1>(0,2);
+  estimate.gravity_up=Vec3{up.x(),up.y(),up.z()};
+  estimate.map.clear();
+  estimate.map_limit_reached=false;
+  std::unordered_set<Voxel,VoxelHash> voxels;
+  for (std::size_t i=0; i<frames.size(); ++i) {
+    if (progress.cancel.load()) return;
+    auto & row=estimate.scans[i];
+    if (row.pose) {
+      const Transform pose=*align*FromPose(*row.pose);
+      row.pose=ToPose(pose);
+      const auto scan=ReadScan(frames[i],options);
+      Cloud positioned;
+      pcl::transformPointCloud(*scan,positioned,pose);
+      AddToMap(estimate,voxels,positioned,options.voxel_m);
+    }
+    ++progress.completed;
+  }
 }
 
 std::optional<LoopPreview> PreviewLoop(const std::vector<FrameHandle> & frames, std::size_t first_frame,
@@ -553,7 +601,7 @@ std::optional<MethodResult> ApplyLoop(const std::vector<FrameHandle> & frames, s
   // Blend it along the selected segment and carry the full correction past the revisit.
   const Transform correction = relative * previous_relative.inverse();
   const Eigen::Quaternionf rotation = Eigen::Quaternionf(correction.block<3, 3>(0, 0)).normalized();
-  MethodResult result{original.method, original.scans, {}, false, true};
+  MethodResult result{original.method, original.scans, {}, false, true, original.gravity_up};
   std::unordered_set<Voxel, VoxelHash> voxels;
   for (std::size_t index = 0; index < result.scans.size(); ++index) {
     if (progress.cancel.load()) return std::nullopt;

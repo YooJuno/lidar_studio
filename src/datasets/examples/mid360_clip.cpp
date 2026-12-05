@@ -98,9 +98,20 @@ std::uint64_t RosStamp(Bytes & message) {
 class ScanWriter {
   fs::path stage_;
   std::uint64_t previous_us_{0};
+  std::vector<std::array<char,6>> timing_;
 public:
   std::vector<Point> points;
   explicit ScanWriter(const fs::path & stage):stage_(stage) { points.reserve(25000); }
+  void AddTimed(const Point & point,std::uint64_t offset,std::uint8_t tag,std::uint8_t line) {
+    if(offset>=1000000000) throw std::runtime_error("Invalid MID-360 point offset");
+    std::array<char,6> timing{};
+    const auto nanoseconds=static_cast<std::uint32_t>(offset);
+    std::memcpy(timing.data(),&nanoseconds,sizeof(nanoseconds));
+    timing[4]=static_cast<char>(tag);
+    timing[5]=static_cast<char>(line);
+    points.push_back(point);
+    timing_.push_back(timing);
+  }
   void Write(std::uint64_t stamp_ns) {
     if(points.empty()) return;
     const auto stamp_us=stamp_ns/1000;
@@ -114,7 +125,18 @@ public:
       static_cast<std::streamsize>(points.size()*sizeof(Point)));
     stream.close();
     if(!stream) throw std::runtime_error("Cannot save MID-360 scan");
+    if(!timing_.empty()) {
+      auto timing_path=stage_/name.str();
+      timing_path.replace_extension(kLivoxTimingExtension);
+      std::ofstream timing(timing_path,std::ios::binary);
+      timing.write(reinterpret_cast<const char *>(&stamp_ns),sizeof(stamp_ns));
+      timing.write(reinterpret_cast<const char *>(timing_.data()),
+        static_cast<std::streamsize>(timing_.size()*sizeof(timing_.front())));
+      timing.close();
+      if(!timing) throw std::runtime_error("Cannot save MID-360 point timing");
+    }
     points.clear();
+    timing_.clear();
   }
 };
 
@@ -187,12 +209,12 @@ void ConvertLivoxBag(const fs::path & source,const fs::path & stage,const std::f
         if(Take<std::uint32_t>(payload)!=count || count>maximum_points-scan.points.size() || payload.size()!=count*19ull)
           throw std::runtime_error("Invalid Livox CustomMsg point count");
         for(std::uint32_t i=0;i<count;++i) {
-          TakeBytes(payload,4); // Per-point offset, retained only in the source bag.
+          const auto offset=Take<std::uint32_t>(payload);
           const auto x=Take<float>(payload), y=Take<float>(payload), z=Take<float>(payload);
           const auto reflectivity=Take<std::uint8_t>(payload);
-          TakeBytes(payload,2); // Tag and line.
+          const auto tag=Take<std::uint8_t>(payload),line=Take<std::uint8_t>(payload);
           if(std::isfinite(x) && std::isfinite(y) && std::isfinite(z) && (x!=0 || y!=0 || z!=0))
-            scan.points.push_back({x,y,z,static_cast<float>(reflectivity)});
+            scan.AddTimed({x,y,z,static_cast<float>(reflectivity)},stamp-first_stamp+offset,tag,line);
         }
       } else {
         if(payload.size()!=296) throw std::runtime_error("Invalid ROS 1 IMU message");

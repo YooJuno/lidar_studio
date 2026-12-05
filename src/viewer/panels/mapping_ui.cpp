@@ -2,7 +2,7 @@
 
 #include "lidar_viewer/background_worker.hpp"
 #include "lidar_viewer/file_dialog.hpp"
-#include "lidar_viewer/mapping.hpp"
+#include "lidar_viewer/lio_mapping.hpp"
 #include "lidar_viewer/occupancy_grid.hpp"
 #include "lidar_viewer/platform.hpp"
 #include "lidar_viewer/traversability.hpp"
@@ -32,7 +32,7 @@ namespace m = mapping;
 namespace t = traversability;
 constexpr std::size_t kPreviewPoints = 16000;
 constexpr float kDefaultGridResolutionM = .10f;
-enum class ResultView {Map, Grid, Route};
+enum class ResultView {Map, Grid, Route, Elevation};
 
 void Trace(const char * name)
 {
@@ -106,6 +106,7 @@ struct Summary
 {
   std::size_t accepted{}, rejected{};
   std::optional<double> p95_ms;
+  std::optional<std::size_t> tracking_lost;
 };
 
 Summary Summarize(const m::MethodResult & method)
@@ -116,6 +117,7 @@ Summary Summarize(const m::MethodResult & method)
     if (scan.pose) ++result.accepted;
     else ++result.rejected;
     if (scan.registration_ms) times.push_back(*scan.registration_ms);
+    if (scan.status==m::Status::LioLost && !result.tracking_lost) result.tracking_lost=scan.frame+1;
   }
   if (!times.empty()) {
     const auto percentile = times.begin() + (times.size() * 95 + 99) / 100 - 1;
@@ -482,6 +484,8 @@ struct MappingWorkspace::Impl
 
   m::Options settings;
   std::array<bool, m::kMethods.size()> methods{true, true, true};
+  bool lio_on{false}, elevator_on{false};
+  const fs::path lio_worker=m::FindLioWorker();
   MappingInput input;
   int first{1}, last{1};
   int inspect{1}, anchor{1}, revisit{2};
@@ -516,7 +520,7 @@ struct MappingWorkspace::Impl
   std::vector<Summary> stats;
   std::shared_ptr<const Recording> recording, pending_recording;
   std::shared_ptr<const m::Result> result;
-  std::array<std::shared_ptr<const AppliedLoop>, m::kMethods.size()> corrections;
+  std::array<std::shared_ptr<const AppliedLoop>, m::kMethods.size()+2> corrections;
   std::shared_ptr<const m::LoopPreview> preview;
   std::shared_ptr<m::Progress> progress;
   std::future<m::Result> run;
@@ -629,6 +633,12 @@ struct MappingWorkspace::Impl
   void Select(std::size_t index)
   {
     selected = index;
+    const auto & ground=recording->ground;
+    obstacle_layer.up=Original().gravity_up.value_or(frame_processing::SensorUp(
+      {ground.alignment,ground.imu_mount,0,ground.imu_enabled},result->origin_imu));
+    route_view.SetVertical(obstacle_layer.up);
+    view.SetVertical(Original().gravity_up.value_or(Vec3{0,0,1}));
+    obstacle_source=nullptr;
     ClearPreview();
     ClearRoute();
     grid.reset();
@@ -659,6 +669,8 @@ struct MappingWorkspace::Impl
       return;
     }
     input = latest;
+    lio_on=elevator_on=false;
+    if (std::none_of(methods.begin(),methods.end(),[](bool on) {return on;})) methods[1]=true;
     first = 1;
     last = static_cast<int>(std::clamp<std::size_t>(input.scan_count,1,120));
     result_view = ResultView::Map;
@@ -677,16 +689,26 @@ struct MappingWorkspace::Impl
     job->ground = ground;
     std::vector<m::Method> chosen;
     for (std::size_t i = 0; i < methods.size(); ++i) if (methods[i]) chosen.push_back(m::kMethods[i]);
+    m::LioInput lio;
+    if (!lio_worker.empty() && m::HasLioPointTiming(frames.at(input.first_index)) && (lio_on || elevator_on)) {
+      if (lio_on) chosen.push_back(m::Method::Lio);
+      if (elevator_on) chosen.push_back(m::Method::ElevatorLio);
+      lio.worker=lio_worker;
+      lio.before_range=begin-input.first_index;
+      lio.scan_paths.reserve(end-input.first_index);
+      for (auto i=input.first_index;i<end;++i) lio.scan_paths.push_back(frames[i].path);
+    }
 
     error.clear();
     message.clear();
     pending_recording = job;
-    job_total = job->frames.size();
+    job_total = job->frames.size()*((!chosen.empty() && !m::IsLio(chosen.front()) ? 1 : 0) +
+      std::count_if(chosen.begin(),chosen.end(),m::IsLio));
     progress = std::make_shared<m::Progress>();
     if (std::getenv("LIDAR_VIEWER_UI_TRACE"))
       std::cout << "Mapping source frames " << begin << ' ' << end-1 << std::endl;
-    run = worker.Submit([job, chosen, progress = progress] {
-      return m::Run(job->frames, job->first, job->options, chosen, *progress);
+    run = worker.Submit([job, chosen, lio=std::move(lio), progress = progress] {
+      return m::RunComparison(job->frames, job->first, job->options, chosen, lio, *progress);
     });
   }
 
@@ -828,25 +850,31 @@ struct MappingWorkspace::Impl
       if (run.valid() && run.wait_for(now) == ready) {
         auto outcome = run.get();
         auto input = std::move(pending_recording);
-        const auto count = outcome.methods.front().scans.size();
+        const auto count = outcome.methods.empty() ? 0 : outcome.methods.front().scans.size();
         if (count != 0) {
           recording = std::move(input);
           result = std::make_shared<m::Result>(std::move(outcome));
           const auto & ground = recording->ground;
-          obstacle_layer = {ground.height, ground.mount_height_m, frame_processing::SensorUp(
-            {ground.alignment, ground.imu_mount, 0, ground.imu_enabled}, result->origin_imu)};
+          obstacle_layer = {ground.height, ground.mount_height_m};
           show_obstacles = ground.obstacles_enabled;
           route_mount_m = ground.mount_height_m;
-          route_view.SetVertical(obstacle_layer.up);
-          obstacle_source = nullptr;
           corrections = {};
           stats.clear();
           for (const auto & method : result->methods) stats.push_back(Summarize(method));
-          Select(0);
+          const auto elevator=std::find_if(result->methods.begin(),result->methods.end(),[](const auto & map) {
+            return map.method==m::Method::ElevatorLio && !map.map.empty();
+          });
+          Select(elevator==result->methods.end() ? 0 : elevator-result->methods.begin());
           if (!result->first_read_error.empty()) error = result->first_read_error;
-          if (result->cancelled) message = "Stopped after " + std::to_string(count) + " scans.";
+          if (!result->lio_error.empty()) {
+            if (!error.empty()) error+='\n';
+            error+=result->lio_error;
+          }
+          if (result->cancelled) message = "Stopped. Showing completed results.";
+        } else if (!outcome.lio_error.empty()) {
+          error=std::move(outcome.lio_error);
         } else {
-          message = "Stopped before the first scan.";
+          message = "Stopped before the first map.";
         }
       }
       if (preview_job.valid() && preview_job.wait_for(now) == ready) {
@@ -1115,14 +1143,37 @@ struct MappingWorkspace::Impl
       ImGui::SetItemTooltip("Use the scan shown in Scan Viewer as the first scan.");
       ImGui::EndDisabled();
     }
-    ImGui::SeparatorText("Registration");
+    ImGui::SeparatorText("Odometry");
     for (std::size_t i = 0; i < methods.size(); ++i) {
       if (i) ImGui::SameLine();
       ImGui::Checkbox(m::MethodName(m::kMethods[i]), &methods[i]);
     }
+    const auto & first_scan=frames.at(input.first_index);
+    const bool lio_ready=!lio_worker.empty() && m::HasLioPointTiming(first_scan);
+    if (first_scan.calibrated_livox_recording) {
+      if (lio_ready) {
+        ImGui::Checkbox("LIO",&lio_on);
+        Trace("lio");
+        ImGui::SetItemTooltip("LiDAR and IMU odometry with the elevator estimator disabled.");
+        ImGui::SameLine();
+        ImGui::Checkbox("Elevator-LIO",&elevator_on);
+        Trace("elevator_lio");
+        ImGui::SetItemTooltip("Uses LiDAR and IMU to estimate elevator motion and floor changes.");
+        if (ImGui::SmallButton("Compare across full recording")) {
+          methods={false,true,false};
+          lio_on=elevator_on=true;
+          first=1;
+          last=maximum;
+        }
+        Trace("lio_compare_all");
+      } else {
+        ImGui::TextWrapped("%s",lio_worker.empty() ? "LIO engine is unavailable in this build." :
+          "For LIO, reopen this example using Prepare LIO input.");
+      }
+    }
     ImGui::SetNextItemWidth(94*scale);
-    ImGui::SliderFloat("Voxel (m)", &settings.voxel_m, .2f, 2.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-    if (ImGui::CollapsingHeader("Registration settings")) {
+    ImGui::SliderFloat("Map voxel (m)", &settings.voxel_m, .2f, 2.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::CollapsingHeader("LiDAR registration settings")) {
       ImGui::SetNextItemWidth(94*scale);
       ImGui::SliderFloat("Match dist. (m)", &settings.match_distance_m, .25f, 10.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
       ImGui::SetNextItemWidth(94*scale);
@@ -1131,7 +1182,9 @@ struct MappingWorkspace::Impl
       ImGui::SliderInt("Iterations", &settings.iterations, 5, 100, "%d", ImGuiSliderFlags_AlwaysClamp);
     }
     ImGui::Spacing();
-    ImGui::BeginDisabled(first >= last || std::none_of(methods.begin(), methods.end(), [](bool on) {return on;}));
+    const bool any_method=std::any_of(methods.begin(),methods.end(),[](bool on) {return on;}) ||
+      (lio_ready && (lio_on || elevator_on));
+    ImGui::BeginDisabled(first >= last || !any_method);
     ImGui::PushStyleColor(ImGuiCol_Button,ui::SelectionColor());
     if (ImGui::Button("Run mapping", {-1, 30*scale})) Start(frames,ground);
     ImGui::PopStyleColor();
@@ -1157,13 +1210,14 @@ struct MappingWorkspace::Impl
       if (ImGui::Button("Cancel preview")) progress->cancel.store(true);
       ImGui::EndDisabled();
     } else if (Processing() && !(editing_grid && grid_job.valid())) {
-      if (run.valid()) ImGui::TextWrapped("Registering %s",pending_recording->input.name.c_str());
+      if (run.valid()) ImGui::TextWrapped("%s",progress->awaiting_lio.load() ?
+        "Replaying LiDAR + IMU..." : "Building maps...");
       const auto done = progress->completed.load();
       ImGui::ProgressBar(job_total ? static_cast<float>(done) / job_total : 0, {-1, 0});
       ImGui::TextDisabled("%s %zu / %zu scans", grid_job.valid() ? "Projected" : route_job.valid() ? "Checked" :
         apply_job.valid() ? "Rebuilding" : "Processed", done, job_total);
       ImGui::BeginDisabled(progress->cancel.load());
-      if (ImGui::Button(progress->cancel.load() ? "Stopping..." : "Stop after scan")) progress->cancel.store(true);
+      if (ImGui::Button(progress->cancel.load() ? "Stopping..." : "Stop")) progress->cancel.store(true);
       ImGui::EndDisabled();
     }
     if (previous) {
@@ -1180,7 +1234,7 @@ struct MappingWorkspace::Impl
     if (editing_grid) return;
     if (result && !Original().map.empty() && result_view == ResultView::Route) {
       RouteControls();
-    } else if (result && !Original().map.empty()) {
+    } else if (result && !Original().map.empty() && result_view==ResultView::Map) {
       ImGui::SeparatorText("Manual loop closure");
       ImGui::BeginDisabled(Busy());
       ImGui::SetNextItemWidth(106*scale);
@@ -1453,9 +1507,9 @@ struct MappingWorkspace::Impl
     ImGui::BeginDisabled(Processing());
     if (ImGui::BeginTable("Mapping results", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchSame)) {
       ImGui::TableSetupColumn("Map");
-      ImGui::TableSetupColumn("Accepted");
-      ImGui::TableSetupColumn("Rejected");
-      ImGui::TableSetupColumn("P95 reg. ms");
+      ImGui::TableSetupColumn("Poses");
+      ImGui::TableSetupColumn("No pose");
+      ImGui::TableSetupColumn("P95 ms / scan");
       ImGui::TableSetupColumn("Map points");
       ImGui::TableHeadersRow();
       for (std::size_t i = 0; i < result->methods.size(); ++i) {
@@ -1469,6 +1523,11 @@ struct MappingWorkspace::Impl
         ImGui::PopStyleColor();
         ImGui::TableSetColumnIndex(1); ImGui::Text("%zu", stats[i].accepted);
         ImGui::TableSetColumnIndex(2); ImGui::Text("%zu", stats[i].rejected);
+        if (stats[i].tracking_lost) {
+          ImGui::SameLine();
+          ImGui::TextColored(ui::ErrorColor(),"Lost at %zu",*stats[i].tracking_lost);
+          ImGui::SetItemTooltip("The estimated motion exceeded the speed limit for this recording.");
+        }
         ImGui::TableSetColumnIndex(3);
         if (stats[i].p95_ms) ImGui::Text("%.1f", *stats[i].p95_ms);
         else ImGui::TextUnformatted("--");
@@ -1479,7 +1538,7 @@ struct MappingWorkspace::Impl
     ImGui::EndDisabled();
     Trace("results");
     if (Displayed().map.empty()) {
-      ImGui::TextDisabled("This method has no usable map.");
+      ImGui::TextDisabled("This method has no usable map in the selected range.");
       return;
     }
 
@@ -1505,7 +1564,89 @@ struct MappingWorkspace::Impl
         RouteResults(scale);
         ImGui::EndTabItem();
       }
+      const bool has_lio=std::any_of(result->methods.begin(),result->methods.end(),
+        [](const m::MethodResult & map) {return m::IsLio(map.method);});
+      if (has_lio && ImGui::BeginTabItem("Elevation")) {
+        SetResultView(ResultView::Elevation);
+        ElevationResults(scale);
+        ImGui::EndTabItem();
+      }
       ImGui::EndTabBar();
+    }
+  }
+
+  void ElevationResults(float scale)
+  {
+    const auto & maps=result->methods;
+    const auto first_scan=maps.front().scans.front().frame;
+    const std::size_t count=maps.front().scans.size();
+    const auto has_pose_at=[&](std::size_t i) {
+      return std::all_of(maps.begin(),maps.end(),[i](const auto & map) {
+        return map.map.empty() || map.scans[i].pose.has_value();
+      });
+    };
+    std::size_t start=0;
+    const std::size_t end=count-1;
+    while (start<count && !has_pose_at(start)) ++start;
+    if (start>=end) {
+      ImGui::TextWrapped("Elevation comparison needs a common starting scan.");
+      return;
+    }
+    const auto gravity=std::find_if(maps.begin(),maps.end(),[](const auto & map) {return map.gravity_up.has_value();});
+    const Vec3 up=gravity==maps.end() ? Vec3{0,0,1} : *gravity->gravity_up;
+    const auto height=[&](const m::MethodResult & map,std::size_t i) {
+      return Dot(map.scans[i].pose->position-map.scans[start].pose->position,up);
+    };
+    float low=0.f,high=0.f;
+    for (const auto & map:maps) {
+      for (auto i=start;i<=end;++i) if (map.scans[i].pose) {
+        const auto z=height(map,i);
+        low=std::min(low,z);
+        high=std::max(high,z);
+      }
+    }
+    low-=.1f;
+    high+=.1f;
+    ImGui::TextUnformatted("LiDAR height change (m)");
+    const auto origin=ImGui::GetCursorScreenPos();
+    const ImVec2 size{std::max(1.f,ImGui::GetContentRegionAvail().x),180*scale};
+    ImGui::InvisibleButton("##Elevation",size);
+    Trace("elevation");
+    auto * draw=ImGui::GetWindowDrawList();
+    const auto x=[&](std::size_t i) {return origin.x+(i-start)*size.x/(end-start);};
+    const auto y=[&](float z) {return origin.y+(high-z)*size.y/(high-low);};
+    draw->AddRectFilled(origin,{origin.x+size.x,origin.y+size.y},ImGui::GetColorU32(ImGuiCol_FrameBg),4.f);
+    draw->AddLine({origin.x,y(0.f)},{origin.x+size.x,y(0.f)},ImGui::GetColorU32(ImGuiCol_Border));
+    for (const auto & map:maps) {
+      const auto color=ImGui::GetColorU32(MethodColor(map.method));
+      for (auto i=start;i<end;++i) {
+        if (map.scans[i].pose && map.scans[i+1].pose)
+          draw->AddLine({x(i),y(height(map,i))},{x(i+1),y(height(map,i+1))},color,2.f*scale);
+      }
+    }
+    char label[32];
+    std::snprintf(label,sizeof(label),"%+.1f m",high);
+    draw->AddText({origin.x+6*scale,origin.y+4*scale},ImGui::GetColorU32(ImGuiCol_TextDisabled),label);
+    std::snprintf(label,sizeof(label),"%+.1f m",low);
+    draw->AddText({origin.x+6*scale,origin.y+size.y-ImGui::GetTextLineHeight()-4*scale},
+      ImGui::GetColorU32(ImGuiCol_TextDisabled),label);
+    ImGui::TextDisabled("Scans %zu to %zu",first_scan+start+1,first_scan+end+1);
+    for (const auto & map:maps) {
+      if (map.map.empty()) continue;
+      float min_height=0,max_height=0,end_height=0;
+      std::size_t end_scan=start;
+      for (auto i=start;i<=end;++i) if (map.scans[i].pose) {
+        end_height=height(map,i);
+        end_scan=i;
+        min_height=std::min(min_height,end_height);
+        max_height=std::max(max_height,end_height);
+      }
+      ImGui::TextColored(MethodColor(map.method),"%s  %+.2f to %+.2f m  |  End %+.2f m",
+        m::MethodName(map.method),min_height,max_height,end_height);
+      if (end_scan!=end) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("through scan %zu",first_scan+end_scan+1);
+      }
     }
   }
 
@@ -1560,6 +1701,8 @@ struct MappingWorkspace::Impl
     const auto & scan = scans[static_cast<std::size_t>(inspect - begin)];
     ImGui::SameLine();
     ImGui::TextUnformatted(m::StatusName(scan.status));
+    if (scan.elevator_displacement_m)
+      ImGui::TextDisabled("Elevator active  |  Cabin travel %+.2f m",*scan.elevator_displacement_m);
     if (show_lidar && scan.pose && inspect == drawn_scan) {
       if (playback && !playback->error.empty()) ImGui::TextWrapped("%s", playback->error.c_str());
       else if (!playback || !playback->overlay) {

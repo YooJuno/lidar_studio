@@ -1,6 +1,7 @@
 #include "lidar_viewer/example_dataset.hpp"
 #include "lidar_viewer/platform.hpp"
 #include "../src/datasets/examples/example_archive.hpp"
+#include "../src/datasets/examples/mid360_clip.hpp"
 
 #include <archive.h>
 #include <archive_entry.h>
@@ -49,6 +50,76 @@ void WriteArchive(const fs::path & path,std::initializer_list<const char *> name
       "Cannot write ZIP fixture entry");
   }
   Check(archive_write_close(zip.get())==ARCHIVE_OK,"Cannot close ZIP fixture");
+}
+
+template<typename T> void Append(std::string & bytes,T value) {
+  bytes.append(reinterpret_cast<const char *>(&value),sizeof(value));
+}
+
+std::string BagRecord(std::initializer_list<std::string> fields,const std::string & payload) {
+  std::string header,record;
+  for(const auto & field:fields) {
+    Append(header,static_cast<std::uint32_t>(field.size()));
+    header+=field;
+  }
+  Append(record,static_cast<std::uint32_t>(header.size()));
+  record+=header;
+  Append(record,static_cast<std::uint32_t>(payload.size()));
+  return record+payload;
+}
+
+void CheckLivoxTiming(const fs::path & temporary) {
+  const auto stamp=[](std::uint32_t ns) {
+    std::string data;
+    for(auto value:{0u,150u,ns,0u}) Append(data,value);
+    return data;
+  };
+  const auto clouds=[&](std::uint32_t stamp_ns) {
+    std::string data=stamp(stamp_ns);
+    Append(data,std::uint64_t{0});
+    for(auto value:{2u,0u,2u}) Append(data,value);
+    for(float x:{0.f,1.f}) {
+      Append(data,std::uint32_t{100});
+      for(float coordinate:{x,0.f,0.f}) Append(data,coordinate);
+      data.append("\x24\x10\x03",3);
+    }
+    return data;
+  };
+  const std::string conn_cloud("conn=\0\0\0\0",9),conn_imu("conn=\1\0\0\0",9);
+  const auto type=[](const char * value) {
+    const std::string field=std::string("type=")+value;
+    std::string data;
+    Append(data,static_cast<std::uint32_t>(field.size()));
+    return data+field;
+  };
+  auto chunk=BagRecord({"op=\x07",conn_cloud,"topic=/livox/lidar"},type("livox_ros_driver/CustomMsg"))+
+    BagRecord({"op=\x07",conn_imu,"topic=/livox/imu"},type("sensor_msgs/Imu"))+
+    BagRecord({"op=\x02",conn_cloud},clouds(500))+
+    BagRecord({"op=\x02",conn_cloud},clouds(20000500))+
+    BagRecord({"op=\x02",conn_imu},stamp(800)+std::string(296,'\0'));
+  std::string size="size=";
+  Append(size,static_cast<std::uint32_t>(chunk.size()));
+  const auto source=temporary/"livox.bag",stage=temporary/"livox-stage";
+  fs::create_directory(stage);
+  {std::ofstream file(source,std::ios::binary);file<<"#ROSBAG V2.0\n"<<BagRecord({"op=\x05","compression=none",size},chunk);}
+  ConvertMid360Recording(source,stage,ExamplePreparation::LivoxBag,[]{return true;});
+  const auto stem=stage/"0000000150000000";
+  auto point_file=stem;
+  auto timing_file=stem;
+  point_file.replace_extension(".bin");
+  timing_file.replace_extension(".livox");
+  Check(fs::file_size(point_file)==32 && fs::file_size(timing_file)==20,
+    "Invalid returns did not drop the corresponding timing rows");
+  std::ifstream timing(timing_file,std::ios::binary);
+  std::uint64_t base{};
+  timing.read(reinterpret_cast<char *>(&base),sizeof(base));
+  Check(base==150000000500ull,"Point timing lost sub-microsecond scan time");
+  for(auto expected:{100u,20000100u}) {
+    std::uint32_t offset{};
+    timing.read(reinterpret_cast<char *>(&offset),sizeof(offset));
+    Check(offset==expected && timing.get()==0x10 && timing.get()==3,"Livox packet offset, tag or line lost");
+  }
+  Check(fs::file_size(stage/kMid360ImuFile)>0,"Shot timing was saved without IMU");
 }
 
 void CheckArchiveExtraction(const fs::path & temporary) {
@@ -177,6 +248,7 @@ int main(int argc,char ** argv) {
       }
     }
     CheckArchiveExtraction(temporary);
+    CheckLivoxTiming(temporary);
     Check(IsDrivingExample(DrivingExampleDirectory(ExampleKind::Urban30)/long_drive.files[0].name),"Long example not recognized");
     Check(!IsDrivingExample(temporary/long_drive.files[0].name),"Unrelated data treated as an example");
     Check(argc==2,"Pass the upstream sample directory");const fs::path source=fs::u8path(argv[1]);std::atomic<int> transfers{0};

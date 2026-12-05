@@ -231,6 +231,14 @@ source /opt/ros/jazzy/setup.bash
 
 분류 결과의 GPU 그리기 범위만 바꾸므로 표시 전환 때문에 지면분리·클러스터링을 다시 실행하거나 재생을 정지하지 않습니다. Ground only에서는 장애물 박스도 숨깁니다. 원본 데이터와 분석 결과는 유지합니다.
 
+### LiDAR와 IMU 궤적 비교
+
+**Open → Examples**에서 **MID-360 | Dormitory elevator**를 연 뒤 **Map recording**으로 이동. 이전에 받은 녹화에는 **Prepare LIO input**으로 포인트별 시각을 추가. 이 과정에서 원본 bag을 다시 받음.
+
+- **Compare across full recording → Run mapping**으로 같은 구간의 GICP, LIO, Elevator-LIO 실행. LIO와 Elevator-LIO는 동일한 엔진에서 엘리베이터 상태 추정만 켜고 끈 비교. 각 결과로 3D 지도와 2D 점유 지도 생성.
+- **Elevation**에서 공통 시작 스캔 기준 높이 변화와 최고·최저 높이 확인. 실내 녹화에서 비현실적인 속도가 추정되면 해당 방법의 궤적과 지도는 직전 포즈까지 사용.
+- LIO 엔진을 포함한 빌드에서 공개 Elevator-LIO MID-360 예제 5종 지원. 앱에서 ROS 설치 없이 재생과 추정 수행. AIST Driving, 일반 ROS bag 및 다른 센서 녹화는 기존 재생·LiDAR 정합 경로 사용.
+
 ## Controls
 
 - **Scan Viewer**에서 점군을 재생하고 분석. 캔버스 아래 **Open**으로 파일·녹화·예제 열기, **Live**로 센서 연결.

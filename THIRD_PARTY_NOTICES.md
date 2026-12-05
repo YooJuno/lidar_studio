@@ -21,6 +21,13 @@ Files marked `SPDX-License-Identifier: Apache-2.0`, including the detection
 preprocessing/postprocessing adapters and native helper, retain that license.
 The third-party algorithm adapters retain their upstream attribution.
 
+## Optional offline odometry
+
+The Elevator-LIO worker by Yifan Zhang and the upstream contributors runs
+as a separate GPL-2.0-or-later executable. Its corresponding source and
+upstream revision are listed in [the worker documentation](tools/elevator_lio/README.md).
+Packaged workers include the upstream license under `lio-config/LICENSE`.
+
 ## Core build and runtime dependencies
 
 PCL (BSD-3-Clause), Dear ImGui (MIT), GLFW (Zlib), GLEW (its BSD/MIT/SGI

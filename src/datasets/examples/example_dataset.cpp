@@ -86,6 +86,12 @@ std::vector<PreparedScan> ReadScanManifest(const ExampleDefinition & example,con
   if(in>>source) return {};
   return files;
 }
+bool HasPointTiming(const fs::path & scans,const std::vector<PreparedScan> & files) {
+  return !files.empty() && std::all_of(files.begin(),files.end(),[&](const PreparedScan & file) {
+    std::error_code error;
+    return fs::file_size(scans/(file.stamp+kLivoxTimingExtension),error)==8+file.bytes/16*6 && !error;
+  });
+}
 }
 const ExampleDefinition * FindExampleAtPath(const fs::path & path) {
   std::error_code error;
@@ -144,6 +150,8 @@ ExampleCacheInfo InspectExampleCache(ExampleKind kind) {
       }
     }
     info.scans_ready=verified==example.scan_count;
+    if(info.scans_ready && example.preparation==ExamplePreparation::LivoxBag)
+      info.point_timing_ready=HasPointTiming(directory/ScanDirectory(example),files);
     if(info.scans_ready && (AdditionalImu(example) || HasPreparedImu(example,directory))) info.files=1;
     if(const auto * file=AdditionalImu(example)) {
       const auto bytes=fs::file_size(directory/file->name,error);
@@ -337,6 +345,7 @@ struct ExampleDataset::Impl {
   fs::path directory;ExampleKind kind{ExampleKind::Quick};ExampleTransfer transfer;mutable std::mutex mutex;
   ExampleProgress progress;std::atomic_bool canceled{false},failed{false};std::thread worker;
   std::vector<std::uint64_t> received;
+  bool prepare_point_timing{false};
   std::uint64_t downloaded{0};std::chrono::steady_clock::time_point started;
   bool Continue() const {return !canceled && !failed;}
   void Report(std::size_t index,std::uint64_t bytes,bool cached=false) {
@@ -377,14 +386,19 @@ struct ExampleDataset::Impl {
     const auto & archive=*example.files;
     const bool prepared=example.IsPreparedRecording();
     bool cached=false;
+    bool timing_upgrade=false;
+    std::vector<PreparedScan> verified_scans;
     if(prepared) {
-      const auto files=ReadScanManifest(example,directory);
+      verified_scans=ReadScanManifest(example,directory);
       const auto scans=directory/ScanDirectory(example);
-      cached=!files.empty() && (AdditionalImu(example) || Mid360ImuMatches(scans)) &&
-        std::all_of(files.begin(),files.end(),[&](const PreparedScan & file) {
+      cached=!verified_scans.empty() && (AdditionalImu(example) || Mid360ImuMatches(scans)) &&
+        std::all_of(verified_scans.begin(),verified_scans.end(),[&](const PreparedScan & file) {
         const auto name=file.stamp+".bin";
-        return Continue() && Matches(directory/ScanDirectory(example)/name,{name.c_str(),file.bytes,file.sha256.c_str()});
+        return Continue() && Matches(scans/name,{name.c_str(),file.bytes,file.sha256.c_str()});
       });
+      timing_upgrade=cached && prepare_point_timing && example.preparation==ExamplePreparation::LivoxBag &&
+        !HasPointTiming(scans,verified_scans);
+      if(timing_upgrade) cached=false;
     } else {
       const auto * begin=example.archive_members;
       cached=std::all_of(begin,begin+example.archive_member_count,[&](const ExampleFile & member) {
@@ -398,7 +412,9 @@ struct ExampleDataset::Impl {
         std::error_code error;
         const auto space=fs::space(directory,error);
         const auto scratch=example.preparation==ExamplePreparation::LivoxSqlite ? kMid360DrivingDbBytes : 0;
-        if(!error && space.available<archive.bytes+scratch+example.scan_count*MaximumScanBytes(example))
+        const auto per_scan=MaximumScanBytes(example);
+        const auto timing=example.preparation==ExamplePreparation::LivoxBag ? per_scan/16*6+8 : 0;
+        if(!error && space.available<archive.bytes+scratch+example.scan_count*(per_scan+timing))
           throw std::runtime_error("Not enough disk space to download and prepare this recording");
       }
       auto prefix=TemporaryPrefix(directory.parent_path(),archive);
@@ -437,8 +453,32 @@ struct ExampleDataset::Impl {
       if(!Continue()) return;
       if(prepared) {
         const auto scans=directory/ScanDirectory(example);
-        fs::remove_all(scans);
-        fs::rename(stage.path,scans);
+        if(timing_upgrade) {
+          for(const auto & file:verified_scans) {
+            if(!Continue()) return;
+            const auto name=file.stamp+".bin";
+            if(!Matches(stage.path/name,{name.c_str(),file.bytes,file.sha256.c_str()}))
+              throw std::runtime_error("Point timing does not match the cached scan");
+          }
+          if(!HasPointTiming(stage.path,verified_scans))
+            throw std::runtime_error("Missing prepared MID-360 point timing");
+          for(const auto & file:verified_scans) {
+            const auto name=file.stamp+kLivoxTimingExtension;
+            fs::rename(stage.path/name,scans/name);
+          }
+        } else {
+          // Keep the previous cache until the verified replacement is ready.
+          auto backup_path=stage.path;
+          backup_path+=".previous";
+          if(fs::exists(scans)) fs::rename(scans,backup_path);
+          try {fs::rename(stage.path,scans);}
+          catch(...) {
+            if(fs::exists(backup_path)) fs::rename(backup_path,scans);
+            throw;
+          }
+          std::error_code cleanup;
+          fs::remove_all(backup_path,cleanup);
+        }
       } else {
         for(std::size_t i=0;i<example.archive_member_count;++i)
           fs::rename(stage.path/begin[i].name,directory/begin[i].name);
@@ -541,10 +581,11 @@ ExampleDataset::ExampleDataset(ExampleKind kind,fs::path directory,ExampleTransf
   impl_->kind=kind;impl_->directory=directory.empty() ? DrivingExampleDirectory(kind) : std::move(directory);impl_->transfer=std::move(transfer);
 }
 ExampleDataset::~ExampleDataset() {Cancel();if(impl_->worker.joinable()) impl_->worker.join();}
-bool ExampleDataset::Start() {
+bool ExampleDataset::Start(bool prepare_point_timing) {
   if(Progress().Active()) return false;
   if(impl_->worker.joinable()) impl_->worker.join();
   impl_->canceled=false;impl_->failed=false;impl_->downloaded=0;impl_->started=std::chrono::steady_clock::now();
+  impl_->prepare_point_timing=prepare_point_timing;
   const auto & example=Definition();impl_->received.assign(example.count,0);
   {std::lock_guard<std::mutex> lock(impl_->mutex);impl_->progress={};impl_->progress.stage=ExampleStage::Checking;
     impl_->progress.total_files=example.count;impl_->progress.total_bytes=example.TotalBytes();}

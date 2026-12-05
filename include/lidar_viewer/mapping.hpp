@@ -7,9 +7,10 @@
 
 namespace lidar_viewer::mapping
 {
-enum class Method {Icp, Gicp, Ndt};
+enum class Method {Icp, Gicp, Ndt, Lio, ElevatorLio};
 inline constexpr std::array<Method, 3> kMethods{Method::Icp, Method::Gicp, Method::Ndt};
 const char * MethodName(Method method);
+inline bool IsLio(Method method) {return method==Method::Lio || method==Method::ElevatorLio;}
 
 struct Options
 {
@@ -19,7 +20,7 @@ struct Options
   int iterations{35};
 };
 
-enum class Status {Seed, Registered, Unreadable, Sparse, NoConvergence, ExcessMotion, LowOverlap};
+enum class Status {Seed, Registered, Unreadable, Sparse, NoConvergence, ExcessMotion, LowOverlap, LioPose, NoLioPose, LioLost};
 const char * StatusName(Status status);
 
 struct Pose
@@ -36,6 +37,7 @@ struct ScanResult
   std::optional<Pose> pose;
   std::optional<float> overlap, inlier_rmse_m;
   std::optional<double> registration_ms;
+  std::optional<float> elevator_displacement_m;
 };
 
 struct MethodResult
@@ -45,6 +47,7 @@ struct MethodResult
   std::vector<Vec3> map;
   bool map_limit_reached{false};
   bool loop_corrected{false};
+  std::optional<Vec3> gravity_up{};
 };
 
 struct Result
@@ -53,12 +56,14 @@ struct Result
   bool cancelled{false};
   std::string first_read_error;
   std::optional<FrameImuData> origin_imu;
+  std::string lio_error;
 };
 
 struct Progress
 {
   std::atomic<std::size_t> completed{0};
   std::atomic<bool> cancel{false};
+  std::atomic<bool> awaiting_lio{false};
 };
 
 struct ScanOverlay
@@ -75,6 +80,10 @@ ScanOverlay LoadScanOverlay(const FrameHandle & frame, const Options & options, 
 // the run's local coordinate system. Only accepted poses update either map.
 Result Run(const std::vector<FrameHandle> & frames, std::size_t first_frame,
   const Options & options, const std::vector<Method> & methods, Progress & progress);
+
+// Align and fuse externally estimated LiDAR poses into the same map convention as Run.
+void FuseLioMap(MethodResult & estimate, const std::vector<FrameHandle> & frames,
+  const Options & options, const MethodResult * reference, Progress & progress);
 
 struct LoopOptions
 {

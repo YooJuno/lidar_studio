@@ -27,6 +27,8 @@ enum class ExampleKind {
   GrandTourEth,GrandTourAlbis,GrandTourIndustrial,
   Mid360Driving,Mid360CampusLong,Mid360Dormitory,Mid360Campus,Mid360Office,Mid360Mall
 };
+inline constexpr auto kMid360ImuFile="livox-imu.tsv";
+inline constexpr auto kLivoxTimingExtension=".livox";
 enum class ExamplePreparation { None, GrandTour, LivoxBag, LivoxSqlite };
 struct MovinExampleClip {
   std::uint64_t archive_offset;
@@ -83,7 +85,7 @@ std::shared_ptr<const ImuTimeline> PreparedExampleImu(const ExampleDefinition & 
 struct ExampleCacheInfo {
   std::size_t files{0};
   std::uint64_t bytes{0};
-  bool present{false},scans_ready{false};
+  bool present{false},scans_ready{false},point_timing_ready{false};
 };
 // Metadata only; full SHA-256 verification is performed before opening.
 ExampleCacheInfo InspectExampleCache(ExampleKind kind);
@@ -110,7 +112,7 @@ public:
   ~ExampleDataset();
   ExampleDataset(const ExampleDataset &)=delete;
   ExampleDataset & operator=(const ExampleDataset &)=delete;
-  bool Start();
+  bool Start(bool prepare_point_timing=false);
   void Cancel();
   ExampleProgress Progress() const;
   std::filesystem::path Directory() const;
