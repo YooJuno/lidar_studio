@@ -202,6 +202,8 @@ const FrameData & FrameOrEmpty(const std::shared_ptr<const FrameData> & frame)
   return frame ? *frame : empty;
 }
 
+enum class StudioPage {Scans, Mapping, Samples, Training};
+
 struct ViewerState
 {
   enum class GroundView {All, Ground, Obstacles};
@@ -401,8 +403,8 @@ struct ViewerState
   bool review_window{false};
   std::unique_ptr<ViewerState> point_review;
   ViewerState * studio_parent{nullptr};
-  bool open_point_review{false},review_active{false};
-  bool dataset_tab_requested{false},open_training{false};
+  StudioPage page{StudioPage::Scans};
+  bool dataset_tab_requested{false};
   bool open_dataset_review{false},close_dataset_review{false},dataset_show_labels{true},dataset_show_boxes{true};
   std::array<char,4096> dataset_review_path{};fs::path dataset_opened_root;
   struct DatasetEdit {FrameHandle frame;std::size_t index{};lidar_viewer::DatasetTrashEntry trash;bool undo{false};};
@@ -416,7 +418,6 @@ struct ViewerState
   std::unique_ptr<lidar_viewer::BenchmarkWorkspace> benchmark_workspace;
   std::unique_ptr<lidar_viewer::MappingWorkspace> mapping_workspace;
   bool open_benchmark{false};
-  bool open_mapping{false};
   bool export_folder_loaded{false};
   bool export_aligned{false};
   int export_scope{0},export_first{1},export_last{1},export_stride{1};
@@ -3197,6 +3198,8 @@ void HandlePlaybackShortcuts(ViewerState & state)
 
 bool PointerInScene(GLFWwindow *, const ViewerState & state)
 {
+  const auto & studio = state.studio_parent ? *state.studio_parent : state;
+  if (studio.page == StudioPage::Mapping || studio.page == StudioPage::Training) return false;
   // Use the position from the most recent motion event. A native pointer query
   // can already be ahead of a queued mouse-down when processing a busy frame.
   const double x=state.camera.last_x, y=state.camera.last_y;
@@ -3210,6 +3213,16 @@ void FreezeForRoi(ViewerState & state)
 }
 
 void FinishRoiGesture(ViewerState & state, bool cancel);
+
+void SelectStudioPage(ViewerState & state, StudioPage page)
+{
+  auto & studio = state.studio_parent ? *state.studio_parent : state;
+  if (studio.page == page) return;
+  if (state.roi_gesture.active) FinishRoiGesture(state,true);
+  studio.page = page;
+  if (page != StudioPage::Scans) studio.open_benchmark = false;
+}
+
 void SelectRoiTool(ViewerState & state, ViewerState::RoiTool tool)
 {
   if (state.roi_gesture.active) FinishRoiGesture(state,true);
@@ -3481,6 +3494,18 @@ void KeyCallback(GLFWwindow * window, int key, int, int action, int mods)
   auto * state = static_cast<ViewerState *>(glfwGetWindowUserPointer(window));
   if (!state || state->bag_topic_choice) return;
   auto & studio = state->studio_parent ? *state->studio_parent : *state;
+  if (studio.page == StudioPage::Mapping || studio.page == StudioPage::Training) {
+    if (action == GLFW_PRESS && key == GLFW_KEY_ESCAPE && ImGui::GetCurrentContext() &&
+      !ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup)) {
+      if (studio.open_app_settings) {
+        studio.open_app_settings = false;
+        if (studio.app_settings_dirty) SaveAppSettings(studio);
+      } else {
+        SelectStudioPage(*state,studio.page == StudioPage::Mapping ? StudioPage::Scans : StudioPage::Samples);
+      }
+    }
+    return;
+  }
   if(action==GLFW_PRESS && key==GLFW_KEY_ESCAPE) {
     if(!state->review_window && studio.open_data_panel &&
         (!ImGui::GetCurrentContext() || (!ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId)))) {
@@ -3517,8 +3542,7 @@ void KeyCallback(GLFWwindow * window, int key, int, int action, int mods)
       return;
     }
     if (key==GLFW_KEY_ESCAPE && state->input_load) {state->input_load->Cancel();return;}
-    if (key==GLFW_KEY_ESCAPE && studio.open_mapping) {studio.open_mapping=false;return;}
-    if(key==GLFW_KEY_ESCAPE && state->studio_parent) {state->studio_parent->review_active=false;return;}
+    if(key==GLFW_KEY_ESCAPE && state->studio_parent) {SelectStudioPage(*state,StudioPage::Scans);return;}
     if(key==GLFW_KEY_F && state->review_window) {state->fit_view_requested=true;return;}
     if (state->loading_bag_source) return;
     if (key==GLFW_KEY_ESCAPE && (state->roi_gesture.active || state->roi_tool!=ViewerState::RoiTool::Navigate)) {
@@ -3535,7 +3559,7 @@ void KeyCallback(GLFWwindow * window, int key, int, int action, int mods)
   if (ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureKeyboard) return;
   switch (key) {
     case GLFW_KEY_ESCAPE:
-      if(state->studio_parent) state->studio_parent->review_active=false;else glfwSetWindowShouldClose(window, GLFW_TRUE);break;
+      if(state->studio_parent) SelectStudioPage(*state,StudioPage::Scans);else glfwSetWindowShouldClose(window, GLFW_TRUE);break;
     case GLFW_KEY_F: state->fit_view_requested = true; break;
     case GLFW_KEY_C:
       if(state->camera.projection_mode==CameraState::ProjectionMode::Panorama)
@@ -5181,12 +5205,6 @@ void BuildExampleChooser(ViewerState & state, float scale, bool input_busy,
     TraceUi("example_delete");ImGui::EndDisabled();
     Tip("Delete this cached recording. If it is open, playback closes first. Other lengths, sensors, exports and original recordings are kept. Shared frames remain on disk while another cached length uses them.");
   }
-  ImGui::Spacing();
-  if(ImGui::TextLink("Perception benchmark")) {
-    state.open_benchmark=true;
-    state.open_data_panel=false;
-  }
-  TraceUi("open_benchmark");
   BuildExampleDetails(state,scale);
 }
 
@@ -5296,7 +5314,7 @@ void BeginChromeStrip(const char * name, const lidar_viewer::UiRect & rect, bool
   ImGui::GetWindowDrawList()->AddLine({rect.x, y}, {rect.x + rect.w, y}, ImGui::GetColorU32(ImGuiCol_Border));
 }
 
-void BuildViewerHeader(ViewerState & state, ViewerState & studio, bool dataset_input, bool example_busy)
+void BuildViewerHeader(ViewerState & state, ViewerState & studio, bool dataset_input)
 {
   using lidar_viewer::UiIcon;
   const auto & header = state.ui_layout.header;
@@ -5314,42 +5332,28 @@ void BuildViewerHeader(ViewerState & state, ViewerState & studio, bool dataset_i
   ImGui::SetCursorPosY((header.h - ImGui::GetFrameHeight()) * .5f);
   ImGui::AlignTextToFramePadding();
   ImGui::TextUnformatted("LiDAR Studio");
-  ImGui::SameLine(0, 20.f * scale);
+  ImGui::SameLine(0,14*scale);
+  const auto divider = ImGui::GetCursorScreenPos();
+  const float button_height = ImGui::GetFrameHeight();
+  ImGui::Dummy({1,button_height});
+  ImGui::GetWindowDrawList()->AddLine({divider.x,divider.y+4*scale},
+    {divider.x,divider.y+button_height-4*scale},ImGui::GetColorU32(ImGuiCol_Border));
+  ImGui::SameLine(0,12*scale);
 
-  if (state.review_window) {
-    ImGui::BeginDisabled(example_busy || state.dataset_edit_future.valid() || state.live.Active() ||
-      state.loading_bag_source || state.folder_scan_future.valid() || state.bag_picker.Active() || state.dataset_picker.Active());
-    if (action("##OpenInput", UiIcon::Folder, "Open")) state.open_dataset_review = true;
-    TraceUi("open_input");
-    ImGui::EndDisabled();
-    Tip("Open a point cloud file or folder. Ctrl+O.");
+  const bool dataset = studio.page == StudioPage::Samples || studio.page == StudioPage::Training;
+  if (!studio.review_window) {
+    if (action("##ViewerWorkspace",UiIcon::Cloud,"Scans",studio.page == StudioPage::Scans,true))
+      SelectStudioPage(state,StudioPage::Scans);
+    TraceUi("review_back");Tip("Open recordings, connect a sensor, and inspect point clouds.");
+    ImGui::SameLine();
+    if (action("##Mapping",UiIcon::Box,"Mapping",studio.page == StudioPage::Mapping,true))
+      SelectStudioPage(state,StudioPage::Mapping);
+    TraceUi("open_mapping");Tip("Register scans, build a map, and check a route.");
     ImGui::SameLine();
   }
-  ImGui::BeginDisabled(example_busy || state.review_window || state.loading_bag_source || state.folder_scan_future.valid() || state.bag_picker.Active());
-  if (action("##Live", UiIcon::Live, "Live", state.live.Active())) state.open_live_dialog = true;
-  TraceUi("open_live");
-  ImGui::EndDisabled();
-  Tip("Open live sensor settings.");
-
-  ImGui::SameLine(0, 2.f * gap);
-  ImGui::BeginDisabled(state.review_window && !state.studio_parent);
-  if (action("##ViewerWorkspace", UiIcon::Cloud, "Scans", !state.review_window, true) && state.studio_parent)
-    state.studio_parent->review_active = false;
-  TraceUi("review_back");Tip("View LiDAR recordings and live scans.");
-  ImGui::EndDisabled();
-  ImGui::SameLine();
-  if (action("##PointsWorkspace", UiIcon::Eye, "Samples", state.review_window, true) && !state.review_window)
-    state.open_point_review = true;
-  TraceUi("open_dataset");Tip("Review point cloud samples and labels.");
-  if (!state.review_window) {
-    ImGui::SameLine();
-    if (action("##Mapping", UiIcon::Box, "Mapping", studio.open_mapping, true)) studio.open_mapping = true;
-    TraceUi("open_mapping");Tip("Compare offline registration, trajectories and accumulated maps.");
-  }
-  ImGui::SameLine();
-  if (action("##Training", UiIcon::Play, "Train", studio.open_training, true))
-    studio.open_training = true;
-  TraceUi("open_training");Tip("Configure and run model training.");
+  if (action("##DatasetWorkspace",UiIcon::Folder,"Dataset",dataset,true) && !dataset)
+    SelectStudioPage(state,StudioPage::Samples);
+  TraceUi("open_dataset");Tip("Review samples and labels, or train models.");
 
   const float help_width = ImGui::CalcTextSize("Help").x + 2.f * ImGui::GetStyle().FramePadding.x;
   ImGui::SameLine(header.w - ImGui::GetStyle().WindowPadding.x - action_width("Settings") - help_width - gap);
@@ -5367,29 +5371,38 @@ void BuildViewerHeader(ViewerState & state, ViewerState & studio, bool dataset_i
           ImGui::TableSetColumnIndex(1);
           ImGui::TextUnformatted(description);
         };
-        shortcut("Ctrl+O", dataset_input ? "Open point file or folder" : "Open file");
-        shortcut("Space", state.live_mode ? "Freeze or resume" : "Play or pause");
-        if (!state.live_mode) shortcut("Left / Right", dataset_input ? "Previous / next sample" : "Previous / next frame");
-        if (dataset_input) {
-          shortcut("Delete", "Delete sample");
-          shortcut("Ctrl+Z", "Restore sample");
-          if (state.studio_parent) shortcut("Escape", "Return to Scans");
+        if (studio.page == StudioPage::Mapping) {
+          shortcut("Escape", "Return to Scans");
+          shortcut("Left drag", "Orbit in 3D, pan in 2D");
+          shortcut("Right drag", "Pan map");
+          shortcut("Wheel", "Zoom map");
+        } else if (studio.page == StudioPage::Training) {
+          shortcut("Escape", "Return to Samples");
         } else {
-          shortcut("Ctrl+S", "Save profile");
-          shortcut("Ctrl+E", "Export ROI points");
-          shortcut("R", "Draw ROI in 2D");
-          shortcut("Ctrl+Z / Y", "Undo / redo ROI");
-          shortcut("Ctrl+D", "Duplicate selected ROI");
-          shortcut("Delete", "Delete selected ROI");
-          shortcut("Escape", "Cancel tool or close viewer");
-          shortcut("C", "Cycle point colors");
-          shortcut("[ / ]", "Change point size");
+          shortcut("Ctrl+O", dataset_input ? "Open point file or folder" : "Open file");
+          shortcut("Space", state.live_mode ? "Freeze or resume" : "Play or pause");
+          if (!state.live_mode) shortcut("Left / Right", dataset_input ? "Previous / next sample" : "Previous / next frame");
+          if (dataset_input) {
+            shortcut("Delete", "Delete sample");
+            shortcut("Ctrl+Z", "Restore sample");
+            if (state.studio_parent) shortcut("Escape", "Return to Scans");
+          } else {
+            shortcut("Ctrl+S", "Save profile");
+            shortcut("Ctrl+E", "Export ROI points");
+            shortcut("R", "Draw ROI in 2D");
+            shortcut("Ctrl+Z / Y", "Undo / redo ROI");
+            shortcut("Ctrl+D", "Duplicate selected ROI");
+            shortcut("Delete", "Delete selected ROI");
+            shortcut("Escape", "Cancel tool or close viewer");
+            shortcut("C", "Cycle point colors");
+            shortcut("[ / ]", "Change point size");
+          }
+          shortcut("F", "Fit current points");
+          shortcut("Q / E", "Rotate 2D view");
+          shortcut("Left drag", "Orbit in 3D, pan in 2D");
+          shortcut("Right drag", "Pan in 3D, rotate in 2D");
+          shortcut("Wheel", "Zoom");
         }
-        shortcut("F", "Fit current points");
-        shortcut("Q / E", "Rotate 2D view");
-        shortcut("Left drag", "Orbit in 3D, pan in 2D");
-        shortcut("Right drag", "Pan in 3D, rotate in 2D");
-        shortcut("Wheel", "Zoom");
         ImGui::EndTable();
       }
       ImGui::EndMenu();
@@ -5403,6 +5416,45 @@ void BuildViewerHeader(ViewerState & state, ViewerState & studio, bool dataset_i
     studio.open_app_settings = !studio.open_app_settings;
   TraceUi("app_settings");
   ImGui::PopStyleVar();
+  ImGui::End();
+}
+
+void BuildDatasetBar(ViewerState & state, ViewerState & studio)
+{
+  const auto & bar = state.ui_layout.workspace_bar;
+  const float scale = state.ui_layout.scale;
+  if (bar.h < ImGui::GetFrameHeight()) return;
+  BeginChromeStrip("Dataset tools",bar);
+  ImGui::SetCursorPosY((bar.h-ImGui::GetFrameHeight())*.5f);
+  const auto item = [&](const char * label, bool selected) {
+    ImGui::PushStyleColor(ImGuiCol_Button,selected ? ui::SelectionColor() : ImVec4{0,0,0,0});
+    const bool clicked = ImGui::Button(label);
+    ImGui::PopStyleColor();
+    return clicked;
+  };
+  const bool training = studio.page == StudioPage::Training;
+  if (item("Samples",!training)) SelectStudioPage(state,StudioPage::Samples);
+  TraceUi("dataset_samples");
+  ImGui::SameLine();
+  if (item("Training",training)) SelectStudioPage(state,StudioPage::Training);
+  TraceUi("open_training");
+  if (studio.training_workspace && studio.training_workspace->Running()) {
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(ui::InfoColor(),"Training in progress");
+  }
+  if (!training && state.review_window) {
+    constexpr auto label = "Open samples";
+    const float width = ImGui::CalcTextSize(label).x+40*scale;
+    ImGui::SameLine(bar.w - ImGui::GetStyle().WindowPadding.x - width);
+    ImGui::BeginDisabled(state.dataset_edit_future.valid() || state.loading_bag_source ||
+      state.folder_scan_future.valid() || state.bag_picker.Active() || state.dataset_picker.Active());
+    if (lidar_viewer::ActionButton("##OpenSamples",lidar_viewer::UiIcon::Folder,label,{width,0},scale))
+      state.open_dataset_review = true;
+    TraceUi("open_input");
+    ImGui::EndDisabled();
+    Tip("Open a point cloud file or folder. Ctrl+O.");
+  }
   ImGui::End();
 }
 
@@ -5425,6 +5477,23 @@ void BuildScansOpenButton(ViewerState & state, bool input_busy)
   TraceUi("open_input");
   ImGui::EndDisabled();
   if (!state.open_data_panel) Tip("Open a file, switch recordings or choose an example. Ctrl+O opens the file picker.");
+}
+
+void BuildLiveSensorButton(ViewerState & state, bool input_busy)
+{
+  const float scale = state.ui_layout.scale;
+  constexpr auto label = "Live sensor";
+  const float width = ImGui::CalcTextSize(label).x+40*scale;
+  ImGui::BeginDisabled(input_busy);
+  if (state.live.Active()) ImGui::PushStyleColor(ImGuiCol_Button,ui::SelectionColor());
+  if (lidar_viewer::ActionButton("##LiveSensor",lidar_viewer::UiIcon::Live,label,{width,0},scale)) {
+    state.open_data_panel = false;
+    state.open_live_dialog = true;
+  }
+  if (state.live.Active()) ImGui::PopStyleColor();
+  TraceUi("open_live");
+  ImGui::EndDisabled();
+  Tip("Configure or connect a sensor.");
 }
 
 void BuildPlaybackTransport(ViewerState & state, const ViewerState::FileGroup * group)
@@ -5839,6 +5908,34 @@ void BuildDetectorSetupProgress(ViewerState & state)
     ImGui::TextWrapped("%s",progress.log.c_str());
 }
 
+void DrawStudioWorkspaces(ViewerState & state, ViewerState & studio)
+{
+  const auto & layout = state.ui_layout;
+  const bool training = studio.page == StudioPage::Training;
+  const bool mapping = studio.page == StudioPage::Mapping;
+  if (training && !studio.training_workspace)
+    studio.training_workspace = std::make_unique<lidar_viewer::TrainingWorkspace>();
+  if (studio.training_workspace) {
+    fs::path dataset;
+    if (training) {
+      dataset = CurrentDatasetRoot(state);
+      if (dataset.empty() && state.studio_parent) dataset = CurrentDatasetRoot(studio);
+    }
+    studio.training_workspace->Draw(training,layout,dataset);
+  }
+  if (studio.open_benchmark && !studio.benchmark_workspace)
+    studio.benchmark_workspace = std::make_unique<lidar_viewer::BenchmarkWorkspace>();
+  if (studio.benchmark_workspace) studio.benchmark_workspace->Draw(studio.open_benchmark,layout.scale);
+  if (mapping && !studio.mapping_workspace)
+    studio.mapping_workspace = std::make_unique<lidar_viewer::MappingWorkspace>();
+  if (studio.mapping_workspace) {
+    studio.mapping_workspace->Draw(mapping,layout,studio.frames,studio.loaded_source_path,
+      studio.live_mode,studio.loading_bag_source.has_value(),
+      {studio.calibration,studio.imu_mount,studio.obstacle_height.sensor_mount_m.value_or(InferredMountHeight(studio)),
+       studio.obstacle_height.range,studio.imu_level_enabled,studio.obstacle_height.enabled});
+  }
+}
+
 void BuildViewerInterface(ViewerState & state, GLFWwindow *)
 {
   const auto layout = state.ui_layout;
@@ -5848,7 +5945,14 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
   const bool example_busy=state.example_removing || (state.example_dataset && state.example_dataset->Progress().Active());
   const bool dataset_input=state.review_window || state.dataset_profile=="dataset" || (!state.live_mode && !state.frames.empty() && state.frames.front().dataset_sample!=nullptr);
   auto & studio = state.studio_parent ? *state.studio_parent : state;
-  BuildViewerHeader(state, studio, dataset_input, example_busy);
+  BuildViewerHeader(state,studio,dataset_input);
+  if (studio.page == StudioPage::Samples || studio.page == StudioPage::Training) BuildDatasetBar(state,studio);
+  if (studio.page == StudioPage::Mapping || studio.page == StudioPage::Training) {
+    DrawStudioWorkspaces(state,studio);
+    BuildAppSettings(studio,s);
+    lidar_viewer::DrawAboutDialog(state.open_about);
+    return;
+  }
 
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {14*s, 10*s});
   BeginPanel("Inspector", layout.sidebar, false);
@@ -6314,6 +6418,8 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
       auto & detection=state.algorithm_config.detection;
       auto & clustering=state.algorithm_config.clustering;
       SectionTitle("Object analysis");
+      if (ImGui::Button("Perception benchmark",{-1,0})) studio.open_benchmark = true;
+      TraceUi("open_benchmark");
       bool enabled=detection.enabled || clustering.enabled;
       if (enabled) state.object_method=detection.enabled ? ObjectMethodForModel(detection.model) :
         (clustering.mode=="euclidean_3d" ? 1 : 2);
@@ -6582,6 +6688,8 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
     const bool show_details = layout.transport_content == lidar_viewer::TransportContent::Full;
     if (!state.review_window) {
       BuildScansOpenButton(state, input_busy);
+      ImGui::SameLine();
+      BuildLiveSensorButton(state,input_busy);
       if (show_details) ImGui::SameLine();
     }
     if (show_details) {
@@ -6824,17 +6932,7 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
   BuildAppSettings(studio,s);
   lidar_viewer::DrawAboutDialog(state.open_about);
   BuildDatasetReviewDialog(state);
-  if(studio.open_training && !studio.training_workspace) studio.training_workspace=std::make_unique<lidar_viewer::TrainingWorkspace>();
-  if(studio.training_workspace) studio.training_workspace->Draw(studio.open_training,CurrentDatasetRoot(state),s);
-  if (studio.open_benchmark && !studio.benchmark_workspace) studio.benchmark_workspace=std::make_unique<lidar_viewer::BenchmarkWorkspace>();
-  if (studio.benchmark_workspace) studio.benchmark_workspace->Draw(studio.open_benchmark,s);
-  if (studio.open_mapping && !studio.mapping_workspace) studio.mapping_workspace=std::make_unique<lidar_viewer::MappingWorkspace>();
-  if (studio.mapping_workspace) {
-    studio.mapping_workspace->Draw(studio.open_mapping, studio.frames, studio.loaded_source_path,
-      studio.live_mode, studio.loading_bag_source.has_value(), s,
-      {studio.calibration, studio.imu_mount, studio.obstacle_height.sensor_mount_m.value_or(InferredMountHeight(studio)),
-       studio.obstacle_height.range, studio.imu_level_enabled, studio.obstacle_height.enabled});
-  }
+  DrawStudioWorkspaces(state,studio);
   if (has_input && state.imu_level_enabled && !panorama) {
     const bool applied = state.imu_level_result.applied;
     const bool estimated = state.base_frame.imu &&
@@ -7315,7 +7413,7 @@ void DestroyPointReview(ViewerState & r)
   glDeleteBuffers(1,&r.grid.vbo);glDeleteVertexArrays(1,&r.grid.vao);
   glDeleteBuffers(1,&r.axes_vbo);glDeleteVertexArrays(1,&r.axes_vao);
 }
-void TickBackgroundInput(ViewerState & input,GLFWwindow * window)
+void TickBackgroundInput(ViewerState & input,GLFWwindow * window, bool advance_playback)
 {
   CompleteBagPicker(input,window);CompleteDatasetPicker(input,window);CompleteInputFolder(input);
   CompleteBagLoad(input);UpdateRoiExport(input);
@@ -7326,7 +7424,7 @@ void TickBackgroundInput(ViewerState & input,GLFWwindow * window)
     std::cout<<"Background frame "<<input.review_window<<' '<<input.current_index<<std::endl;
   const bool detector=UpdateDetector(input);
   if(!geometry && !detector) UpdateLiveFrame(input);
-  if (AdvancePlayback(input, detector)) ++input.playback_measurement_advances;
+  if (advance_playback && AdvancePlayback(input, detector)) ++input.playback_measurement_advances;
 }
 } // namespace
 
@@ -7463,6 +7561,7 @@ int RunViewer(int argc, char ** argv)
     ViewerState state;
     state.review_window=point_review;state.open_dataset_review=point_review && !input_selected && !inspect;
     state.dataset_tab_requested=point_review;
+    if (point_review) state.page=StudioPage::Samples;
     const auto copy_text = [](const std::string & value, auto & buffer) {
       if (value.size() >= buffer.size()) throw std::runtime_error("Live setting is too long");
       std::copy(value.begin(), value.end(), buffer.begin());
@@ -7759,17 +7858,14 @@ int RunViewer(int argc, char ** argv)
 
     auto & studio=state;
     while (!glfwWindowShouldClose(window)) {
-      if(studio.open_point_review) {
-        studio.open_point_review=false;
-        if(!studio.point_review) studio.point_review=CreatePointReview(studio);
-        studio.review_active=true;
-        studio.point_review->open_dataset_review=studio.point_review->frames.empty() && studio.point_review->dataset_undo.empty();
-      }
-      auto & state=studio.review_active ? *studio.point_review : studio;
+      const bool dataset_page = studio.page == StudioPage::Samples || studio.page == StudioPage::Training;
+      const bool use_sample_view = dataset_page && !studio.review_window;
+      if (use_sample_view && !studio.point_review) studio.point_review=CreatePointReview(studio);
+      auto & state = use_sample_view ? *studio.point_review : studio;
       glfwSetWindowUserPointer(window,&state);
       glfwPollEvents();
-      if(studio.review_active) TickBackgroundInput(studio,window);
-      else if(studio.point_review) TickBackgroundInput(*studio.point_review,window);
+      if (use_sample_view) TickBackgroundInput(studio,window,studio.page == StudioPage::Samples);
+      else if (studio.point_review) TickBackgroundInput(*studio.point_review,window,studio.page == StudioPage::Scans);
       UpdateDrivingExample(studio);
       CompleteBagPicker(state, window);
       CompleteDatasetPicker(state,window);
@@ -7802,7 +7898,7 @@ int RunViewer(int argc, char ** argv)
         static_cast<float>(window_width), static_cast<float>(window_height),
         studio.ui_scale * state.font_raster_scale / std::max(
           static_cast<float>(fb_width) / window_width, static_cast<float>(fb_height) / window_height),
-        studio.inspector_width, transport_content);
+        studio.inspector_width,transport_content,dataset_page);
       ImGui::GetStyle() = base_ui_style;
       ui::ApplyThemeColors(ImGui::GetStyle());
       ImGui::GetStyle().ScaleAllSizes(state.ui_layout.scale);
@@ -7811,7 +7907,8 @@ int RunViewer(int argc, char ** argv)
       ImGui_ImplGlfw_NewFrame();
       ImGui::NewFrame();
       BuildViewerInterface(state, window);
-      HandlePlaybackShortcuts(state);
+      const bool canvas_visible = studio.page == StudioPage::Scans || studio.page == StudioPage::Samples;
+      if (canvas_visible) HandlePlaybackShortcuts(state);
       const bool detector_result_ready=UpdateDetector(state) || live_detector_ready;
       const double frame_begin_time = glfwGetTime();
       bool advanced_frame = requested_frame_ready;
@@ -7820,9 +7917,9 @@ int RunViewer(int argc, char ** argv)
         state.transient_status.clear();
       }
 
-      if (AdvancePlayback(state, detector_result_ready)) advanced_frame = true;
+      if (canvas_visible && AdvancePlayback(state, detector_result_ready)) advanced_frame = true;
 
-      const bool uploaded_frame = state.frame_dirty;
+      const bool uploaded_frame = canvas_visible && state.frame_dirty;
       if (uploaded_frame) {
         UploadFrame(state);
         state.frame_dirty = false;
@@ -7830,7 +7927,7 @@ int RunViewer(int argc, char ** argv)
       const bool panorama=state.camera.projection_mode==CameraState::ProjectionMode::Panorama;
       if(panorama && uploaded_frame && !state.camera.panorama.initialized) ResetCameraToFrame(state);
       const bool dataset_frame=!state.frames.empty() && state.frames.front().dataset_sample;
-      if(state.fit_view_requested || (dataset_frame && state.dataset_fit_pending)) {
+      if(canvas_visible && (state.fit_view_requested || (dataset_frame && state.dataset_fit_pending))) {
         if(dataset_frame) FitDatasetSample(state);else ResetCameraToFrame(state);
         state.fit_view_requested=false;state.dataset_fit_pending=false;
       }
@@ -7841,102 +7938,104 @@ int RunViewer(int argc, char ** argv)
       const auto app_background=ui::AppBackground();
       glClearColor(app_background.x,app_background.y,app_background.z,app_background.w);
       glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-      const auto & canvas = state.ui_layout.viewport;
-      const float sx = static_cast<float>(fb_width) / static_cast<float>(window_width);
-      const float sy = static_cast<float>(fb_height) / static_cast<float>(window_height);
-      const int canvas_x = static_cast<int>(std::lround(canvas.x * sx));
-      const int canvas_y = fb_height - static_cast<int>(std::lround((canvas.y + canvas.h) * sy));
-      const int canvas_w = std::max(1, static_cast<int>(std::lround(canvas.w * sx)));
-      const int canvas_h = std::max(1, static_cast<int>(std::lround(canvas.h * sy)));
-      glViewport(canvas_x, canvas_y, canvas_w, canvas_h);
-      glEnable(GL_SCISSOR_TEST);
-      glScissor(canvas_x, canvas_y, canvas_w, canvas_h);
-      const auto & display = state.DisplayedFrame();
-      const auto visible = VisiblePoints(state);
-      const auto & p=state.camera.panorama;
-      const bool four_views = panorama && p.four_views;
-      const float horizontal_fov = four_views ? lidar_viewer::kPanoramaSectorFovDeg : p.horizontal_fov;
-      const int color_mode = panorama && p.color_mode==0 ? 4 :
-        state.dataset_show_labels && display.annotations && !display.annotations->point_labels.empty()
-        ? 3 : state.color_mode;
-      const lidar_viewer::PanoramaCanvas bounds{canvas_x, canvas_y, canvas_w, canvas_h};
-      const auto & sensor_translation = state.roi_frame.translation;
-      const float panorama_yaw = panorama ? PanoramaYaw(state) : 0.f;
-      using Paint = lidar_viewer::PanoramaRenderCache::Paint;
-      Paint paint = Paint::Draw;
-      if (!panorama) {
-        panorama_cache.Release();
-      } else if (panorama_cache.CanReuse(bounds, fb_width, fb_height, visible.count)) {
-        paint = panorama_cache.Prepare({bounds, state.vao, state.point_upload_revision,
-          visible.first, visible.count, color_mode, ui::IsLight(), four_views, panorama_yaw,
-          {p.center_deg, p.elevation_deg, horizontal_fov, p.vertical_fov},
-          {state.camera.point_size, color_mode == 4 ? p.range_max : 0,
-           color_mode == 1 ? state.height_color_min : 0, color_mode == 1 ? state.height_color_max : 0},
-          state.roi_frame.rotation, {sensor_translation.x, sensor_translation.y, sensor_translation.z}});
-      } else {
-        panorama_cache.Invalidate();
-      }
-
-      if (paint == Paint::Reuse) {
-        panorama_cache.Present(bounds);
-      } else {
-        const auto canvas_background=ui::CanvasBackground();
-        glClearColor(canvas_background.x,canvas_background.y,canvas_background.z,canvas_background.w);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-        glUseProgram(program);
-        glUniform1f(point_size_loc, state.camera.point_size);
-        glUniform1i(panorama_loc,panorama);
-        Mat4 mvp;
-        if (panorama) {
-          glUniform4f(panorama_view_loc,p.center_deg,p.elevation_deg,horizontal_fov,p.vertical_fov);
-          glUniform1i(panorama_four_views_loc,four_views);
-          glUniform1f(panorama_yaw_loc,panorama_yaw);
-          if (four_views) glUniform2f(panorama_split_loc,canvas_x+canvas_w*.5f,canvas_y+canvas_h*.5f);
-          glUniformMatrix3fv(sensor_rotation_loc,1,GL_TRUE,state.roi_frame.rotation.data());
-          glUniform3f(sensor_translation_loc,sensor_translation.x,sensor_translation.y,sensor_translation.z);
-          glUniform1f(range_max_loc,p.range_max);
-        } else {
-          const float aspect = static_cast<float>(canvas_w) / static_cast<float>(canvas_h);
-          const bool top = state.camera.projection_mode == CameraState::ProjectionMode::View2D;
-          const Vec3 eye = top
-            ? Vec3{state.camera.target.x, state.camera.target.y,
-              state.camera.target.z + std::max(state.camera.distance, 10.0f)}
-            : CameraPosition(state.camera);
-          const float half_height = lidar_viewer::TopViewHalfHeight(state.camera.distance);
-          const Mat4 projection = top
-            ? Orthographic(-half_height * aspect, half_height * aspect, -half_height, half_height, 0.1f, 10000.0f)
-            : Perspective(45.0f * kPi / 180.0f, aspect, 0.1f, 10000.0f);
-          const Vec3 up = top ? lidar_viewer::TopViewUp(state.camera.yaw) : Vec3{0.0f, 0.0f, 1.0f};
-          mvp = Multiply(projection, LookAt(eye, state.camera.target, up));
-          glUniformMatrix4fv(mvp_loc, 1, GL_FALSE, mvp.m.data());
-        }
-        glUniform4fv(label_colors_loc,8,&ui::LabelColors()[0].x);
-        const auto unlabeled_color=ui::UnlabeledPointColor(),background_color=ui::BackgroundPointColor(),plain_color=ui::PlainPointColor();
-        glUniform4fv(unlabeled_color_loc,1,&unlabeled_color.x);
-        glUniform4fv(background_color_loc,1,&background_color.x);
-        glUniform4fv(plain_color_loc,1,&plain_color.x);
-        glUniform1i(color_mode_loc,color_mode);
-        const auto first_ground=display.points.size()-std::min(display.points.size(),state.ground_removed_count);
-        glUniform1i(first_ground_loc,state.ground_removed_count ? static_cast<GLint>(first_ground) : -1);
-        glUniform1f(min_height_loc,state.height_color_min);
-        glUniform1f(max_height_loc,state.height_color_max);
-        glBindVertexArray(state.vao);
-        const auto first_point = static_cast<GLint>(visible.first);
-        const auto point_count = static_cast<GLsizei>(visible.count);
-        if (four_views) glDrawArraysInstanced(GL_POINTS,first_point,point_count,2);
-        else glDrawArrays(GL_POINTS,first_point,point_count);
+      if (canvas_visible) {
+        const auto & canvas = state.ui_layout.viewport;
+        const float sx = static_cast<float>(fb_width) / static_cast<float>(window_width);
+        const float sy = static_cast<float>(fb_height) / static_cast<float>(window_height);
+        const int canvas_x = static_cast<int>(std::lround(canvas.x * sx));
+        const int canvas_y = fb_height - static_cast<int>(std::lround((canvas.y + canvas.h) * sy));
+        const int canvas_w = std::max(1, static_cast<int>(std::lround(canvas.w * sx)));
+        const int canvas_h = std::max(1, static_cast<int>(std::lround(canvas.h * sy)));
+        glViewport(canvas_x, canvas_y, canvas_w, canvas_h);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(canvas_x, canvas_y, canvas_w, canvas_h);
+        const auto & display = state.DisplayedFrame();
+        const auto visible = VisiblePoints(state);
+        const auto & p=state.camera.panorama;
+        const bool four_views = panorama && p.four_views;
+        const float horizontal_fov = four_views ? lidar_viewer::kPanoramaSectorFovDeg : p.horizontal_fov;
+        const int color_mode = panorama && p.color_mode==0 ? 4 :
+          state.dataset_show_labels && display.annotations && !display.annotations->point_labels.empty()
+          ? 3 : state.color_mode;
+        const lidar_viewer::PanoramaCanvas bounds{canvas_x, canvas_y, canvas_w, canvas_h};
+        const auto & sensor_translation = state.roi_frame.translation;
+        const float panorama_yaw = panorama ? PanoramaYaw(state) : 0.f;
+        using Paint = lidar_viewer::PanoramaRenderCache::Paint;
+        Paint paint = Paint::Draw;
         if (!panorama) {
-          if (state.grid.dirty) RebuildGrid(state);
-          RenderGrid(state, mvp);
-          if(!state.review_window && !display.annotations) RenderClusterBoxes(state, mvp);
-          if(!state.review_window && !display.annotations) RenderDetectionLabels(state,mvp);
-          if(!state.review_window && !display.annotations) RenderRoiBoxes(state, mvp);
-          RenderDatasetBoxes(state,mvp);
-          RenderAxes(state, mvp);
+          panorama_cache.Release();
+        } else if (panorama_cache.CanReuse(bounds, fb_width, fb_height, visible.count)) {
+          paint = panorama_cache.Prepare({bounds, state.vao, state.point_upload_revision,
+            visible.first, visible.count, color_mode, ui::IsLight(), four_views, panorama_yaw,
+            {p.center_deg, p.elevation_deg, horizontal_fov, p.vertical_fov},
+            {state.camera.point_size, color_mode == 4 ? p.range_max : 0,
+             color_mode == 1 ? state.height_color_min : 0, color_mode == 1 ? state.height_color_max : 0},
+            state.roi_frame.rotation, {sensor_translation.x, sensor_translation.y, sensor_translation.z}});
+        } else {
+          panorama_cache.Invalidate();
         }
+
+        if (paint == Paint::Reuse) {
+          panorama_cache.Present(bounds);
+        } else {
+          const auto canvas_background=ui::CanvasBackground();
+          glClearColor(canvas_background.x,canvas_background.y,canvas_background.z,canvas_background.w);
+          glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+          glUseProgram(program);
+          glUniform1f(point_size_loc, state.camera.point_size);
+          glUniform1i(panorama_loc,panorama);
+          Mat4 mvp;
+          if (panorama) {
+            glUniform4f(panorama_view_loc,p.center_deg,p.elevation_deg,horizontal_fov,p.vertical_fov);
+            glUniform1i(panorama_four_views_loc,four_views);
+            glUniform1f(panorama_yaw_loc,panorama_yaw);
+            if (four_views) glUniform2f(panorama_split_loc,canvas_x+canvas_w*.5f,canvas_y+canvas_h*.5f);
+            glUniformMatrix3fv(sensor_rotation_loc,1,GL_TRUE,state.roi_frame.rotation.data());
+            glUniform3f(sensor_translation_loc,sensor_translation.x,sensor_translation.y,sensor_translation.z);
+            glUniform1f(range_max_loc,p.range_max);
+          } else {
+            const float aspect = static_cast<float>(canvas_w) / static_cast<float>(canvas_h);
+            const bool top = state.camera.projection_mode == CameraState::ProjectionMode::View2D;
+            const Vec3 eye = top
+              ? Vec3{state.camera.target.x, state.camera.target.y,
+                state.camera.target.z + std::max(state.camera.distance, 10.0f)}
+              : CameraPosition(state.camera);
+            const float half_height = lidar_viewer::TopViewHalfHeight(state.camera.distance);
+            const Mat4 projection = top
+              ? Orthographic(-half_height * aspect, half_height * aspect, -half_height, half_height, 0.1f, 10000.0f)
+              : Perspective(45.0f * kPi / 180.0f, aspect, 0.1f, 10000.0f);
+            const Vec3 up = top ? lidar_viewer::TopViewUp(state.camera.yaw) : Vec3{0.0f, 0.0f, 1.0f};
+            mvp = Multiply(projection, LookAt(eye, state.camera.target, up));
+            glUniformMatrix4fv(mvp_loc, 1, GL_FALSE, mvp.m.data());
+          }
+          glUniform4fv(label_colors_loc,8,&ui::LabelColors()[0].x);
+          const auto unlabeled_color=ui::UnlabeledPointColor(),background_color=ui::BackgroundPointColor(),plain_color=ui::PlainPointColor();
+          glUniform4fv(unlabeled_color_loc,1,&unlabeled_color.x);
+          glUniform4fv(background_color_loc,1,&background_color.x);
+          glUniform4fv(plain_color_loc,1,&plain_color.x);
+          glUniform1i(color_mode_loc,color_mode);
+          const auto first_ground=display.points.size()-std::min(display.points.size(),state.ground_removed_count);
+          glUniform1i(first_ground_loc,state.ground_removed_count ? static_cast<GLint>(first_ground) : -1);
+          glUniform1f(min_height_loc,state.height_color_min);
+          glUniform1f(max_height_loc,state.height_color_max);
+          glBindVertexArray(state.vao);
+          const auto first_point = static_cast<GLint>(visible.first);
+          const auto point_count = static_cast<GLsizei>(visible.count);
+          if (four_views) glDrawArraysInstanced(GL_POINTS,first_point,point_count,2);
+          else glDrawArrays(GL_POINTS,first_point,point_count);
+          if (!panorama) {
+            if (state.grid.dirty) RebuildGrid(state);
+            RenderGrid(state, mvp);
+            if(!state.review_window && !display.annotations) RenderClusterBoxes(state, mvp);
+            if(!state.review_window && !display.annotations) RenderDetectionLabels(state,mvp);
+            if(!state.review_window && !display.annotations) RenderRoiBoxes(state, mvp);
+            RenderDatasetBoxes(state,mvp);
+            RenderAxes(state, mvp);
+          }
+        }
+        glDisable(GL_SCISSOR_TEST);
+        if (paint == Paint::Capture) panorama_cache.Capture(bounds);
       }
-      glDisable(GL_SCISSOR_TEST);
-      if (paint == Paint::Capture) panorama_cache.Capture(bounds);
       ImGui::Render();
       ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 
@@ -7964,11 +8063,12 @@ int RunViewer(int argc, char ** argv)
       // VSync is not enforced by every driver/headless display. Sleep between
       // frames instead of continuously repainting an unchanged cloud. Input
       // events wake GLFW immediately; ROS reception/recording stays independent.
-      const bool background_active=studio.review_active && ((studio.live_mode && !studio.live_paused) || studio.is_playing || studio.loading_bag_source || GeometryPending(studio));
-      const bool active=background_active || (state.live_mode && !state.live_paused) || state.is_playing ||
+      const bool background_active=use_sample_view && ((studio.live_mode && !studio.live_paused) ||
+        (canvas_visible && studio.is_playing) || studio.loading_bag_source || GeometryPending(studio));
+      const bool active=background_active || (state.live_mode && !state.live_paused) || (canvas_visible && state.is_playing) ||
         GeometryPending(state) || state.requested_frame.has_value() || state.loading_bag_source.has_value() || state.dataset_edit_future.valid() ||
         ImGui::IsAnyItemActive();
-      const double active_hz=state.is_playing && !state.live_mode ? std::max(60.,state.playback_fps) : 60.;
+      const double active_hz=canvas_visible && state.is_playing && !state.live_mode ? std::max(60.,state.playback_fps) : 60.;
       const double remaining=1./(active ? active_hz : 20.)-(glfwGetTime()-frame_begin_time);
       if (remaining>0) glfwWaitEventsTimeout(remaining);
     }

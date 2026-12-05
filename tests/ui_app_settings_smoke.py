@@ -69,6 +69,9 @@ def main():
                     # Create the second workspace before changing any application settings.
                     offset = len(log_path.read_text())
                     controls.click('open_dataset')
+                    controls.rect('dataset_samples', after=offset)
+                    controls.rect('open_input', after=offset)
+                    controls.click('open_input')
                     controls.rect('dataset_review_path', after=offset)
                     controls.enter('dataset_review_path', path)
                     controls.rect('dataset_current_0', after=offset)

@@ -129,23 +129,23 @@ def main():
      check('resized_canvas_keeps_advancing',changed_pixels(resized,later,(550,180,1540,750))>80)
      offset=len(log_path.read_text());x.resize(window,800,600);time.sleep(.25)
      capture(x,window,out/'04_compact_window.png')
-     navigation=['open_live','review_back','open_dataset','open_training','open_help','app_settings']
-     transport=['open_input','current_source_title','timeline','playback_toggle','playback_previous','playback_next','playback_loop','playback_speed']
+     navigation=['review_back','open_mapping','open_dataset','open_help','app_settings']
+     transport=['open_input','open_live','current_source_title','timeline','playback_toggle','playback_previous','playback_next','playback_loop','playback_speed']
      rects={}
      for name in navigation+['tab_Objects']+transport:
       left,top,right,bottom=c.rect(name,after=offset)
       check('compact_'+name,0<=left<right<=800 and 0<=top<bottom<=600)
       rects[name]=(left,top,right,bottom)
      check('compact_navigation_is_ordered_without_overlap',all(rects[a][2]<=rects[b][0] for a,b in zip(navigation,navigation[1:])))
-     opener,source=rects['open_input'],rects['current_source_title']
-     check('compact_open_shares_the_source_row_without_overlap',
-       opener[2]<=source[0] and abs(opener[1]-source[1])<=1 and abs(opener[3]-source[3])<=1)
+     opener,live,source=(rects[name] for name in ['open_input','open_live','current_source_title'])
+     check('compact_input_buttons_share_the_source_row_without_overlap',
+       opener[2]<=live[0] and live[2]<=source[0] and abs(opener[1]-live[1])<=1 and abs(live[1]-source[1])<=1)
      check('compact_source_has_its_own_row',rects['current_source_title'][3]<=rects['timeline'][1])
      opened=len(log_path.read_text())
      c.click('open_input')
      for name in ('open_input_file','open_input_folder','open_recordings','open_examples'):
       left,top,right,bottom=c.rect(name,after=opened)
-      check('compact_'+name,0<=left<right<=800 and rects['open_live'][3]<=top<bottom<=opener[1])
+      check('compact_'+name,0<=left<right<=800 and rects['review_back'][3]<=top<bottom<=opener[1])
      capture(x,window,out/'04_compact_open_menu.png');x.key(window,'Escape')
      c.click('open_help');c.rect('open_about',after=offset);x.key(window,'Escape')
      offset=len(log_path.read_text());c.click('playback_toggle')

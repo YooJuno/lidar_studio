@@ -44,7 +44,7 @@ def main():
     def jobs():return sorted(runs.glob('litept_*/result.json'))if runs.exists()else[]
     try:
         x11=X11();subprocess.run(['xrdb','-merge'],input='Xft.dpi: 96\n',text=True,check=True)
-        with log_path.open('wb')as log:process=subprocess.Popen([str(private/'build/lidar_studio'),str(data)],cwd=private,env=env,stdout=log,stderr=subprocess.STDOUT)
+        with log_path.open('wb')as log:process=subprocess.Popen([str(private/'build/lidar_studio'),'--point-review',str(data)],cwd=private,env=env,stdout=log,stderr=subprocess.STDOUT)
         wait(lambda:x11.viewer_window()is not None);window=x11.viewer_window();x11.focus(window);x11.resize(window,1600,960);controls=Controls(x11,window,log_path)
         controls.rect('dataset_current_0')
         controls.rect('dataset_label_colors');check('review_displays_point_label_controls',True)
@@ -67,7 +67,7 @@ def main():
         controls.click('training_start');wait(lambda:len(jobs())==2)
         check('training_uses_selected_epochs_and_writes_run_status',json.loads(jobs()[1].read_text())['status']=='complete'and json.loads((jobs()[1].parent/'model/contract.json').read_text())['epochs']==2)
         capture(x11,window,out/'02_training.png');controls.enter('training_epochs',100);controls.click('training_start')
-        wait(lambda:any(runs.glob('litept_003/model/contract.json')));controls.click('training_hide')
+        wait(lambda:any(runs.glob('litept_003/model/contract.json')));controls.click('dataset_samples')
         offset=len(log_path.read_text());x11.key(window,'Right');controls.rect('dataset_current_1',after=offset)
         check('dataset_navigation_remains_responsive_during_training',True);controls.click('open_training');controls.click('training_stop');time.sleep(.4)
         check('stop_leaves_incomplete_job_without_success_marker',not(runs/'litept_003/result.json').exists()and not(runs/'litept_003/model/contract_complete.txt').exists())

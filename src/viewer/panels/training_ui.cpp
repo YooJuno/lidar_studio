@@ -43,6 +43,7 @@ struct TrainingWorkspace::Impl
   int epochs{30},max_points{4096},seed{42},batch_size{2},workers{2};float learning_rate{.001f},validation_fraction{.2f},yaw_range{25};bool allow_weak{false};
   FileDialog picker;PathBuffer * picker_target{nullptr};TrainingJob job;fs::path run;
   std::string error,log;bool checking{false},cancelled{false},initialized{false};double polled{-1};
+  bool was_open{false};
   int progress_epoch{0};float progress_loss{0};
   Tree settings;fs::path settings_path=UserConfigurationDirectory()/"training.json";
   Tree Values() const {
@@ -112,11 +113,13 @@ struct TrainingWorkspace::Impl
 TrainingWorkspace::TrainingWorkspace():impl_(std::make_unique<Impl>()) {}
 TrainingWorkspace::~TrainingWorkspace()=default;
 bool TrainingWorkspace::Running() const {return impl_->job.Running();}
-void TrainingWorkspace::Draw(bool & open,const fs::path & active_dataset,float scale)
+void TrainingWorkspace::Draw(bool open,const UiLayout & layout,const fs::path & active_dataset)
 {
   auto & state=*impl_;state.job.Poll();
-  if(!open) return;
   try {
+    if (!open && state.was_open && state.initialized) state.Save();
+    state.was_open = open;
+    if (!open) return;
     state.Initialize();
     if(!state.dataset[0] && !active_dataset.empty()) Set(state.dataset,active_dataset.u8string());
     if(const auto result=state.picker.Poll()) {
@@ -125,12 +128,17 @@ void TrainingWorkspace::Draw(bool & open,const fs::path & active_dataset,float s
       state.picker_target=nullptr;
     }
   } catch(const std::exception & error) {state.error=error.what();}
-  ImGui::SetNextWindowSize({std::min(820*scale,ImGui::GetIO().DisplaySize.x-32*scale),std::min(760*scale,ImGui::GetIO().DisplaySize.y-32*scale)},ImGuiCond_FirstUseEver);
-  if(!ImGui::Begin("Training",&open,ImGuiWindowFlags_NoCollapse)) {ImGui::End();return;}
+  if (!open) {state.was_open = false;return;}
+  const float scale = layout.scale;
+  const auto & rect = layout.workspace;
+  const float width = std::min(rect.w,900*scale);
+  ImGui::SetNextWindowPos({rect.x+(rect.w-width)*.5f,rect.y});
+  ImGui::SetNextWindowSize({width,rect.h});
+  if(!ImGui::Begin("Training",nullptr,ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+    ImGuiWindowFlags_NoSavedSettings)) {ImGui::End();return;}
   if(state.recipes.empty()) {
     ImGui::TextWrapped("%s",state.error.c_str());
-    if(ImGui::Button("Close")) open=false;
-    Trace("hide");ImGui::End();return;
+    ImGui::End();return;
   }
   const auto & recipe=state.recipes[static_cast<std::size_t>(state.selected)];
   const float reserve=(state.run.empty() ? 90.f : 250.f)*scale;
@@ -190,7 +198,6 @@ void TrainingWorkspace::Draw(bool & open,const fs::path & active_dataset,float s
     if(ImGui::Button(state.job.Stopping() ? "Stopping..." : "Stop training",{150*scale,0})) {state.job.Cancel();state.cancelled=true;}
     Trace("stop");ImGui::SameLine();ImGui::TextUnformatted(state.checking ? "Checking environment and labels..." : "Training is running");
   }
-  ImGui::SameLine();if(ImGui::Button(state.job.Running() ? "Hide" : "Close")) open=false;Trace("hide");
   if(!state.run.empty()) if(const auto code=state.job.ExitCode()) ImGui::TextColored(*code==0 ? ui::SuccessColor() : ui::WarningColor(),"%s",state.cancelled ? "Stopped" : *code==0 ? (state.checking ? "Setup is ready" : "Training completed") : "Job failed - see the log below");
   if(!state.error.empty()) ImGui::TextWrapped("%s",state.error.c_str());
   if(!state.run.empty()) {
@@ -203,6 +210,6 @@ void TrainingWorkspace::Draw(bool & open,const fs::path & active_dataset,float s
     ImGui::BeginChild("TrainingLog",{0,std::max(80*scale,ImGui::GetContentRegionAvail().y-8*scale)},ImGuiChildFlags_Borders);
     ImGui::TextUnformatted(state.log.c_str());if(ImGui::GetScrollY()>=ImGui::GetScrollMaxY()-20*scale) ImGui::SetScrollHereY(1);ImGui::EndChild();
   }
-  ImGui::End();if(!open) try {state.Save();} catch(...) {}
+  ImGui::End();
 }
 }  // namespace lidar_viewer

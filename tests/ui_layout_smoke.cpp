@@ -97,6 +97,7 @@ int main()
       const auto with_transport = ComputeUiLayout(size.first, size.second);
       const auto source_only = ComputeUiLayout(size.first, size.second, 1.f, 320.f, TransportContent::OpenOnly);
       const auto empty = ComputeUiLayout(size.first, size.second, 1.f, 320.f, TransportContent::Hidden);
+      const auto samples = ComputeUiLayout(size.first, size.second, 1.f, 320.f, TransportContent::Full, true);
       Check(source_only.transport.h == 46.f * source_only.scale &&
         source_only.viewport.h > with_transport.viewport.h && source_only.viewport.h < empty.viewport.h,
         "Unloaded Scans must reserve only a short Open strip");
@@ -106,6 +107,13 @@ int main()
         "Empty layout should reclaim the transport area");
       Check(std::abs(empty.viewport.y + empty.viewport.h - empty.sidebar.y - empty.sidebar.h) < .01f &&
         !Overlaps(empty.viewport, empty.status), "Empty canvas must stay inside the workspace");
+      Check(samples.workspace_bar.y == samples.header.h && samples.workspace_bar.h == 44.f * samples.scale &&
+        samples.workspace_bar.w == size.first, "Dataset navigation must sit directly below the primary navigation");
+      Check(!Overlaps(samples.workspace_bar, samples.sidebar) && !Overlaps(samples.workspace_bar, samples.viewport) &&
+        !Overlaps(samples.workspace_bar, samples.workspace) && !Overlaps(samples.workspace, samples.status),
+        "The workspace must fit between the navigation and status bars");
+      Check(samples.viewport.h > 100.f && samples.workspace.w > .90f * size.first,
+        "The second navigation level must leave room for samples and training");
     }
     std::cout << "ui_layout_smoke: responsive layout checks passed\n";
     return 0;

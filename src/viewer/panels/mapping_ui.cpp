@@ -1009,7 +1009,7 @@ struct MappingWorkspace::Impl
     const auto name = source.empty() ? first_file.parent_path().filename().u8string() : source.filename().u8string();
     if (is_live) ImGui::TextWrapped("Open a saved capture for offline mapping.");
     else if (loading) ImGui::TextUnformatted("Opening recording...");
-    else if (frames.size() < 2) ImGui::TextWrapped("Open a recording or folder with at least two scans.");
+    else if (frames.size() < 2) ImGui::TextWrapped("Open a recording with at least two scans in Scans.");
     else {
       ImGui::TextWrapped("%s", name.empty() ? "Point cloud recording" : name.c_str());
       ImGui::TextDisabled("%zu scans available", frames.size());
@@ -1477,8 +1477,8 @@ struct MappingWorkspace::Impl
 MappingWorkspace::MappingWorkspace() : impl_(std::make_unique<Impl>()) {}
 MappingWorkspace::~MappingWorkspace() = default;
 
-void MappingWorkspace::Draw(bool & open, const std::vector<FrameHandle> & frames, const fs::path & source,
-  bool is_live, bool loading, float scale, const MappingGroundSettings & ground)
+void MappingWorkspace::Draw(bool open, const UiLayout & layout, const std::vector<FrameHandle> & frames,
+  const fs::path & source, bool is_live, bool loading, const MappingGroundSettings & ground)
 {
   impl_->Poll();
   if (!open) {
@@ -1487,11 +1487,12 @@ void MappingWorkspace::Draw(bool & open, const std::vector<FrameHandle> & frames
     return;
   }
   impl_->SetInput(frames, source);
-  const auto display = ImGui::GetIO().DisplaySize;
-  ImGui::SetNextWindowSize({std::min(1100.f*scale, display.x - 24), std::min(785.f*scale, display.y - 24)}, ImGuiCond_FirstUseEver);
-  ImGui::SetNextWindowSizeConstraints({std::min(590.f, display.x - 24), std::min(360.f, display.y - 24)},
-    {display.x - 24, display.y - 24});
-  if (ImGui::Begin("Mapping", &open, ImGuiWindowFlags_NoCollapse)) {
+  const auto & rect = layout.workspace;
+  const float scale = layout.scale;
+  ImGui::SetNextWindowPos({rect.x,rect.y});
+  ImGui::SetNextWindowSize({rect.w,rect.h});
+  if (ImGui::Begin("Mapping",nullptr,ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+    ImGuiWindowFlags_NoSavedSettings)) {
     const float left = std::clamp(ImGui::GetContentRegionAvail().x * .29f, 185.f*scale, 273.f*scale);
     if (ImGui::BeginChild("Mapping controls", {left, 0})) impl_->Controls(frames, is_live, loading, scale, ground);
     ImGui::EndChild();
