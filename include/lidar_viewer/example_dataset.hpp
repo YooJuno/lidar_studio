@@ -59,6 +59,9 @@ struct ExampleDefinition {
   std::uint64_t TotalBytes() const;
   bool IsExampleVariant(const ExampleDefinition & other) const {return files==other.files;}
   bool IsPreparedRecording() const {return preparation!=ExamplePreparation::None;}
+  bool HasLivoxMotion() const {
+    return preparation==ExamplePreparation::LivoxBag || preparation==ExamplePreparation::LivoxSqlite;
+  }
 };
 const std::array<ExampleDefinition,27> & DrivingExamples();
 const ExampleDefinition & DrivingExample(ExampleKind kind);

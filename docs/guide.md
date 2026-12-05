@@ -235,9 +235,11 @@ source /opt/ros/jazzy/setup.bash
 
 **Open → Examples**에서 **MID-360 | Dormitory elevator**를 연 뒤 **Map recording**으로 이동. 이전에 받은 녹화에는 **Prepare LIO input**으로 포인트별 시각을 추가. 이 과정에서 원본 bag을 다시 받음.
 
-- **Compare across full recording → Run mapping**으로 같은 구간의 GICP, LIO, Elevator-LIO 실행. LIO와 Elevator-LIO는 동일한 엔진에서 엘리베이터 상태 추정만 켜고 끈 비교. 각 결과로 3D 지도와 2D 점유 지도 생성.
+- **Compare across full recording → Run mapping**으로 같은 녹화에 KISS-ICP와 지원되는 LIO를 실행. ICP, GICP, NDT, KISS-ICP는 LiDAR 정합. RKO-LIO와 ESKF-LIO는 LiDAR + IMU 사용. Elevator-LIO는 ESKF-LIO에 엘리베이터 상태 추정 적용. 각 결과로 3D 지도와 2D 점유 지도 생성.
 - **Elevation**에서 공통 시작 스캔 기준 높이 변화와 최고·최저 높이 확인. 실내 녹화에서 비현실적인 속도가 추정되면 해당 방법의 궤적과 지도는 직전 포즈까지 사용.
-- LIO 엔진을 포함한 빌드에서 공개 Elevator-LIO MID-360 예제 5종 지원. 앱에서 ROS 설치 없이 재생과 추정 수행. AIST Driving, 일반 ROS bag 및 다른 센서 녹화는 기존 재생·LiDAR 정합 경로 사용.
+- **RKO-LIO**는 AIST MID-360 도로 주행과 Elevator-LIO MID-360 공개 예제 5종 지원. **ESKF-LIO / Elevator-LIO**는 Elevator-LIO 예제 5종 지원. 이 예제들은 ROS 설치 없이 앱에서 준비하고 실행할 수 있음.
+- **KISS-ICP**는 IMU 없이 BIN·NPY·PCD·PCAP 등 앱에서 열 수 있는 스캔 시퀀스에 사용 가능. 준비된 MID-360 예제에서는 포인트별 시각으로 스캔 왜곡을 보정.
+- 소스 빌드에서 KISS-ICP와 RKO-LIO를 포함하려면 CMake 3.22 이상, C++20 지원 컴파일러, oneTBB와 함께 `-DLIDAR_STUDIO_ENABLE_EXTENDED_ODOMETRY=ON` 사용.
 
 ## Controls
 

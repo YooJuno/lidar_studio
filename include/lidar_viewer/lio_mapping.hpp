@@ -4,11 +4,13 @@
 
 namespace lidar_viewer::mapping {
 
-fs::path FindLioWorker();
+fs::path FindLioWorker(Method method=Method::Lio);
+bool HasKissIcp();
 bool HasLioPointTiming(const FrameHandle & frame);
 
 struct LioInput {
   fs::path worker;
+  fs::path rko_worker;
   // Replay from the beginning so IMU initialization and estimator state do not
   // depend on which part of the trajectory the user inspects.
   std::vector<fs::path> scan_paths;

@@ -289,13 +289,16 @@ void WriteDrivingScan(CdrView & reader,ScanWriter & scan) {
     const auto it=fields.find(name);
     if(it==fields.end()) throw std::runtime_error("Missing MID-360 point field "+std::string(name));
     const auto field=it->second;
-    const std::uint32_t size=field.type==7 ? 4 : field.type==2 ? 1 : 0;
+    const std::uint32_t size=field.type==8 ? 8 : field.type==7 ? 4 : field.type==2 ? 1 : 0;
     if(!size || field.offset>step || size>step-field.offset)
       throw std::runtime_error("Invalid MID-360 point field "+std::string(name));
     return field;
   };
   const auto x=field("x"),y=field("y"),z=field("z"),intensity=field("intensity");
-  if(x.type!=7 || y.type!=7 || z.type!=7) throw std::runtime_error("MID-360 XYZ fields must be float32");
+  const auto timestamp=field("timestamp"),tag=field("tag"),line=field("line");
+  if(x.type!=7 || y.type!=7 || z.type!=7 || (intensity.type!=7 && intensity.type!=2) ||
+      timestamp.type!=8 || tag.type!=2 || line.type!=2)
+    throw std::runtime_error("Unexpected MID-360 PointCloud2 field types");
   const auto scalar=[](Bytes point,Field field) {
     auto column=point.substr(field.offset);
     return field.type==7 ? Take<float>(column) : static_cast<float>(Take<std::uint8_t>(column));
@@ -304,8 +307,19 @@ void WriteDrivingScan(CdrView & reader,ScanWriter & scan) {
     for(std::uint32_t col=0;col<width;++col) {
       const auto bytes=data.substr(std::size_t(row)*row_step+std::size_t(col)*step,step);
       const auto px=scalar(bytes,x),py=scalar(bytes,y),pz=scalar(bytes,z);
-      if(std::isfinite(px) && std::isfinite(py) && std::isfinite(pz) && (px!=0 || py!=0 || pz!=0))
-        scan.points.push_back({px,py,pz,scalar(bytes,intensity)});
+      if(!std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz) || (px==0 && py==0 && pz==0))
+        continue;
+      auto timestamp_bytes=bytes.substr(timestamp.offset);
+      const auto time=Take<double>(timestamp_bytes);
+      if(!std::isfinite(time) || time<=0 || time>4e18)
+        throw std::runtime_error("Invalid AIST point timestamp");
+      // This recording stores epoch nanoseconds in float64. Quantization near
+      // a scan's header timestamp can round the earliest point below the header.
+      const auto offset=std::llround(time)-static_cast<std::int64_t>(stamp);
+      if(offset < -256 || offset>=1000000000)
+        throw std::runtime_error("AIST point timestamp is outside its scan");
+      scan.AddTimed({px,py,pz,scalar(bytes,intensity)},static_cast<std::uint64_t>(std::max(0ll,offset)),
+        static_cast<std::uint8_t>(bytes[tag.offset]),static_cast<std::uint8_t>(bytes[line.offset]));
     }
   }
   scan.Write(stamp);

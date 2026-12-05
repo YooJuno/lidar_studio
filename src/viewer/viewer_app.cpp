@@ -1834,7 +1834,9 @@ std::vector<FrameHandle> ResolveViewerInput(const fs::path & path,const std::str
       scan.label=FileDisplayName(file);
       scan.scan_timestamp_ns=1000*std::stoll(file.stem().string());
       scan.imu_timeline=imu;
-      scan.calibrated_livox_recording=example->preparation==lidar_viewer::ExamplePreparation::LivoxBag;
+      if (example->HasLivoxMotion())
+        scan.motion_profile=example->preparation==lidar_viewer::ExamplePreparation::LivoxBag ?
+          MotionProfile::Mid360Indoor : MotionProfile::Mid360Road;
       scans.push_back(std::move(scan));
     }
     return scans;
@@ -5257,7 +5259,7 @@ void BuildExampleChooser(ViewerState & state, float scale, bool input_busy,
     TraceUi("example_delete");ImGui::EndDisabled();
     Tip("Delete this cached recording. If it is open, playback closes first. Other lengths, sensors, exports and original recordings are kept. Shared frames remain on disk while another cached length uses them.");
   }
-  if(saved && current.preparation==lidar_viewer::ExamplePreparation::LivoxBag && !info.point_timing_ready) {
+  if(saved && current.HasLivoxMotion() && !info.point_timing_ready) {
     ImGui::BeginDisabled(input_busy || state.example_cache_future.valid());
     if(ImGui::Button("Prepare LIO input")) StartDrivingExample(state,true);
     Tip("Download the original bag again to add per-point timestamps to the saved recording.");

@@ -91,6 +91,8 @@ Registration::Ptr MakeRegistration(Method method, const Options & options)
     }
     case Method::Lio:
     case Method::ElevatorLio:
+    case Method::RkoLio:
+    case Method::KissIcp:
       break;
   }
   if (!registration) throw std::invalid_argument("Unknown mapping method");
@@ -401,8 +403,10 @@ const char * MethodName(Method method)
     case Method::Icp: return "ICP";
     case Method::Gicp: return "GICP";
     case Method::Ndt: return "NDT";
-    case Method::Lio: return "LIO";
+    case Method::Lio: return "ESKF-LIO";
     case Method::ElevatorLio: return "Elevator-LIO";
+    case Method::RkoLio: return "RKO-LIO";
+    case Method::KissIcp: return "KISS-ICP";
   }
   return "Unknown";
 }
@@ -419,7 +423,7 @@ const char * StatusName(Status status)
     case Status::LowOverlap: return "Low overlap";
     case Status::LioPose: return "LIO pose";
     case Status::NoLioPose: return "No LIO pose";
-    case Status::LioLost: return "LIO tracking lost";
+    case Status::OdometryLost: return "Tracking lost";
   }
   return "Unknown";
 }
@@ -475,7 +479,7 @@ Result Run(const std::vector<FrameHandle> & frames, std::size_t first_frame,
   return result;
 }
 
-void FuseLioMap(MethodResult & estimate, const std::vector<FrameHandle> & frames,
+void FuseTrajectoryMap(MethodResult & estimate, const std::vector<FrameHandle> & frames,
   const Options & options, const MethodResult * reference, Progress & progress)
 {
   ValidateOptions(options);
@@ -492,9 +496,9 @@ void FuseLioMap(MethodResult & estimate, const std::vector<FrameHandle> & frames
     break;
   }
   if (!align) throw std::runtime_error(reference ? "No shared scan pose for comparing trajectories" :
-    "No LIO poses in the selected scan range");
+    "No odometry poses in the selected scan range");
   const Eigen::Vector3f up=align->block<3,1>(0,2);
-  estimate.gravity_up=Vec3{up.x(),up.y(),up.z()};
+  if (IsLio(estimate.method)) estimate.gravity_up=Vec3{up.x(),up.y(),up.z()};
   estimate.map.clear();
   estimate.map_limit_reached=false;
   std::unordered_set<Voxel,VoxelHash> voxels;

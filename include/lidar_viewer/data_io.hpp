@@ -57,6 +57,7 @@ enum class InputFormat
 };
 
 namespace lidar_viewer {struct DatasetSample;struct DatasetAnnotations;struct PcapSource;struct BagScanFusion;}
+enum class MotionProfile {None, Mid360Indoor, Mid360Road};
 struct FrameHandle
 {
   fs::path path;
@@ -77,7 +78,7 @@ struct FrameHandle
   bool binary_has_source_intensity{true};
   std::shared_ptr<const lidar_viewer::BagScanFusion> bag_fusion{};
   std::optional<std::int64_t> scan_timestamp_ns{};
-  bool calibrated_livox_recording{false};
+  MotionProfile motion_profile{MotionProfile::None};
 };
 
 namespace lidar_viewer

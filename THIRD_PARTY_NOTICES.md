@@ -23,6 +23,9 @@ The third-party algorithm adapters retain their upstream attribution.
 
 ## Optional offline odometry
 
+- [KISS-ICP](https://github.com/PRBonn/kiss-icp/tree/1ffa7d7512f10bfc8b1185095011fa31184019e3) and [RKO-LIO](https://github.com/PRBonn/rko_lio/tree/500d61627a72e6a40fd18574a6d45fe836afc623) retain their MIT notices in the package's `third-party-licenses` directory.
+- Extended odometry uses Sophus, robin-map and spdlog under MIT, and oneTBB under Apache-2.0 with its upstream notices.
+
 The Elevator-LIO worker by Yifan Zhang and the upstream contributors runs
 as a separate GPL-2.0-or-later executable. Its corresponding source and
 upstream revision are listed in [the worker documentation](tools/elevator_lio/README.md).

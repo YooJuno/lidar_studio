@@ -15,6 +15,10 @@
 #include <thread>
 
 namespace lidar_viewer::mapping {
+MethodResult EstimateKissIcp(const std::vector<FrameHandle> & frames, std::size_t first_frame,
+  const Options & options, const Progress & progress);
+
+
 namespace {
 constexpr auto kProtocol="lidar-studio-lio-v1";
 
@@ -50,7 +54,7 @@ MethodResult ReadLioResult(const fs::path & trajectory, Method method,
           (previous && frame_index<=*previous) || input.peek()!=std::char_traits<char>::eof())
         throw std::runtime_error("Invalid LIO loss marker");
       const auto start=std::max(frame_index,lio.before_range)-lio.before_range;
-      for (auto i=start;i<estimate.scans.size();++i) estimate.scans[i].status=Status::LioLost;
+      for (auto i=start;i<estimate.scans.size();++i) estimate.scans[i].status=Status::OdometryLost;
       break;
     }
     Pose pose;
@@ -83,13 +87,22 @@ std::optional<MethodResult> RunLio(Method method, const std::vector<FrameHandle>
   std::size_t first_frame, const LioInput & lio, const ReplayFiles & files, Progress & progress)
 {
   const auto trajectory=files.root/"trajectory.txt";
-  const auto config=lio.worker.parent_path()/"lio-config";
+  const bool rko=method==Method::RkoLio;
+  const auto & worker=rko ? lio.rko_worker : lio.worker;
   const auto log=files.root/"worker.log";
   fs::remove(trajectory);
   TrainingJob replay;
   try {
-    replay.StartCommand({lio.worker.u8string(),method==Method::Lio ? "lio" : "elevator",
-      config.u8string(),(files.root/"input.txt").u8string(),trajectory.u8string()},log);
+    std::vector<std::string> args{worker.u8string()};
+    if (rko) {
+      args.push_back(frames.front().motion_profile==MotionProfile::Mid360Road ? "road" : "indoor");
+    } else {
+      args.push_back(method==Method::Lio ? "lio" : "elevator");
+      args.push_back((worker.parent_path()/"lio-config").u8string());
+    }
+    args.push_back((files.root/"input.txt").u8string());
+    args.push_back(trajectory.u8string());
+    replay.StartCommand(args,log);
   } catch (const std::runtime_error &) {
     throw std::runtime_error("Cannot launch the LIO engine");
   }
@@ -114,25 +127,25 @@ std::optional<MethodResult> RunLio(Method method, const std::vector<FrameHandle>
 }
 }
 
-fs::path FindLioWorker()
+fs::path FindLioWorker(Method method)
 {
   std::error_code error;
   const auto beside_app=ExecutablePath().parent_path();
 #ifdef _WIN32
-  const auto name="lidar_studio_lio.exe";
+  const auto name=method==Method::RkoLio ? "lidar_studio_rko_lio.exe" : "lidar_studio_lio.exe";
 #else
-  const auto name="lidar_studio_lio";
+  const auto name=method==Method::RkoLio ? "lidar_studio_rko_lio" : "lidar_studio_lio";
 #endif
-  const auto * override_path=std::getenv("LIDAR_STUDIO_LIO_WORKER");
+  const auto * override_path=std::getenv(method==Method::RkoLio ? "LIDAR_STUDIO_RKO_LIO_WORKER" : "LIDAR_STUDIO_LIO_WORKER");
   const auto worker=override_path && *override_path ? fs::u8path(override_path) : beside_app/name;
   if (!worker.is_absolute() || !fs::is_regular_file(worker,error) ||
-      !fs::is_regular_file(worker.parent_path()/"lio-config/yaml/root_config.yaml",error)) return {};
+      (method!=Method::RkoLio && !fs::is_regular_file(worker.parent_path()/"lio-config/yaml/root_config.yaml",error))) return {};
   return worker;
 }
 
 bool HasLioPointTiming(const FrameHandle & frame)
 {
-  if (!frame.calibrated_livox_recording || !frame.imu_timeline) return false;
+  if (frame.motion_profile==MotionProfile::None || !frame.imu_timeline) return false;
   auto sidecar=frame.path;
   sidecar.replace_extension(kLivoxTimingExtension);
   std::error_code error;
@@ -144,50 +157,62 @@ Result RunComparison(const std::vector<FrameHandle> & frames, std::size_t first_
 {
   if (frames.size()<2 || methods.empty()) throw std::invalid_argument("Pick at least two scans and one method");
   std::vector<Method> baseline;
-  for (auto method:methods) if (!IsLio(method)) baseline.push_back(method);
+  for (auto method:methods) if (!IsLio(method) && method!=Method::KissIcp) baseline.push_back(method);
   auto result=baseline.empty() ? Result{} : Run(frames,first_frame,options,baseline,progress);
-  if (baseline.size()==methods.size() || progress.cancel.load()) {
-    result.cancelled=progress.cancel.load();
-    return result;
-  }
-  try {
-    if (lio.worker.empty() || lio.before_range>lio.scan_paths.size() ||
-        lio.scan_paths.size()-lio.before_range!=frames.size() || !HasLioPointTiming(frames.front()))
-      throw std::runtime_error("LIO needs a prepared MID-360 recording and the LIO engine");
-    const ReplayFiles files;
-    std::ofstream request(files.root/"input.txt");
-    const auto origin=lio.scan_paths.front().parent_path();
-    request << kProtocol << '\n' << std::quoted((origin/kMid360ImuFile).u8string()) << '\n';
-    for (const auto & path:lio.scan_paths) {
-      if (progress.cancel.load()) break;
-      if (!path.is_absolute() || path.parent_path()!=origin)
-        throw std::runtime_error("LIO requires scans from one calibrated recording");
-      request << std::quoted(path.u8string()) << '\n';
-    }
-    request.close();
-    if (!request) throw std::runtime_error("Cannot save LIO replay request");
-
-    for (auto method:methods) {
-      if (progress.cancel.load()) break;
-      if (!IsLio(method)) continue;
-      const auto complete=progress.completed.load()+frames.size();
-      try {
-        auto estimate=RunLio(method,frames,first_frame,lio,files,progress);
-        if (!estimate) break;
-        const auto reference=std::find_if(result.methods.begin(),result.methods.end(),
-          [](const MethodResult & run) {return !run.map.empty();});
-        if (std::any_of(estimate->scans.begin(),estimate->scans.end(),[](const ScanResult & scan) {return scan.pose.has_value();}))
-          FuseLioMap(*estimate,frames,options,reference==result.methods.end() ? nullptr : &*reference,progress);
-        else progress.completed.store(complete);
-        if (!progress.cancel.load()) result.methods.push_back(std::move(*estimate));
-      } catch (const std::exception & e) {
-        if (!result.lio_error.empty()) result.lio_error+='\n';
-        result.lio_error+=std::string(MethodName(method))+" — "+e.what();
-        progress.completed.store(complete);
+  const auto reported_error=[&](Method method,const std::exception & e) {
+    if (!result.odometry_error.empty()) result.odometry_error+='\n';
+    result.odometry_error+=std::string(MethodName(method))+" — "+e.what();
+  };
+  std::optional<ReplayFiles> files;
+  for (auto method:methods) {
+    if (progress.cancel.load()) break;
+    if (!IsLio(method) && method!=Method::KissIcp) continue;
+    const auto complete=progress.completed.load()+frames.size();
+    try {
+      std::optional<MethodResult> estimate;
+      if (method==Method::KissIcp) {
+        progress.estimating_kiss.store(true);
+        estimate=EstimateKissIcp(frames,first_frame,options,progress);
+        progress.estimating_kiss.store(false);
+      } else {
+        const auto & worker=method==Method::RkoLio ? lio.rko_worker : lio.worker;
+        if (worker.empty() || lio.before_range>lio.scan_paths.size() ||
+            lio.scan_paths.size()-lio.before_range!=frames.size() || !HasLioPointTiming(frames.front()) ||
+            (method!=Method::RkoLio && frames.front().motion_profile!=MotionProfile::Mid360Indoor))
+          throw std::runtime_error("This method requires its engine and a supported timed LiDAR + IMU recording");
+        if (!files) {
+          const auto origin=lio.scan_paths.front().parent_path();
+          if (std::any_of(lio.scan_paths.begin(),lio.scan_paths.end(),[&](const fs::path & path) {
+                return !path.is_absolute() || path.parent_path()!=origin;
+              })) throw std::runtime_error("LIO requires scans from one calibrated recording");
+          files.emplace();
+          std::ofstream request(files->root/"input.txt");
+          request<<kProtocol<<'\n'<<std::quoted((origin/kMid360ImuFile).u8string())<<'\n';
+          for (const auto & path:lio.scan_paths) {
+            if (progress.cancel.load()) break;
+            request<<std::quoted(path.u8string())<<'\n';
+          }
+          request.close();
+          if (!request) {
+            files.reset();
+            throw std::runtime_error("Cannot save LIO replay request");
+          }
+        }
+        if (progress.cancel.load()) break;
+        estimate=RunLio(method,frames,first_frame,lio,*files,progress);
       }
+      if (!estimate || progress.cancel.load()) break;
+      const auto reference=std::find_if(result.methods.begin(),result.methods.end(),
+        [](const MethodResult & run) {return !run.map.empty();});
+      if (std::any_of(estimate->scans.begin(),estimate->scans.end(),[](const ScanResult & scan) {return scan.pose.has_value();}))
+        FuseTrajectoryMap(*estimate,frames,options,reference==result.methods.end() ? nullptr : &*reference,progress);
+      else progress.completed.store(complete);
+      if (!progress.cancel.load()) result.methods.push_back(std::move(*estimate));
+    } catch (const std::exception & e) {
+      progress.estimating_kiss.store(false);
+      reported_error(method,e);
+      progress.completed.store(complete);
     }
-  } catch (const std::exception & e) {
-    result.lio_error=e.what();
   }
   result.cancelled=progress.cancel.load();
   return result;

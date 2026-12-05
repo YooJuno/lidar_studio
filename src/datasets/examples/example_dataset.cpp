@@ -150,7 +150,7 @@ ExampleCacheInfo InspectExampleCache(ExampleKind kind) {
       }
     }
     info.scans_ready=verified==example.scan_count;
-    if(info.scans_ready && example.preparation==ExamplePreparation::LivoxBag)
+    if(info.scans_ready && example.HasLivoxMotion())
       info.point_timing_ready=HasPointTiming(directory/ScanDirectory(example),files);
     if(info.scans_ready && (AdditionalImu(example) || HasPreparedImu(example,directory))) info.files=1;
     if(const auto * file=AdditionalImu(example)) {
@@ -396,7 +396,7 @@ struct ExampleDataset::Impl {
         const auto name=file.stamp+".bin";
         return Continue() && Matches(scans/name,{name.c_str(),file.bytes,file.sha256.c_str()});
       });
-      timing_upgrade=cached && prepare_point_timing && example.preparation==ExamplePreparation::LivoxBag &&
+      timing_upgrade=cached && prepare_point_timing && example.HasLivoxMotion() &&
         !HasPointTiming(scans,verified_scans);
       if(timing_upgrade) cached=false;
     } else {
@@ -413,7 +413,7 @@ struct ExampleDataset::Impl {
         const auto space=fs::space(directory,error);
         const auto scratch=example.preparation==ExamplePreparation::LivoxSqlite ? kMid360DrivingDbBytes : 0;
         const auto per_scan=MaximumScanBytes(example);
-        const auto timing=example.preparation==ExamplePreparation::LivoxBag ? per_scan/16*6+8 : 0;
+        const auto timing=example.HasLivoxMotion() ? per_scan/16*6+8 : 0;
         if(!error && space.available<archive.bytes+scratch+example.scan_count*(per_scan+timing))
           throw std::runtime_error("Not enough disk space to download and prepare this recording");
       }

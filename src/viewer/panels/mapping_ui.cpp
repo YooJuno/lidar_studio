@@ -117,7 +117,7 @@ Summary Summarize(const m::MethodResult & method)
     if (scan.pose) ++result.accepted;
     else ++result.rejected;
     if (scan.registration_ms) times.push_back(*scan.registration_ms);
-    if (scan.status==m::Status::LioLost && !result.tracking_lost) result.tracking_lost=scan.frame+1;
+    if (scan.status==m::Status::OdometryLost && !result.tracking_lost) result.tracking_lost=scan.frame+1;
   }
   if (!times.empty()) {
     const auto percentile = times.begin() + (times.size() * 95 + 99) / 100 - 1;
@@ -484,8 +484,9 @@ struct MappingWorkspace::Impl
 
   m::Options settings;
   std::array<bool, m::kMethods.size()> methods{true, true, true};
-  bool lio_on{false}, elevator_on{false};
+  bool kiss_on{false}, lio_on{false}, elevator_on{false}, rko_on{false};
   const fs::path lio_worker=m::FindLioWorker();
+  const fs::path rko_worker=m::FindLioWorker(m::Method::RkoLio);
   MappingInput input;
   int first{1}, last{1};
   int inspect{1}, anchor{1}, revisit{2};
@@ -520,7 +521,7 @@ struct MappingWorkspace::Impl
   std::vector<Summary> stats;
   std::shared_ptr<const Recording> recording, pending_recording;
   std::shared_ptr<const m::Result> result;
-  std::array<std::shared_ptr<const AppliedLoop>, m::kMethods.size()+2> corrections;
+  std::vector<std::shared_ptr<const AppliedLoop>> corrections;
   std::shared_ptr<const m::LoopPreview> preview;
   std::shared_ptr<m::Progress> progress;
   std::future<m::Result> run;
@@ -669,7 +670,7 @@ struct MappingWorkspace::Impl
       return;
     }
     input = latest;
-    lio_on=elevator_on=false;
+    kiss_on=lio_on=elevator_on=rko_on=false;
     if (std::none_of(methods.begin(),methods.end(),[](bool on) {return on;})) methods[1]=true;
     first = 1;
     last = static_cast<int>(std::clamp<std::size_t>(input.scan_count,1,120));
@@ -689,11 +690,18 @@ struct MappingWorkspace::Impl
     job->ground = ground;
     std::vector<m::Method> chosen;
     for (std::size_t i = 0; i < methods.size(); ++i) if (methods[i]) chosen.push_back(m::kMethods[i]);
+    if (kiss_on && m::HasKissIcp()) chosen.push_back(m::Method::KissIcp);
     m::LioInput lio;
-    if (!lio_worker.empty() && m::HasLioPointTiming(frames.at(input.first_index)) && (lio_on || elevator_on)) {
+    const auto & first_scan=frames.at(input.first_index);
+    const bool timed=m::HasLioPointTiming(first_scan);
+    if (timed && first_scan.motion_profile==MotionProfile::Mid360Indoor && !lio_worker.empty()) {
       if (lio_on) chosen.push_back(m::Method::Lio);
       if (elevator_on) chosen.push_back(m::Method::ElevatorLio);
+    }
+    if (timed && !rko_worker.empty() && rko_on) chosen.push_back(m::Method::RkoLio);
+    if (std::any_of(chosen.begin(),chosen.end(),m::IsLio)) {
       lio.worker=lio_worker;
+      lio.rko_worker=rko_worker;
       lio.before_range=begin-input.first_index;
       lio.scan_paths.reserve(end-input.first_index);
       for (auto i=input.first_index;i<end;++i) lio.scan_paths.push_back(frames[i].path);
@@ -702,8 +710,9 @@ struct MappingWorkspace::Impl
     error.clear();
     message.clear();
     pending_recording = job;
-    job_total = job->frames.size()*((!chosen.empty() && !m::IsLio(chosen.front()) ? 1 : 0) +
-      std::count_if(chosen.begin(),chosen.end(),m::IsLio));
+    const auto independent=std::count_if(chosen.begin(),chosen.end(),
+      [](m::Method method) {return m::IsLio(method) || method==m::Method::KissIcp;});
+    job_total=job->frames.size()*(independent+(static_cast<std::size_t>(independent)<chosen.size()));
     progress = std::make_shared<m::Progress>();
     if (std::getenv("LIDAR_VIEWER_UI_TRACE"))
       std::cout << "Mapping source frames " << begin << ' ' << end-1 << std::endl;
@@ -858,7 +867,7 @@ struct MappingWorkspace::Impl
           obstacle_layer = {ground.height, ground.mount_height_m};
           show_obstacles = ground.obstacles_enabled;
           route_mount_m = ground.mount_height_m;
-          corrections = {};
+          corrections.assign(result->methods.size(),{});
           stats.clear();
           for (const auto & method : result->methods) stats.push_back(Summarize(method));
           const auto elevator=std::find_if(result->methods.begin(),result->methods.end(),[](const auto & map) {
@@ -866,13 +875,13 @@ struct MappingWorkspace::Impl
           });
           Select(elevator==result->methods.end() ? 0 : elevator-result->methods.begin());
           if (!result->first_read_error.empty()) error = result->first_read_error;
-          if (!result->lio_error.empty()) {
+          if (!result->odometry_error.empty()) {
             if (!error.empty()) error+='\n';
-            error+=result->lio_error;
+            error+=result->odometry_error;
           }
           if (result->cancelled) message = "Stopped. Showing completed results.";
-        } else if (!outcome.lio_error.empty()) {
-          error=std::move(outcome.lio_error);
+        } else if (!outcome.odometry_error.empty()) {
+          error=std::move(outcome.odometry_error);
         } else {
           message = "Stopped before the first map.";
         }
@@ -1149,27 +1158,39 @@ struct MappingWorkspace::Impl
       ImGui::Checkbox(m::MethodName(m::kMethods[i]), &methods[i]);
     }
     const auto & first_scan=frames.at(input.first_index);
-    const bool lio_ready=!lio_worker.empty() && m::HasLioPointTiming(first_scan);
-    if (first_scan.calibrated_livox_recording) {
+    if (m::HasKissIcp()) {
+      ImGui::Checkbox("KISS-ICP",&kiss_on);
+      Trace("kiss_icp");
+      ImGui::SetItemTooltip("LiDAR-only odometry. Deskews scans that have per-point timestamps.");
+    }
+    const bool timed=m::HasLioPointTiming(first_scan);
+    const bool lio_ready=timed && first_scan.motion_profile==MotionProfile::Mid360Indoor && !lio_worker.empty();
+    const bool rko_ready=timed && !rko_worker.empty();
+    if (lio_ready || rko_ready) {
+      ImGui::TextDisabled("LiDAR + IMU");
+      if (rko_ready) {
+        ImGui::Checkbox("RKO-LIO",&rko_on);
+        Trace("rko_lio");
+      }
       if (lio_ready) {
-        ImGui::Checkbox("LIO",&lio_on);
+        ImGui::Checkbox("ESKF-LIO",&lio_on);
         Trace("lio");
-        ImGui::SetItemTooltip("LiDAR and IMU odometry with the elevator estimator disabled.");
-        ImGui::SameLine();
+        ImGui::SetItemTooltip("Elevator-LIO estimator with the elevator mode disabled.");
         ImGui::Checkbox("Elevator-LIO",&elevator_on);
         Trace("elevator_lio");
-        ImGui::SetItemTooltip("Uses LiDAR and IMU to estimate elevator motion and floor changes.");
-        if (ImGui::SmallButton("Compare across full recording")) {
-          methods={false,true,false};
-          lio_on=elevator_on=true;
-          first=1;
-          last=maximum;
-        }
-        Trace("lio_compare_all");
-      } else {
-        ImGui::TextWrapped("%s",lio_worker.empty() ? "LIO engine is unavailable in this build." :
-          "For LIO, reopen this example using Prepare LIO input.");
       }
+      if (ImGui::SmallButton("Compare across full recording")) {
+        kiss_on=m::HasKissIcp();
+        methods={false,!kiss_on,false};
+        rko_on=rko_ready;
+        lio_on=elevator_on=lio_ready;
+        first=1;
+        last=maximum;
+      }
+      Trace("lio_compare_all");
+    } else if (first_scan.motion_profile!=MotionProfile::None) {
+      ImGui::TextWrapped("%s",timed ? "No compatible LIO engine in this build." :
+        "For LIO, reopen this example using Prepare LIO input.");
     }
     ImGui::SetNextItemWidth(94*scale);
     ImGui::SliderFloat("Map voxel (m)", &settings.voxel_m, .2f, 2.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
@@ -1183,7 +1204,7 @@ struct MappingWorkspace::Impl
     }
     ImGui::Spacing();
     const bool any_method=std::any_of(methods.begin(),methods.end(),[](bool on) {return on;}) ||
-      (lio_ready && (lio_on || elevator_on));
+      (kiss_on && m::HasKissIcp()) || (lio_ready && (lio_on || elevator_on)) || (rko_ready && rko_on);
     ImGui::BeginDisabled(first >= last || !any_method);
     ImGui::PushStyleColor(ImGuiCol_Button,ui::SelectionColor());
     if (ImGui::Button("Run mapping", {-1, 30*scale})) Start(frames,ground);
@@ -1211,7 +1232,7 @@ struct MappingWorkspace::Impl
       ImGui::EndDisabled();
     } else if (Processing() && !(editing_grid && grid_job.valid())) {
       if (run.valid()) ImGui::TextWrapped("%s",progress->awaiting_lio.load() ?
-        "Replaying LiDAR + IMU..." : "Building maps...");
+        "Replaying LiDAR + IMU..." : progress->estimating_kiss.load() ? "Running KISS-ICP..." : "Building maps...");
       const auto done = progress->completed.load();
       ImGui::ProgressBar(job_total ? static_cast<float>(done) / job_total : 0, {-1, 0});
       ImGui::TextDisabled("%s %zu / %zu scans", grid_job.valid() ? "Projected" : route_job.valid() ? "Checked" :
@@ -1526,7 +1547,7 @@ struct MappingWorkspace::Impl
         if (stats[i].tracking_lost) {
           ImGui::SameLine();
           ImGui::TextColored(ui::ErrorColor(),"Lost at %zu",*stats[i].tracking_lost);
-          ImGui::SetItemTooltip("The estimated motion exceeded the speed limit for this recording.");
+          ImGui::SetItemTooltip("Odometry stopped at this scan; earlier poses are kept.");
         }
         ImGui::TableSetColumnIndex(3);
         if (stats[i].p95_ms) ImGui::Text("%.1f", *stats[i].p95_ms);

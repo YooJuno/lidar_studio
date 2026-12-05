@@ -7,10 +7,10 @@
 
 namespace lidar_viewer::mapping
 {
-enum class Method {Icp, Gicp, Ndt, Lio, ElevatorLio};
+enum class Method {Icp, Gicp, Ndt, Lio, ElevatorLio, KissIcp, RkoLio};
 inline constexpr std::array<Method, 3> kMethods{Method::Icp, Method::Gicp, Method::Ndt};
 const char * MethodName(Method method);
-inline bool IsLio(Method method) {return method==Method::Lio || method==Method::ElevatorLio;}
+inline bool IsLio(Method method) {return method==Method::Lio || method==Method::ElevatorLio || method==Method::RkoLio;}
 
 struct Options
 {
@@ -20,7 +20,7 @@ struct Options
   int iterations{35};
 };
 
-enum class Status {Seed, Registered, Unreadable, Sparse, NoConvergence, ExcessMotion, LowOverlap, LioPose, NoLioPose, LioLost};
+enum class Status {Seed, Registered, Unreadable, Sparse, NoConvergence, ExcessMotion, LowOverlap, LioPose, NoLioPose, OdometryLost};
 const char * StatusName(Status status);
 
 struct Pose
@@ -56,7 +56,7 @@ struct Result
   bool cancelled{false};
   std::string first_read_error;
   std::optional<FrameImuData> origin_imu;
-  std::string lio_error;
+  std::string odometry_error;
 };
 
 struct Progress
@@ -64,6 +64,7 @@ struct Progress
   std::atomic<std::size_t> completed{0};
   std::atomic<bool> cancel{false};
   std::atomic<bool> awaiting_lio{false};
+  std::atomic<bool> estimating_kiss{false};
 };
 
 struct ScanOverlay
@@ -82,7 +83,7 @@ Result Run(const std::vector<FrameHandle> & frames, std::size_t first_frame,
   const Options & options, const std::vector<Method> & methods, Progress & progress);
 
 // Align and fuse externally estimated LiDAR poses into the same map convention as Run.
-void FuseLioMap(MethodResult & estimate, const std::vector<FrameHandle> & frames,
+void FuseTrajectoryMap(MethodResult & estimate, const std::vector<FrameHandle> & frames,
   const Options & options, const MethodResult * reference, Progress & progress);
 
 struct LoopOptions

@@ -180,7 +180,7 @@ target_link_libraries(lidar_viewer_export PUBLIC lidar_viewer_roi lidar_viewer_b
 lidar_warnings(lidar_viewer_export)
 
 add_library(lidar_viewer_mapping STATIC
-  src/algorithms/mapping.cpp src/algorithms/lio_mapping.cpp src/algorithms/occupancy_grid.cpp src/algorithms/traversability.cpp)
+  src/algorithms/mapping.cpp src/algorithms/lio_mapping.cpp src/algorithms/mapping_kiss.cpp src/algorithms/occupancy_grid.cpp src/algorithms/traversability.cpp)
 target_link_libraries(lidar_viewer_mapping PUBLIC lidar_viewer_export PRIVATE pcl_registration pcl_filters Eigen3::Eigen)
 lidar_warnings(lidar_viewer_mapping)
 
@@ -370,6 +370,18 @@ if(LIDAR_STUDIO_ENABLE_LIO)
       "$<TARGET_FILE:lidar_studio_lio>" "$<TARGET_FILE_DIR:lidar_studio>"
     COMMAND ${CMAKE_COMMAND} -E copy_directory
       "$<TARGET_FILE_DIR:lidar_studio_lio>/lio-config" "$<TARGET_FILE_DIR:lidar_studio>/lio-config"
+    VERBATIM)
+endif()
+option(LIDAR_STUDIO_ENABLE_EXTENDED_ODOMETRY "Build KISS-ICP and the offline RKO-LIO worker" "${LIDAR_STUDIO_ENABLE_LIO}")
+if(LIDAR_STUDIO_ENABLE_EXTENDED_ODOMETRY)
+  add_subdirectory(tools/rko_lio)
+  target_compile_definitions(lidar_viewer_mapping PRIVATE LIDAR_STUDIO_HAS_KISS_ICP=1)
+  target_link_libraries(lidar_viewer_mapping PRIVATE lidar_studio_kiss_core)
+  add_dependencies(lidar_studio lidar_studio_rko_lio)
+  set_property(TARGET lidar_studio APPEND PROPERTY LINK_DEPENDS "$<TARGET_FILE:lidar_studio_rko_lio>")
+  add_custom_command(TARGET lidar_studio POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "$<TARGET_FILE:lidar_studio_rko_lio>" "$<TARGET_FILE_DIR:lidar_studio>"
     VERBATIM)
 endif()
 include(cmake/Packaging.cmake)

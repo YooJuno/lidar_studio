@@ -1,4 +1,4 @@
-#include "lidar_viewer/mapping.hpp"
+#include "lidar_viewer/lio_mapping.hpp"
 #include "lidar_viewer/occupancy_grid.hpp"
 #include "lidar_viewer/traversability.hpp"
 
@@ -67,7 +67,7 @@ void CheckLioAlignment(const fs::path & directory)
   estimate.scans[2].elevator_displacement_m=3.f;
 
   m::Progress progress;
-  m::FuseLioMap(estimate,frames,{},&reference,progress);
+  m::FuseTrajectoryMap(estimate,frames,{},&reference,progress);
   Require(!estimate.scans[0].pose,"Invented a pose during IMU initialization");
   Require(estimate.scans[1].pose && estimate.scans[2].pose &&
     estimate.scans[1].pose->position.x==2.f && estimate.scans[2].pose->position.z==4.f,
@@ -78,7 +78,7 @@ void CheckLioAlignment(const fs::path & directory)
 
   for (auto & row:reference.scans) row.pose.reset();
   bool rejected=false;
-  try {m::FuseLioMap(estimate,frames,{},&reference,progress);}
+  try {m::FuseTrajectoryMap(estimate,frames,{},&reference,progress);}
   catch(const std::runtime_error &) {rejected=true;}
   Require(rejected,"Overlaid two trajectories with no common pose");
 }
@@ -359,6 +359,16 @@ int main()
       Require(std::abs(method.scans[4].pose->position.x) < drift_bound, name + " excessive drift on a short revisit");
       Require(method.map.size() > 100 && method.map.size() < world.size()*4, name + " map is not downsampled");
       for (const auto & point : method.map) Require(point.x < 10 && point.y < 10, name + " fused a rejected scan");
+    }
+
+    if (m::HasKissIcp()) {
+      const auto comparison=m::RunComparison(frames,10,opts,{m::Method::Gicp,m::Method::KissIcp},{},progress);
+      Require(comparison.methods.size()==2 && comparison.odometry_error.empty(),"KISS-ICP comparison failed");
+      const auto & kiss=comparison.methods.back();
+      Require(kiss.method==m::Method::KissIcp && !kiss.map.empty() && !kiss.gravity_up,
+        "KISS-ICP did not produce its LiDAR-only map");
+      Require(kiss.scans[1].pose && std::abs(kiss.scans[1].pose->position.x-.26f)<.15f &&
+        !kiss.scans[2].pose && kiss.scans[3].pose,"KISS-ICP failed the sparse-frame recovery");
     }
 
     const float quarter_turn = std::sqrt(.5f);
