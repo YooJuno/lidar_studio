@@ -130,16 +130,17 @@ def main():
      offset=len(log_path.read_text());x.resize(window,800,600);time.sleep(.25)
      capture(x,window,out/'04_compact_window.png')
      navigation=['review_back','open_mapping','open_dataset','open_help','app_settings']
-     transport=['open_input','open_live','current_source_title','timeline','playback_toggle','playback_previous','playback_next','playback_loop','playback_speed']
+     transport=['open_input','open_live','map_recording','current_source_title','timeline','playback_toggle','playback_previous','playback_next','playback_loop','playback_speed']
      rects={}
      for name in navigation+['tab_Objects']+transport:
       left,top,right,bottom=c.rect(name,after=offset)
       check('compact_'+name,0<=left<right<=800 and 0<=top<bottom<=600)
       rects[name]=(left,top,right,bottom)
      check('compact_navigation_is_ordered_without_overlap',all(rects[a][2]<=rects[b][0] for a,b in zip(navigation,navigation[1:])))
-     opener,live,source=(rects[name] for name in ['open_input','open_live','current_source_title'])
+     opener,live,mapping,source=(rects[name] for name in ['open_input','open_live','map_recording','current_source_title'])
      check('compact_input_buttons_share_the_source_row_without_overlap',
-       opener[2]<=live[0] and live[2]<=source[0] and abs(opener[1]-live[1])<=1 and abs(live[1]-source[1])<=1)
+       opener[2]<=live[0] and live[2]<=mapping[0] and mapping[2]<=source[0] and
+       max(rect[1] for rect in (opener,live,mapping,source))-min(rect[1] for rect in (opener,live,mapping,source))<=1)
      check('compact_source_has_its_own_row',rects['current_source_title'][3]<=rects['timeline'][1])
      opened=len(log_path.read_text())
      c.click('open_input')
@@ -185,6 +186,17 @@ def main():
      c.click('playback_loop');c.click('timeline',.999);time.sleep(.25);x.key(window,'Right');time.sleep(.25)
      check('loop_wraps_to_the_start_of_the_selected_sequence',
        changed_pixels(second,capture(x,window,out/'14_sequence_loop.png'),bounds)==0)
+     x.key(window,'Right');time.sleep(.25)
+     offset=len(log_path.read_text());c.click('map_recording');c.rect('mapping_input_recording',after=offset)
+     c.click('mapping_start_at_viewer_scan');c.click('mapping_run')
+     c.rect('mapping_current_scan_range',timeout=20,after=offset)
+     check('mapping_receives_the_selected_sequence_and_viewer_start_scan',
+       'Mapping source frames 5 7' in log_path.read_text()[offset:])
+     c.click('review_back');c.click('open_input');c.click('sequence_0');time.sleep(.25)
+     offset=len(log_path.read_text());c.click('map_recording')
+     c.rect('mapping_run',after=offset);c.rect('mapping_previous_recording',after=offset)
+     c.rect('mapping_previous_result_settings',after=offset)
+     check('mapping_labels_the_previous_recording_result_after_a_source_change',True)
     process.terminate();process.wait(timeout=5);process=None;window=None
   check('original_profiles_unchanged',before==settings_inventory(repo));result['status']='passed'
  except Exception as e:

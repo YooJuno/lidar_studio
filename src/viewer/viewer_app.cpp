@@ -256,6 +256,7 @@ struct ViewerState
 
   std::vector<FrameHandle> frames;
   std::vector<FileGroup> file_groups;
+  std::size_t input_revision{};
   std::vector<BagSource> bag_sources;
   struct BagSourceInfo {fs::path path;std::optional<std::uint64_t> duration;bool read_duration,available;};
   using BagDurations=std::vector<BagSourceInfo>;
@@ -1125,6 +1126,7 @@ const std::string & SourceDuration(const ViewerState & state,const BagSource & s
 
 void BuildFileGroups(ViewerState & state)
 {
+  ++state.input_revision;
   state.file_groups.clear();
   if (state.frames.empty()) {
     state.current_file_group = 0;
@@ -5496,6 +5498,35 @@ void BuildLiveSensorButton(ViewerState & state, bool input_busy)
   Tip("Configure or connect a sensor.");
 }
 
+std::string RecordingTitle(const ViewerState & state, const ViewerState::FileGroup & group)
+{
+  if (state.current_bag_source && state.file_groups.size() == 1) {
+    const auto & source = state.bag_sources[*state.current_bag_source];
+    const auto directory = source.path.filename();
+    for (const auto & example : lidar_viewer::DrivingExamples()) {
+      if (directory == example.id) return example.title;
+    }
+    return source.display_name;
+  }
+  return group.display_name;
+}
+
+void BuildMapRecordingButton(ViewerState & state, const ViewerState::FileGroup & group, bool input_busy)
+{
+  constexpr auto label = "Map recording";
+  const float scale = state.ui_layout.scale;
+  const bool ready = group.first_index < group.last_index;
+  ImGui::BeginDisabled(input_busy || !ready);
+  if (lidar_viewer::ActionButton("##MapRecording",lidar_viewer::UiIcon::Box,label,
+      {ImGui::CalcTextSize(label).x + 40.f*scale,0},scale)) {
+    state.open_data_panel = false;
+    SelectStudioPage(state,StudioPage::Mapping);
+  }
+  TraceUi("map_recording");
+  ImGui::EndDisabled();
+  Tip(ready ? "Open this recording in Mapping and choose the scan range." : "Mapping needs at least two scans.");
+}
+
 void BuildPlaybackTransport(ViewerState & state, const ViewerState::FileGroup * group)
 {
   const float scale = state.ui_layout.scale;
@@ -5529,19 +5560,9 @@ void BuildPlaybackTransport(ViewerState & state, const ViewerState::FileGroup * 
   const float time_width = ImGui::CalcTextSize(duration.c_str()).x * 2 + ImGui::CalcTextSize(" / ").x;
   const float time_x = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - time_width;
   const float source_width = std::max(1.f, ImGui::GetContentRegionAvail().x - time_width - 12.f * scale);
-  std::string title = state.review_window ? state.frames[state.current_index].label : group->display_name;
-  auto source_path = group->path;
-  if (!state.review_window && state.current_bag_source && state.file_groups.size() == 1) {
-    const auto & source = state.bag_sources[*state.current_bag_source];
-    title = source.display_name;
-    source_path = source.path;
-    for (const auto & example : lidar_viewer::DrivingExamples()) {
-      if (source.path.filename() == example.id) {
-        title = example.title;
-        break;
-      }
-    }
-  }
+  const auto title = state.review_window ? state.frames[state.current_index].label : RecordingTitle(state,*group);
+  const auto & source_path = !state.review_window && state.current_bag_source && state.file_groups.size() == 1 ?
+    state.bag_sources[*state.current_bag_source].path : group->path;
   const auto cursor = ImGui::GetCursorScreenPos();
   ImGui::Dummy({source_width, ImGui::GetFrameHeight()});
   TraceUi("current_source_title");
@@ -5929,7 +5950,15 @@ void DrawStudioWorkspaces(ViewerState & state, ViewerState & studio)
   if (mapping && !studio.mapping_workspace)
     studio.mapping_workspace = std::make_unique<lidar_viewer::MappingWorkspace>();
   if (studio.mapping_workspace) {
-    studio.mapping_workspace->Draw(mapping,layout,studio.frames,studio.loaded_source_path,
+    lidar_viewer::MappingInput input;
+    if (mapping && !studio.live_mode && !studio.file_groups.empty()) {
+      const auto & group = CurrentFileGroup(studio);
+      const auto & path = studio.file_groups.size() == 1 && !studio.loaded_source_path.empty() ?
+        studio.loaded_source_path : group.path;
+      input = {studio.input_revision,group.first_index,group.last_index-group.first_index+1,
+        studio.current_index-group.first_index+1,path,RecordingTitle(studio,group)};
+    }
+    studio.mapping_workspace->Draw(mapping,layout,studio.frames,input,
       studio.live_mode,studio.loading_bag_source.has_value(),
       {studio.calibration,studio.imu_mount,studio.obstacle_height.sensor_mount_m.value_or(InferredMountHeight(studio)),
        studio.obstacle_height.range,studio.imu_level_enabled,studio.obstacle_height.enabled});
@@ -6690,6 +6719,12 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
       BuildScansOpenButton(state, input_busy);
       ImGui::SameLine();
       BuildLiveSensorButton(state,input_busy);
+      if (group) {
+        ImGui::SameLine();
+        const bool changing_sequence = state.manual_frame_target &&
+          (*state.manual_frame_target < group->first_index || *state.manual_frame_target > group->last_index);
+        BuildMapRecordingButton(state,*group,input_busy || changing_sequence);
+      }
       if (show_details) ImGui::SameLine();
     }
     if (show_details) {

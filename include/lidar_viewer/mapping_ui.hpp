@@ -5,8 +5,21 @@
 #include "lidar_viewer/obstacle_height.hpp"
 #include "lidar_viewer/ui_layout.hpp"
 
+#include <cstddef>
+#include <string>
+
 namespace lidar_viewer
 {
+struct MappingInput
+{
+  std::size_t revision{};
+  std::size_t first_index{};
+  std::size_t scan_count{};
+  std::size_t viewer_scan{};
+  fs::path path;
+  std::string name;
+};
+
 struct MappingGroundSettings
 {
   DisplayAlignment alignment;
@@ -22,7 +35,7 @@ public:
   MappingWorkspace();
   ~MappingWorkspace();
   void Draw(bool open, const UiLayout & layout, const std::vector<FrameHandle> & frames,
-    const fs::path & source, bool is_live, bool loading, const MappingGroundSettings & ground = {});
+    const MappingInput & input, bool is_live, bool loading, const MappingGroundSettings & ground = {});
 
 private:
   struct Impl;

@@ -234,7 +234,8 @@ source /opt/ros/jazzy/setup.bash
 ## Controls
 
 - **Scan Viewer**에서 점군을 재생하고 분석. 캔버스 아래 **Open**으로 파일·녹화·예제 열기, **Live**로 센서 연결.
-- **Mapping**에서 스캔 정합, 3D 지도, 2D 점유 지도, 경로 여유 검사. 녹화는 **Scan Viewer**에서 먼저 열기.
+- **Scan Viewer**에서 녹화를 열고 하단 **Map recording**을 누르면 현재 재생 중인 녹화나 시퀀스로 **Mapping**을 준비. **First scan / Last scan**으로 구간 지정. **Start at scan N**으로 뷰어에서 보고 있던 스캔을 시작점으로 사용.
+- **Mapping**에서 스캔 정합, 3D 지도, 2D 점유 지도, 경로 여유 검사. 녹화를 바꾸면 **Input recording**에 새 입력을 표시하고 앞서 만든 지도는 **Result from an earlier recording**으로 표시.
 - **Dataset → Samples**에서 점군 샘플과 라벨 검토. **Dataset → Training**에서 학습 환경과 작업 관리.
 - 작업 공간을 이동해도 각 화면의 카메라, 재생 위치, 지도 결과 유지.
 - 왼쪽 `View`: 색상·점 크기·격자·카메라 설정. UI 배율은 오른쪽 위 앱 설정에서 관리합니다.

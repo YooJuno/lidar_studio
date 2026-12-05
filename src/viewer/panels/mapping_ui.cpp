@@ -129,10 +129,21 @@ struct Recording
 {
   std::vector<FrameHandle> frames;
   std::size_t first{};
-  std::string name;
+  MappingInput input;
   m::Options options;
   MappingGroundSettings ground;
 };
+
+bool SameRecording(const MappingInput & a, const MappingInput & b)
+{
+  return a.revision == b.revision && a.first_index == b.first_index && a.scan_count == b.scan_count;
+}
+
+void ShowRecordingName(const MappingInput & input)
+{
+  ImGui::TextWrapped("%s",input.name.empty() ? "Point cloud recording" : input.name.c_str());
+  if (!input.path.empty()) ImGui::SetItemTooltip("%s",input.path.u8string().c_str());
+}
 
 struct ScanPlayback
 {
@@ -471,8 +482,7 @@ struct MappingWorkspace::Impl
 
   m::Options settings;
   std::array<bool, m::kMethods.size()> methods{true, true, true};
-  fs::path source, first_file, last_file;
-  std::size_t input_count{};
+  MappingInput input;
   int first{1}, last{1};
   int inspect{1}, anchor{1}, revisit{2};
   bool compare{true}, show_corrected{true}, seed_at_anchor{false}, show_pair{false};
@@ -494,6 +504,7 @@ struct MappingWorkspace::Impl
   t::Robot robot;
   float route_mount_m{};
   ResultView result_view{ResultView::Map};
+  bool select_map_tab{false};
   bool show_lidar{false};
   ScanPlayback route_playback, lidar_playback;
   PlaybackScan playback_scan;
@@ -640,37 +651,41 @@ struct MappingWorkspace::Impl
     route_view.Fit(Displayed().map);
   }
 
-  void SetInput(const std::vector<FrameHandle> & frames, const fs::path & path)
+  void SetInput(const MappingInput & latest)
   {
-    const fs::path first_path = frames.empty() ? fs::path{} : frames.front().path;
-    const fs::path last_path = frames.empty() ? fs::path{} : frames.back().path;
-    if (input_count == frames.size() && first_file == first_path && last_file == last_path && source == path) return;
-    input_count = frames.size();
-    first_file = first_path;
-    last_file = last_path;
-    source = path;
+    if (SameRecording(input,latest)) {
+      input.viewer_scan = latest.viewer_scan;
+      return;
+    }
+    input = latest;
     first = 1;
-    last = static_cast<int>(std::clamp<std::size_t>(input_count, 1, 120));
+    last = static_cast<int>(std::clamp<std::size_t>(input.scan_count,1,120));
+    result_view = ResultView::Map;
+    select_map_tab = true;
   }
 
-  void Start(const std::vector<FrameHandle> & frames, const std::string & name, const MappingGroundSettings & ground)
+  void Start(const std::vector<FrameHandle> & frames, const MappingGroundSettings & ground)
   {
-    auto input = std::make_shared<Recording>();
-    input->frames.assign(frames.begin() + first - 1, frames.begin() + last);
-    input->first = static_cast<std::size_t>(first - 1);
-    input->name = name;
-    input->options = settings;
-    input->ground = ground;
+    auto job = std::make_shared<Recording>();
+    const auto begin = input.first_index+static_cast<std::size_t>(first-1);
+    const auto end = input.first_index+static_cast<std::size_t>(last);
+    job->frames.assign(frames.begin()+begin,frames.begin()+end);
+    job->first = static_cast<std::size_t>(first-1);
+    job->input = input;
+    job->options = settings;
+    job->ground = ground;
     std::vector<m::Method> chosen;
     for (std::size_t i = 0; i < methods.size(); ++i) if (methods[i]) chosen.push_back(m::kMethods[i]);
 
     error.clear();
     message.clear();
-    pending_recording = input;
-    job_total = input->frames.size();
+    pending_recording = job;
+    job_total = job->frames.size();
     progress = std::make_shared<m::Progress>();
-    run = worker.Submit([input, chosen, progress = progress] {
-      return m::Run(input->frames, input->first, input->options, chosen, *progress);
+    if (std::getenv("LIDAR_VIEWER_UI_TRACE"))
+      std::cout << "Mapping source frames " << begin << ' ' << end-1 << std::endl;
+    run = worker.Submit([job, chosen, progress = progress] {
+      return m::Run(job->frames, job->first, job->options, chosen, *progress);
     });
   }
 
@@ -1005,17 +1020,19 @@ struct MappingWorkspace::Impl
   void ScanControls(const std::vector<FrameHandle> & frames, bool is_live, bool loading, float scale,
     const MappingGroundSettings & ground)
   {
-    ImGui::SeparatorText("Recording");
-    const auto name = source.empty() ? first_file.parent_path().filename().u8string() : source.filename().u8string();
+    ImGui::SeparatorText("Input recording");
     if (is_live) ImGui::TextWrapped("Open a saved capture for offline mapping.");
     else if (loading) ImGui::TextUnformatted("Opening recording...");
-    else if (frames.size() < 2) ImGui::TextWrapped("In Scan Viewer, open a recording with at least two scans.");
+    else if (input.scan_count == 0) ImGui::TextWrapped("In Scan Viewer, open a recording with at least two scans.");
     else {
-      ImGui::TextWrapped("%s", name.empty() ? "Point cloud recording" : name.c_str());
-      ImGui::TextDisabled("%zu scans available", frames.size());
+      ShowRecordingName(input);
+      Trace("input_recording");
+      if (input.scan_count == 1) ImGui::TextWrapped("At least two scans are required.");
+      else ImGui::TextDisabled("%zu scans available", input.scan_count);
     }
-    ImGui::BeginDisabled(Busy() || is_live || loading || frames.size() < 2);
-    const int maximum = static_cast<int>(std::clamp<std::size_t>(frames.size(), 1, std::numeric_limits<int>::max()));
+    if (is_live || loading || input.scan_count < 2) return;
+    ImGui::BeginDisabled(Busy());
+    const int maximum = static_cast<int>(std::min<std::size_t>(input.scan_count,std::numeric_limits<int>::max()));
     if (ImGui::BeginTable("##Scan range",2,ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
       ImGui::TableNextColumn();
       ImGui::AlignTextToFramePadding();
@@ -1040,6 +1057,18 @@ struct MappingWorkspace::Impl
     }
     Trace("all_scans");
     ImGui::EndDisabled();
+    if (input.viewer_scan > 1 && input.viewer_scan < static_cast<std::size_t>(maximum)) {
+      const int viewer_scan = static_cast<int>(input.viewer_scan);
+      const auto label = "Start at scan "+std::to_string(viewer_scan);
+      ImGui::BeginDisabled(first == viewer_scan);
+      if (ImGui::Button(label.c_str())) {
+        first = viewer_scan;
+        last = std::max(last,first+1);
+      }
+      Trace("start_at_viewer_scan");
+      ImGui::SetItemTooltip("Use the scan shown in Scan Viewer as the first scan.");
+      ImGui::EndDisabled();
+    }
     ImGui::SeparatorText("Registration");
     for (std::size_t i = 0; i < methods.size(); ++i) {
       if (i) ImGui::SameLine();
@@ -1058,7 +1087,7 @@ struct MappingWorkspace::Impl
     ImGui::Spacing();
     ImGui::BeginDisabled(first >= last || std::none_of(methods.begin(), methods.end(), [](bool on) {return on;}));
     ImGui::PushStyleColor(ImGuiCol_Button,ui::SelectionColor());
-    if (ImGui::Button("Run mapping", {-1, 30*scale})) Start(frames, name, ground);
+    if (ImGui::Button("Run mapping", {-1, 30*scale})) Start(frames,ground);
     ImGui::PopStyleColor();
     Trace("run");
     ImGui::EndDisabled();
@@ -1068,18 +1097,21 @@ struct MappingWorkspace::Impl
   void Controls(const std::vector<FrameHandle> & frames, bool is_live, bool loading, float scale,
     const MappingGroundSettings & ground)
   {
+    const bool previous = result && !SameRecording(recording->input,input);
     const bool editing_grid = result && !Original().map.empty() && result_view == ResultView::Grid;
-    if (editing_grid) {
+    if (editing_grid && !previous) {
       GridControls();
       ImGui::Spacing();
     }
-    if (!editing_grid || ImGui::CollapsingHeader("Scan registration")) ScanControls(frames,is_live,loading,scale,ground);
+    if (previous || !editing_grid || ImGui::CollapsingHeader("Scan registration"))
+      ScanControls(frames,is_live,loading,scale,ground);
     if (preview_job.valid()) {
       ImGui::TextDisabled("Aligning the two scans...");
       ImGui::BeginDisabled(progress->cancel.load());
       if (ImGui::Button("Cancel preview")) progress->cancel.store(true);
       ImGui::EndDisabled();
     } else if (Processing() && !(editing_grid && grid_job.valid())) {
+      if (run.valid()) ImGui::TextWrapped("Registering %s",pending_recording->input.name.c_str());
       const auto done = progress->completed.load();
       ImGui::ProgressBar(job_total ? static_cast<float>(done) / job_total : 0, {-1, 0});
       ImGui::TextDisabled("%s %zu / %zu scans", grid_job.valid() ? "Projected" : route_job.valid() ? "Checked" :
@@ -1087,6 +1119,17 @@ struct MappingWorkspace::Impl
       ImGui::BeginDisabled(progress->cancel.load());
       if (ImGui::Button(progress->cancel.load() ? "Stopping..." : "Stop after scan")) progress->cancel.store(true);
       ImGui::EndDisabled();
+    }
+    if (previous) {
+      if (select_map_tab) ImGui::SetNextItemOpen(false);
+      const bool show_settings = ImGui::CollapsingHeader("Previous result settings");
+      Trace("previous_result_settings");
+      if (!show_settings) {
+        DrawStatus();
+        return;
+      }
+      ShowRecordingName(recording->input);
+      if (editing_grid) GridControls();
     }
     if (editing_grid) return;
     if (result && !Original().map.empty() && result_view == ResultView::Route) {
@@ -1341,7 +1384,19 @@ struct MappingWorkspace::Impl
       ImGui::TextWrapped("Run mapping to register scans for the 3D map and 2D occupancy grid.");
       return;
     }
-    ImGui::TextWrapped("%s", recording->name.empty() ? "Point cloud recording" : recording->name.c_str());
+    ShowRecordingName(recording->input);
+    Trace("result_recording");
+    const bool previous = !SameRecording(recording->input,input);
+    if (previous) {
+      ImGui::TextColored(ui::WarningColor(),"Result from an earlier recording");
+      Trace("previous_recording");
+    }
+    const auto & scans = Displayed().scans;
+    if (!scans.empty()) {
+      ImGui::TextDisabled("Scans %zu to %zu of %zu",scans.front().frame+1,scans.back().frame+1,
+        recording->input.scan_count);
+      Trace(previous ? "previous_scan_range" : "current_scan_range");
+    }
     ImGui::BeginDisabled(Processing());
     if (ImGui::BeginTable("Mapping results", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchSame)) {
       ImGui::TableSetupColumn("Map");
@@ -1376,7 +1431,9 @@ struct MappingWorkspace::Impl
     }
 
     if (ImGui::BeginTabBar("Mapping views")) {
-      if (ImGui::BeginTabItem("3D map")) {
+      const auto flags = select_map_tab ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+      select_map_tab = false;
+      if (ImGui::BeginTabItem("3D map",nullptr,flags)) {
         SetResultView(ResultView::Map);
         MapResults(scale);
         ImGui::EndTabItem();
@@ -1478,7 +1535,7 @@ MappingWorkspace::MappingWorkspace() : impl_(std::make_unique<Impl>()) {}
 MappingWorkspace::~MappingWorkspace() = default;
 
 void MappingWorkspace::Draw(bool open, const UiLayout & layout, const std::vector<FrameHandle> & frames,
-  const fs::path & source, bool is_live, bool loading, const MappingGroundSettings & ground)
+  const MappingInput & input, bool is_live, bool loading, const MappingGroundSettings & ground)
 {
   impl_->Poll();
   if (!open) {
@@ -1486,7 +1543,7 @@ void MappingWorkspace::Draw(bool open, const UiLayout & layout, const std::vecto
     impl_->route_playback.playing = false;
     return;
   }
-  impl_->SetInput(frames, source);
+  impl_->SetInput(input);
   const auto & rect = layout.workspace;
   const float scale = layout.scale;
   ImGui::SetNextWindowPos({rect.x,rect.y});
