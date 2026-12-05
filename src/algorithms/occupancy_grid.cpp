@@ -29,21 +29,19 @@ struct GridBuilder
   Point lower;
   std::vector<std::int8_t> evidence;
   std::vector<Occupancy> scan_evidence;
-  std::vector<std::size_t> touched;
+  std::vector<int> touched;
 
   GridBuilder(int w, int h, double cell_size, const Point & minimum)
   : width(w), height(h), resolution(cell_size), lower(minimum), evidence(static_cast<std::size_t>(w)*h),
     scan_evidence(evidence.size(), Occupancy::Unknown) {}
 
-  void Observe(int x, int y, bool hit)
+  void ObserveFree(int index)
   {
-    const auto index = static_cast<std::size_t>(y)*width+x;
     auto & measured = scan_evidence[index];
     if (measured == Occupancy::Unknown) {
       touched.push_back(index);
       measured = Occupancy::Free;
     }
-    if (hit) measured = Occupancy::Occupied;
   }
 
   void FinishScan()
@@ -67,33 +65,35 @@ struct GridBuilder
 
   void Trace(const Point & origin, const Point & endpoint, bool hit)
   {
-    const Eigen::Array2d start = (origin-lower).head<2>().array()/resolution;
-    const Eigen::Array2d end = (endpoint-lower).head<2>().array()/resolution;
-    const Eigen::Array2d delta = end-start;
-    Eigen::Array2i cell = start.floor().cast<int>();
-    const Eigen::Array2i last = end.floor().cast<int>();
-    const Eigen::Array2i step = (delta > 0).select(Eigen::Array2i::Ones(), -Eigen::Array2i::Ones());
+    const double start_x = (origin.x()-lower.x())/resolution, start_y = (origin.y()-lower.y())/resolution;
+    const double end_x = (endpoint.x()-lower.x())/resolution, end_y = (endpoint.y()-lower.y())/resolution;
+    const int x = static_cast<int>(std::floor(start_x)), y = static_cast<int>(std::floor(start_y));
+    const int last_x = static_cast<int>(std::floor(end_x)), last_y = static_cast<int>(std::floor(end_y));
+    int remaining_x = std::abs(last_x-x), remaining_y = std::abs(last_y-y);
+    const double dx = end_x-start_x, dy = end_y-start_y;
+    const int step_x = dx > 0 ? 1 : -1;
+    const int step_y = dy > 0 ? width : -width;
     constexpr auto infinity = std::numeric_limits<double>::infinity();
-    Eigen::Array2d advance = Eigen::Array2d::Constant(infinity), next = advance;
-    for (int axis = 0; axis < 2; ++axis) {
-      if (cell[axis] == last[axis]) continue;
-      advance[axis] = 1./std::abs(delta[axis]);
-      next[axis] = (cell[axis]+(step[axis] > 0 ? 1 : 0)-start[axis])/delta[axis];
-    }
-    for (;;) {
-      const bool terminal = (cell == last).all();
-      Observe(cell.x(),cell.y(),terminal && hit);
-      if (terminal) break;
-      // A ray crossing a corner does not observe the cells touching only that corner.
-      for (int axis = 0; axis < 2; ++axis) if (cell[axis] == last[axis]) next[axis] = infinity;
-      const double crossing = next.minCoeff();
-      for (int axis = 0; axis < 2; ++axis) {
-        if (next[axis] <= crossing + 1e-10) {
-          cell[axis] += step[axis];
-          next[axis] += advance[axis];
-        }
+    const double advance_x = remaining_x ? 1./std::abs(dx) : infinity;
+    const double advance_y = remaining_y ? 1./std::abs(dy) : infinity;
+    double next_x = remaining_x ? (x+(step_x > 0 ? 1 : 0)-start_x)/dx : infinity;
+    double next_y = remaining_y ? (y+(step_y > 0 ? 1 : 0)-start_y)/dy : infinity;
+    const int last_index = last_y*width+last_x;
+    for (int index = y*width+x; index != last_index;) {
+      ObserveFree(index);
+      // Advance both axes at a corner, leaving the cells that only touch it unobserved.
+      const double crossing = std::min(next_x,next_y) + 1e-10;
+      if (next_x <= crossing) {
+        index += step_x;
+        next_x = --remaining_x ? next_x+advance_x : infinity;
+      }
+      if (next_y <= crossing) {
+        index += step_y;
+        next_y = --remaining_y ? next_y+advance_y : infinity;
       }
     }
+    ObserveFree(last_index);
+    if (hit) scan_evidence[last_index] = Occupancy::Occupied;
   }
 
   OccupancyGrid Finish(std::size_t unreadable)
@@ -126,6 +126,7 @@ void Integrate(GridBuilder & grid, const FrameData & frame, const Point & sensor
   double floor, const ObstacleHeightRange & heights, std::size_t sequence, const Progress & progress)
 {
   const double low = floor+heights.minimum_m, high = floor+heights.maximum_m;
+  const double to_low = low-sensor.z(), to_high = high-sensor.z();
   const auto count = std::min(frame.points.size(), kRaysPerScan);
   for (std::size_t i = 0; i < count; ++i) {
     if (i % 512 == 0 && progress.cancel.load()) return;
@@ -135,13 +136,13 @@ void Integrate(GridBuilder & grid, const FrameData & frame, const Point & sensor
     const double distance = local.norm();
     if (!std::isfinite(distance) || distance < .10) continue;
     const Point ray = rotation*local;
-    const double ray_end = std::min(1., kRayRangeM/distance);
+    const double ray_end = distance <= kRayRangeM ? 1. : kRayRangeM/distance;
     const bool hit = ray_end == 1. && sensor.z()+ray.z() >= low && sensor.z()+ray.z() <= high;
     double begin = 0, end = ray_end;
     if (std::abs(ray.z()) < 1e-10) {
       if (sensor.z() < low || sensor.z() > high) continue;
     } else {
-      const double a = (low-sensor.z())/ray.z(), b = (high-sensor.z())/ray.z();
+      const double a = to_low/ray.z(), b = to_high/ray.z();
       begin = std::max(begin,std::min(a,b));
       end = std::min(end,std::max(a,b));
     }
@@ -207,7 +208,7 @@ std::optional<OccupancyGrid> BuildOccupancyGrid(const std::vector<FrameHandle> &
         throw std::runtime_error("Trajectory contains an invalid orientation.");
       }
       try {
-        const auto frame = LoadFrame(frames[scan.frame-first_frame], FrameIntensity::Original, FrameReadIsolation::Independent);
+        const auto frame = LoadFramePoints(frames[scan.frame-first_frame]);
         Integrate(grid, frame, projection*Vector(scan.pose->position), projection*orientation.normalized().toRotationMatrix(),
           *floor, heights.range, index, progress);
         grid.FinishScan();

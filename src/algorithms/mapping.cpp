@@ -6,6 +6,7 @@
 #include <pcl/registration/gicp.h>
 #include <pcl/registration/icp.h>
 #include <pcl/registration/ndt.h>
+#include <pcl/search/kdtree.h>
 
 #include <algorithm>
 #include <chrono>
@@ -15,6 +16,7 @@
 #include <iomanip>
 #include <locale>
 #include <stdexcept>
+#include <type_traits>
 #include <unordered_set>
 #include <utility>
 
@@ -132,7 +134,8 @@ float RotationAngle(const Transform & transform)
   return std::acos(std::clamp((transform.block<3, 3>(0, 0).trace() - 1.f) * .5f, -1.f, 1.f));
 }
 
-MatchQuality MeasureOverlap(const Cloud & aligned, const pcl::KdTreeFLANN<Point> & search, float distance)
+template<class Search>
+MatchQuality MeasureOverlap(const Cloud & aligned, const Search & search, float distance)
 {
   const float limit = distance * distance;
   const std::size_t step = std::max<std::size_t>(1, (aligned.size() + 1199) / 1200);
@@ -173,11 +176,33 @@ void AddToMap(MethodResult & result, std::unordered_set<Voxel, VoxelHash> & voxe
   }
 }
 
+template<class Tree>
+class SubmapSearch : public Tree
+{
+public:
+  // PCL versions return either void or bool from setInputCloud.
+  using UpdateResult = decltype(std::declval<Tree &>().setInputCloud(
+    std::declval<const Cloud::ConstPtr &>(),std::declval<const pcl::IndicesConstPtr &>()));
+
+  UpdateResult setInputCloud(const Cloud::ConstPtr & cloud, const pcl::IndicesConstPtr & indices = {}) override
+  {
+    // The mapper publishes a new immutable cloud for each submap. GICP can
+    // submit the same target again while setting up its correspondence search.
+    if (this->getInputCloud() != cloud || this->getIndices() != indices) {
+      return Tree::setInputCloud(cloud,indices);
+    }
+    if constexpr (!std::is_void_v<UpdateResult>) return true;
+  }
+};
+
 class ScanMapper
 {
 public:
   ScanMapper(Method method, const Options & options)
-  : result{method, {}, {}, false}, options_(options), registration_(MakeRegistration(method, options)) {}
+  : result{method, {}, {}, false}, options_(options), registration_(MakeRegistration(method, options))
+  {
+    registration_->setSearchMethodTarget(search_,true);
+  }
 
   void Process(const Cloud::ConstPtr & scan, ScanResult row)
   {
@@ -212,7 +237,7 @@ private:
           RotationAngle(correction) > .65f) {
         row.status = Status::ExcessMotion;
       } else {
-        const auto quality = MeasureOverlap(*aligned, search_, options_.match_distance_m);
+        const auto quality = MeasureOverlap(*aligned, *search_, options_.match_distance_m);
         row.overlap = quality.overlap;
         row.inlier_rmse_m = quality.inlier_rmse_m;
         row.status = quality.overlap >= kMinimumOverlap ? Status::Registered : Status::LowOverlap;
@@ -238,16 +263,19 @@ private:
     keyframes_.push_back(cloud);
     if (keyframes_.size() > kSubmapKeyframes) keyframes_.pop_front();
     auto merged = pcl::make_shared<Cloud>();
+    std::size_t size = 0;
+    for (const auto & keyframe : keyframes_) size += keyframe->size();
+    merged->reserve(size);
     for (const auto & keyframe : keyframes_) *merged += *keyframe;
     auto submap = Downsample(merged, options_.voxel_m, kMaxSubmapPoints);
     if (submap->size() < kMinScanPoints) submap = merged;
-    search_.setInputCloud(submap);
+    search_->setInputCloud(submap);
     registration_->setInputTarget(submap);
   }
 
   Options options_;
   Registration::Ptr registration_;
-  pcl::KdTreeFLANN<Point> search_;
+  Registration::KdTreePtr search_ = pcl::make_shared<SubmapSearch<Registration::KdTree>>();
   std::deque<Cloud::ConstPtr> keyframes_;
   std::unordered_set<Voxel, VoxelHash> voxels_;
   Transform last_pose_{Transform::Identity()};
@@ -285,7 +313,7 @@ std::pair<std::size_t, std::size_t> LoopIndices(const std::vector<FrameHandle> &
 
 Cloud::Ptr ReadScan(const FrameHandle & frame, const Options & options)
 {
-  return PrepareScan(LoadFrame(frame, FrameIntensity::Original, FrameReadIsolation::Independent), options);
+  return PrepareScan(LoadFramePoints(frame), options);
 }
 
 MatchQuality MeasureLoop(const Cloud & anchor, const pcl::KdTreeFLANN<Point> & search,
@@ -420,7 +448,7 @@ Result Run(const std::vector<FrameHandle> & frames, std::size_t first_frame,
     row.frame = first_frame + index;
     std::optional<FrameData> frame;
     try {
-      frame = LoadFrame(frames[index], FrameIntensity::Original, FrameReadIsolation::Independent);
+      frame = LoadFramePoints(frames[index]);
     } catch (const std::runtime_error & error) {
       if (result.first_read_error.empty()) result.first_read_error = error.what();
     }

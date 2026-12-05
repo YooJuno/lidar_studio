@@ -42,13 +42,26 @@ constexpr std::array<float, kOusterLegacyChannels> kOs1_64AzimuthOffsetDeg{{
 enum class DisplayIntensityRange {PerFrame, Byte};
 
 void FinalizeFrame(FrameData & frame, FrameIntensity intensity, bool cropped_dataset=false,
-  DisplayIntensityRange range=DisplayIntensityRange::PerFrame)
+  DisplayIntensityRange range=DisplayIntensityRange::PerFrame, bool summarize=true)
 {
   const auto & original = frame.source_intensities;
-  const bool preserve_intensity = intensity == FrameIntensity::DisplayNormalized &&
-    frame.has_source_intensity && !frame.points.empty();
   if (original && original->size() != frame.points.size())
     throw std::runtime_error("Original intensity buffer does not match the source frame");
+  if (!summarize) {
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < frame.points.size(); ++i) {
+      auto & point = frame.points[i];
+      if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z)) continue;
+      if (!std::isfinite(point.intensity)) point.intensity = 0.f;
+      if (kept != i) frame.points[kept] = point;
+      ++kept;
+    }
+    frame.points.resize(kept);
+    frame.source_intensities.reset();
+    return;
+  }
+  const bool preserve_intensity = intensity == FrameIntensity::DisplayNormalized &&
+    frame.has_source_intensity && !frame.points.empty();
   std::shared_ptr<std::vector<float>> retained;
   if (preserve_intensity && !original) {
     retained = std::make_shared<std::vector<float>>();
@@ -219,7 +232,7 @@ std::vector<FrameHandle> ResolveFramesFromFile(const fs::path & file_path)
   throw std::runtime_error("Unsupported .bin format: " + file_path.string());
 }
 
-FrameData LoadKittiFrame(const fs::path & file_path, FrameIntensity intensity, bool has_source_intensity)
+FrameData LoadKittiFrame(const fs::path & file_path, FrameIntensity intensity, bool has_source_intensity, bool summarize)
 {
   std::ifstream stream(file_path, std::ios::binary);
   if (!stream) {
@@ -243,11 +256,11 @@ FrameData LoadKittiFrame(const fs::path & file_path, FrameIntensity intensity, b
     throw std::runtime_error("Failed to read: " + file_path.string());
   }
 
-  FinalizeFrame(frame,intensity);
+  FinalizeFrame(frame,intensity,false,DisplayIntensityRange::PerFrame,summarize);
   return frame;
 }
 
-FrameData LoadOusterLegacyFrame(const FrameHandle & handle, FrameIntensity intensity)
+FrameData LoadOusterLegacyFrame(const FrameHandle & handle, FrameIntensity intensity, bool summarize)
 {
   std::ifstream stream(handle.path, std::ios::binary);
   if (!stream) {
@@ -310,7 +323,7 @@ FrameData LoadOusterLegacyFrame(const FrameHandle & handle, FrameIntensity inten
     }
   }
 
-  FinalizeFrame(frame,intensity);
+  FinalizeFrame(frame,intensity,false,DisplayIntensityRange::PerFrame,summarize);
   return frame;
 }
 }  // namespace
@@ -368,28 +381,30 @@ std::vector<FrameHandle> ResolveInputFrames(
   return frames;
 }
 
-FrameData LoadFrame(const FrameHandle & handle, FrameIntensity intensity, FrameReadIsolation isolation)
+namespace
+{
+FrameData ReadFrame(const FrameHandle & handle, FrameIntensity intensity, FrameReadIsolation isolation, bool summarize)
 {
   if (handle.format == InputFormat::LidarPcap) {
     auto frame = lidar_viewer::ReadLidarPcapFrame(handle);
-    FinalizeFrame(frame,intensity,false,DisplayIntensityRange::Byte);
+    FinalizeFrame(frame,intensity,false,DisplayIntensityRange::Byte,summarize);
     return frame;
   }
   if (handle.format==InputFormat::Numpy || handle.format==InputFormat::Pcd || handle.format==InputFormat::DatasetXyzi || handle.format==InputFormat::NuScenesXyzir) {
     auto frame = lidar_viewer::LoadDatasetFrame(handle, intensity == FrameIntensity::DisplayNormalized);
-    FinalizeFrame(frame, intensity, handle.format!=InputFormat::NuScenesXyzir);
+    FinalizeFrame(frame,intensity,handle.format!=InputFormat::NuScenesXyzir,DisplayIntensityRange::PerFrame,summarize);
     return frame;
   }
   if (handle.format == InputFormat::Ros2Bag) {
     auto frame = LoadBagFrame(handle,isolation==FrameReadIsolation::Independent,
       intensity==FrameIntensity::DisplayNormalized);
-    FinalizeFrame(frame,intensity);
+    FinalizeFrame(frame,intensity,false,DisplayIntensityRange::PerFrame,summarize);
     return frame;
   }
   if (handle.format == InputFormat::OusterLegacyContainer) {
-    return LoadOusterLegacyFrame(handle,intensity);
+    return LoadOusterLegacyFrame(handle,intensity,summarize);
   }
-  auto frame=LoadKittiFrame(handle.path,intensity,handle.binary_has_source_intensity);
+  auto frame=LoadKittiFrame(handle.path,intensity,handle.binary_has_source_intensity,summarize);
   frame.timestamp_ns=handle.scan_timestamp_ns;
   frame.acquisition_timestamp_ns=handle.scan_timestamp_ns;
   if(handle.scan_timestamp_ns && handle.imu_timeline) {
@@ -397,4 +412,15 @@ FrameData LoadFrame(const FrameHandle & handle, FrameIntensity intensity, FrameR
     frame.imu=lidar_viewer::MatchFrameImu(*handle.imu_timeline,*handle.scan_timestamp_ns,frame.frame_id);
   }
   return frame;
+}
+}  // namespace
+
+FrameData LoadFrame(const FrameHandle & handle, FrameIntensity intensity, FrameReadIsolation isolation)
+{
+  return ReadFrame(handle,intensity,isolation,true);
+}
+
+FrameData LoadFramePoints(const FrameHandle & handle)
+{
+  return ReadFrame(handle,FrameIntensity::Original,FrameReadIsolation::Independent,false);
 }

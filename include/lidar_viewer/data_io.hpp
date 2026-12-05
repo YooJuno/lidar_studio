@@ -119,3 +119,6 @@ enum class FrameIntensity {DisplayNormalized, Original};
 enum class FrameReadIsolation {Shared, Independent};
 FrameData LoadFrame(const FrameHandle & handle, FrameIntensity intensity = FrameIntensity::DisplayNormalized,
   FrameReadIsolation isolation = FrameReadIsolation::Shared);
+// Read original points and source metadata for offline processing. Geometry
+// summaries (bounds, center, radius and estimated ground Z) are left unset.
+FrameData LoadFramePoints(const FrameHandle & handle);

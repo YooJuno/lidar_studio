@@ -72,7 +72,8 @@ int main()
       std::ofstream stream(bin, std::ios::binary);
       stream.write(reinterpret_cast<const char *>(samples), sizeof(samples));
     }
-    const auto handle = ResolveInputFrames(bin).front();
+    auto handle = ResolveInputFrames(bin).front();
+    handle.scan_timestamp_ns = 1234567;
     const auto frame = LoadFrame(handle);
     Check(frame.points.size() == 2 && std::isfinite(frame.radius) && frame.center.x == 0 &&
       frame.points.front().intensity == 0 && frame.points.back().intensity == 1,
@@ -83,6 +84,12 @@ int main()
     const auto original_frame = LoadFrame(handle, FrameIntensity::Original);
     Check(!original_frame.source_intensities && original_frame.points.front().intensity == 0 &&
       original_frame.points.back().intensity == 10, "Original-mode BIN semantics changed");
+    const auto points_only = LoadFramePoints(handle);
+    Check(points_only.points.size() == 2 && points_only.points.front().x == 1 &&
+      points_only.points.back().x == -1 && points_only.points.front().intensity == 0 &&
+      points_only.points.back().intensity == 10 && !points_only.source_intensities &&
+      points_only.acquisition_timestamp_ns == handle.scan_timestamp_ns,
+      "Offline point reads changed the point order, intensities or timestamps");
     fs::current_path(original);
     fs::remove_all(temporary);
     std::cout << "config_data_smoke: all checks passed\n";
