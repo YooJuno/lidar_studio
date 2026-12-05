@@ -5179,9 +5179,15 @@ void BuildExampleChooser(ViewerState & state, float scale, bool input_busy,
   if(ImGui::BeginCombo("##ExampleSensor",label_for(example).c_str(),ImGuiComboFlags_HeightLargest)) {
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{gap,3.f*scale});
     ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign,{0.f,.5f});
+    bool elevator_section=false;
     for(auto option=catalog.begin();option!=catalog.end();++option) {
       const auto same_recording=[&](const auto & candidate) {return option->IsExampleVariant(candidate);};
       if(std::any_of(catalog.begin(),option,same_recording)) continue;
+      const bool elevator=option->preparation==lidar_viewer::ExamplePreparation::LivoxBag;
+      if(elevator!=elevator_section) {
+        ImGui::SeparatorText(elevator ? "Elevator-LIO" : "Other recordings");
+        elevator_section=elevator;
+      }
       const bool current=same_recording(example);
       ImGui::PushID(option->id);
       const float row_width=std::max(1.f,ImGui::GetContentRegionAvail().x-info_width-gap);
@@ -5242,7 +5248,8 @@ void BuildExampleChooser(ViewerState & state, float scale, bool input_busy,
   if(state.example_cache_future.valid()) ImGui::TextDisabled("Checking saved files...");
   else if(info.scans_ready && current.preparation==lidar_viewer::ExamplePreparation::GrandTour && !saved)
     ImGui::TextDisabled("Saved LiDAR  |  IMU required");
-  else if(saved && current.archive) ImGui::TextDisabled("Saved  |  %zu frames  |  %.1f MB",current.scan_count,info.bytes/1000000.);
+  else if(saved && current.archive) ImGui::TextDisabled("Saved  |  %zu frames  |  %.1f MB",
+    current.IsPreparedRecording() ? info.prepared_scan_count : current.scan_count,info.bytes/1000000.);
   else if(info.files) ImGui::TextDisabled("Saved  |  %zu / %zu frames  |  %.1f MB",info.files,current.count,info.bytes/1000000.);
   else ImGui::TextDisabled("%s",current.IsPreparedRecording() ? "LiDAR + IMU  |  Not downloaded" : "Not downloaded");
   ImGui::Spacing();

@@ -59,6 +59,9 @@ bool HasPreparedImu(const ExampleDefinition & example,const fs::path & directory
 std::uint64_t MaximumScanBytes(const ExampleDefinition & example) {
   return example.preparation==ExamplePreparation::GrandTour ? 69000*16 : 100000*16;
 }
+std::size_t PreparedScanLimit(const ExampleDefinition & example) {
+  return example.scan_count ? example.scan_count : example.source_point_messages;
+}
 bool ArchiveReady(const fs::path & directory) {
   std::error_code error;
   return fs::is_regular_file(directory/kArchiveReady,error);
@@ -68,12 +71,15 @@ std::vector<PreparedScan> ReadScanManifest(const ExampleDefinition & example,con
   const auto path=directory/ScanDirectory(example)/kScanManifest;
   std::error_code error;
   const auto size=fs::file_size(path,error);
-  if(error || !size || size>128*(example.scan_count+1)) return {};
+  const auto limit=PreparedScanLimit(example);
+  if(error || !size || !limit || size>128*(limit+1)) return {};
   std::ifstream in(path);
   std::string source;
   if(!(in>>source) || source!=example.files[0].sha256) return {};
-  std::vector<PreparedScan> files;files.reserve(example.scan_count);
-  for(std::size_t i=0;i<example.scan_count;++i) {
+  auto count=example.scan_count;
+  if(!count && (!(in>>count) || !count || count>limit)) return {};
+  std::vector<PreparedScan> files;files.reserve(count);
+  for(std::size_t i=0;i<count;++i) {
     PreparedScan file{};
     if(!(in>>file.stamp>>file.bytes>>file.sha256) || file.stamp.size()!=16 ||
        file.stamp.find_first_not_of("0123456789")!=std::string::npos ||
@@ -149,7 +155,8 @@ ExampleCacheInfo InspectExampleCache(ExampleKind kind) {
         if(bytes==file.bytes) ++verified;
       }
     }
-    info.scans_ready=verified==example.scan_count;
+    info.scans_ready=!files.empty() && verified==files.size();
+    if(info.scans_ready) info.prepared_scan_count=verified;
     if(info.scans_ready && example.HasLivoxMotion())
       info.point_timing_ready=HasPointTiming(directory/ScanDirectory(example),files);
     if(info.scans_ready && (AdditionalImu(example) || HasPreparedImu(example,directory))) info.files=1;
@@ -237,10 +244,13 @@ void WriteScanManifest(const ExampleDefinition & example,const fs::path & stage,
   std::vector<fs::path> scans;
   for(const auto & entry:fs::directory_iterator(stage))
     if(entry.path().extension()==".bin") scans.push_back(entry.path());
-  if(scans.size()!=example.scan_count) throw std::runtime_error("Prepared scan count differs from the recording");
+  if(scans.empty() || (example.scan_count && scans.size()!=example.scan_count) ||
+      scans.size()>PreparedScanLimit(example))
+    throw std::runtime_error("Prepared scan count differs from the recording");
   std::sort(scans.begin(),scans.end());
   std::ofstream out(stage/kScanManifest);
   out<<example.files[0].sha256<<'\n';
+  if(!example.scan_count) out<<scans.size()<<'\n';
   for(const auto & scan:scans) {
     if(!keep_running()) throw std::runtime_error("Download canceled");
     const auto digest=FileDigest(scan);
@@ -414,7 +424,12 @@ struct ExampleDataset::Impl {
         const auto scratch=example.preparation==ExamplePreparation::LivoxSqlite ? kMid360DrivingDbBytes : 0;
         const auto per_scan=MaximumScanBytes(example);
         const auto timing=example.HasLivoxMotion() ? per_scan/16*6+8 : 0;
-        if(!error && space.available<archive.bytes+scratch+example.scan_count*(per_scan+timing))
+        const auto max_output=PreparedScanLimit(example)*(per_scan+timing);
+        // ROS 1 examples store uncompressed 19-byte point records. The prepared
+        // 22-byte points, IMU text and filesystem overhead fit within twice the bag size.
+        const auto prepared_space=example.preparation==ExamplePreparation::LivoxBag ?
+          std::min(max_output,archive.bytes*2) : max_output;
+        if(!error && space.available<archive.bytes+scratch+prepared_space)
           throw std::runtime_error("Not enough disk space to download and prepare this recording");
       }
       auto prefix=TemporaryPrefix(directory.parent_path(),archive);

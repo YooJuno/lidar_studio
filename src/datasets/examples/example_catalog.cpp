@@ -1,5 +1,5 @@
 #include "lidar_viewer/example_dataset.hpp"
-
+#include <algorithm>
 #include <iterator>
 #include <stdexcept>
 
@@ -86,16 +86,111 @@ constexpr auto elevator_alignment="Published LiDAR-to-vehicle yaw; sensor height
 constexpr ExampleFile mid360_driving{"mid360-driving.zip",517088133,
   "f8f89eebf2aaf9cc1d465bfa5451bbb599cd92d079b59949104bb4e5cb619bdd",nullptr,nullptr,
   "rosbag2_2024_04_16-14_17_01.zip?download=1"};
-constexpr ExampleFile mid360_campus_long{"Campus1.bag",1090123731,
-  "915c59a4a3cb0b49fc3cdbe924ab025da2d6a50f907d0748047852126758c6f7"};
-constexpr ExampleFile mid360_dormitory{"Dormitory1.bag",383936361,
-  "3c8f8cdaa9f2511839b0098507a8649cdf2aea4632d7486e7162934d0862c7d5"};
-constexpr ExampleFile mid360_campus{"Campus3.bag",535320590,
-  "dfb18c6409c49c93680e92afc732b36f7e44cac4f9446e9e586c18b9f57330d2"};
-constexpr ExampleFile mid360_office{"Office2.bag",424282665,
-  "60c50929c6a9fecb6ece91404ae34c72e56ca16d4f2d5d66bbf414c524051349"};
-constexpr ExampleFile mid360_mall{"Mall1.bag",801277562,
-  "71a2aff7cc48501ff8feefd749756814d0bd41e1455347ac01472b160d3d16a7"};
+constexpr auto elevator_project="https://huggingface.co/datasets/xiaofan0100/Elevator-LIO-Dataset";
+constexpr ExampleRecordingInfo ElevatorDetails(const char * location,const char * description) {
+  return {location,description,elevator_project,
+    "Timestamped XYZI scans, per-point timing, and synchronized MID-360 IMU",ExampleImuAvailability::Playback};
+}
+struct ElevatorRecording {
+  ExampleKind kind;
+  ExampleFile file;
+  const char * id;
+  const char * profile;
+  const char * ui_id;
+  const char * label;
+  std::size_t scan_count;
+  std::size_t source_point_messages;
+  ExampleRecordingInfo details;
+};
+// Download sizes, hashes, and LiDAR message counts from the pinned publisher revision.
+constexpr ElevatorRecording elevator_recordings[]{
+  {ExampleKind::Mid360CampusLong,
+    {"Campus1.bag",1090123731,"915c59a4a3cb0b49fc3cdbe924ab025da2d6a50f907d0748047852126758c6f7"},
+    "mid360-campus1-v1","example-mid360-campus1","example_mid360_campus_long","Campus1 · Extended campus route",
+    2808,14038,ElevatorDetails("Campus building","Campus1. Extended multi-floor route through a campus building and a reflective elevator.")},
+  {ExampleKind::Mid360Campus2,
+    {"Campus2.bag",2739794218,"be6062b32ab3b4454683c9b747809cad19cee7481f3de3df8abd237bb1d68456"},
+    "mid360-campus2-v1","example-mid360-campus2","example_mid360_campus2","Campus2 · Campus elevator",
+    0,35281,ElevatorDetails("Campus building","Campus2. MID-360 LiDAR and IMU recorded in a campus building.")},
+  {ExampleKind::Mid360Campus,
+    {"Campus3.bag",535320590,"dfb18c6409c49c93680e92afc732b36f7e44cac4f9446e9e586c18b9f57330d2"},
+    "mid360-campus3-v1","example-mid360-campus3","example_mid360_campus","Campus3 · Campus elevator",
+    1379,6894,ElevatorDetails("Campus building","Campus3. Multi-floor route through a campus building and a reflective elevator.")},
+  {ExampleKind::Mid360Campus4,
+    {"Campus4.bag",1294670686,"5277dda9629c8cd247c06fabe878a461ab843ef32e2fb4d0dcfdc9ad2cd7ce08"},
+    "mid360-campus4-v1","example-mid360-campus4","example_mid360_campus4","Campus4 · Campus elevator",
+    0,16673,ElevatorDetails("Campus building","Campus4. MID-360 LiDAR and IMU recorded in a campus building.")},
+  {ExampleKind::Mid360Dormitory,
+    {"Dormitory1.bag",383936361,"3c8f8cdaa9f2511839b0098507a8649cdf2aea4632d7486e7162934d0862c7d5"},
+    "mid360-dormitory1-v1","example-mid360-dormitory1","example_mid360_dormitory","Dormitory1 · Dormitory elevator",
+    989,4944,ElevatorDetails("Dormitory building","Dormitory1. Multi-floor route through a dormitory and elevator.")},
+  {ExampleKind::Mid360Dormitory2,
+    {"Dormitory2.bag",657587261,"f2df756dd2ab3f38c234f032d4267ee3fdc56419aa7fed215cf911c1797bc69b"},
+    "mid360-dormitory2-v1","example-mid360-dormitory2","example_mid360_dormitory2","Dormitory2 · Dormitory elevator",
+    0,8468,ElevatorDetails("Dormitory building","Dormitory2. MID-360 LiDAR and IMU recorded in a dormitory building.")},
+  {ExampleKind::Mid360Dormitory3,
+    {"Dormitory3.bag",649783583,"295010b73ffa93619547237d931500d79604bd4f784216bb9cc0c48564073cf7"},
+    "mid360-dormitory3-v1","example-mid360-dormitory3","example_mid360_dormitory3","Dormitory3 · Dormitory elevator",
+    0,8368,ElevatorDetails("Dormitory building","Dormitory3. MID-360 LiDAR and IMU recorded in a dormitory building.")},
+  {ExampleKind::Mid360Dormitory4,
+    {"Dormitory4.bag",1333647066,"fb3384f6cdd0cde611fe0c8df6ea6784c637662b2a4ffa3b61ff079c54f72099"},
+    "mid360-dormitory4-v1","example-mid360-dormitory4","example_mid360_dormitory4","Dormitory4 · Dormitory elevator",
+    0,17174,ElevatorDetails("Dormitory building","Dormitory4. MID-360 LiDAR and IMU recorded in a dormitory building.")},
+  {ExampleKind::Mid360Mall,
+    {"Mall1.bag",801277562,"71a2aff7cc48501ff8feefd749756814d0bd41e1455347ac01472b160d3d16a7"},
+    "mid360-mall1-v1","example-mid360-mall1","example_mid360_mall","Mall1 · Shopping mall elevator",
+    2066,2066,ElevatorDetails("Shopping mall","Mall1. Shopping mall route with elevator motion and strong reflections.")},
+  {ExampleKind::Mid360Mall2,
+    {"Mall2.bag",1006722815,"9563aa6a0cac1e539e0395338ae264199ccd04b5cdf6fccfddb3f363ad87ac5b"},
+    "mid360-mall2-v1","example-mid360-mall2","example_mid360_mall2","Mall2 · Shopping mall elevator",
+    0,7196,ElevatorDetails("Shopping mall","Mall2. MID-360 LiDAR and IMU recorded in a shopping mall.")},
+  {ExampleKind::Mid360Office1,
+    {"Office1.bag",365145569,"570521eb09437403c5c12725694ffa675d7cd17e575a88de1261800249397e96"},
+    "mid360-office1-v1","example-mid360-office1","example_mid360_office1","Office1 · Office elevator",
+    0,4706,ElevatorDetails("Office building","Office1. MID-360 LiDAR and IMU recorded in a office building.")},
+  {ExampleKind::Mid360Office,
+    {"Office2.bag",424282665,"60c50929c6a9fecb6ece91404ae34c72e56ca16d4f2d5d66bbf414c524051349"},
+    "mid360-office2-v1","example-mid360-office2","example_mid360_office","Office2 · Office elevator",
+    1095,1095,ElevatorDetails("Office building","Office2. Multi-floor office route recorded with a moving MID-360.")},
+  {ExampleKind::Mid360Office3,
+    {"Office3.bag",1781999719,"03d82867a5e9cffc032b223247c4e9ccc832555a4b62ce344db6780745f65975"},
+    "mid360-office3-v1","example-mid360-office3","example_mid360_office3","Office3 · Office elevator",
+    0,11458,ElevatorDetails("Office building","Office3. MID-360 LiDAR and IMU recorded in a office building.")},
+  {ExampleKind::Mid360Office4,
+    {"Office4.bag",372852332,"f8acdeebd495bc26140e929d21a5cc9b6a2f5b2c615b1af544d724602cb9f119"},
+    "mid360-office4-v1","example-mid360-office4","example_mid360_office4","Office4 · Office elevator",
+    0,4805,ElevatorDetails("Office building","Office4. MID-360 LiDAR and IMU recorded in a office building.")},
+  {ExampleKind::Mid360Office5,
+    {"Office5.bag",369840863,"a76783e6ad5985fc60e5a423c1bfd25ef044cb6f1e1d0e1d3017419500a07366"},
+    "mid360-office5-v1","example-mid360-office5","example_mid360_office5","Office5 · Office elevator",
+    0,955,ElevatorDetails("Office building","Office5. MID-360 LiDAR and IMU recorded in a office building.")},
+  {ExampleKind::Mid360Office6,
+    {"Office6.bag",1064203576,"83282fa8e5617bda414d5321ee0d38b6a060a6e44c0df174ccc9b73bc8911617"},
+    "mid360-office6-v1","example-mid360-office6","example_mid360_office6","Office6 · Office elevator",
+    0,2746,ElevatorDetails("Office building","Office6. MID-360 LiDAR and IMU recorded in a office building.")},
+  {ExampleKind::Mid360Office7,
+    {"Office7.bag",539850703,"6cfa546de3dd4a30cd3da66e0bdd05cde15be9b357b3738114cfa65e181abc31"},
+    "mid360-office7-v1","example-mid360-office7","example_mid360_office7","Office7 · Office elevator",
+    0,1392,ElevatorDetails("Office building","Office7. MID-360 LiDAR and IMU recorded in a office building.")},
+  {ExampleKind::Mid360Office8,
+    {"Office8.bag",417968677,"394c3f771f0fd3c9c8fcefb18bf252d1d14e0f67f3f2a6278fada2f80f4a7d09"},
+    "mid360-office8-v1","example-mid360-office8","example_mid360_office8","Office8 · Office elevator",
+    0,1081,ElevatorDetails("Office building","Office8. MID-360 LiDAR and IMU recorded in a office building.")},
+  {ExampleKind::Mid360Office9,
+    {"Office9.bag",1154999704,"a975e14bbb641bea7b2d6703622f612cd225376860989ec34973bde4b15036a5"},
+    "mid360-office9-v1","example-mid360-office9","example_mid360_office9","Office9 · Office elevator",
+    0,2981,ElevatorDetails("Office building","Office9. MID-360 LiDAR and IMU recorded in a office building.")},
+  {ExampleKind::Mid360Office10,
+    {"Office10.bag",582506694,"f1e0e9b0884406fb1137c2071fb23d5dbed963bd1c20ab7b1b078d773913e2f2"},
+    "mid360-office10-v1","example-mid360-office10","example_mid360_office10","Office10 · Office elevator",
+    0,1502,ElevatorDetails("Office building","Office10. MID-360 LiDAR and IMU recorded in a office building.")},
+};
+constexpr ExampleDefinition ElevatorExample(const ElevatorRecording & recording) {
+  return {recording.kind,recording.id,recording.label,elevator_source,elevator_url,&recording.file,1,
+    mid360_sensor,0,recording.profile,"Elevator-LIO",recording.label,elevator_license,
+    mid360_coverage,10,recording.scan_count,recording.ui_id,true,nullptr,0,elevator_mount,
+    elevator_alignment,false,{},nullptr,ExamplePreparation::LivoxBag,recording.source_point_messages};
+}
 constexpr DisplayAlignment xt32_mount{-178.28761f,.30224f,21.37109f};
 constexpr DisplayAlignment hdl32_mount{1.99441f,.04641f,.15235f};
 constexpr DisplayAlignment at128_mount{90.57078f,.71492f,-.09157f};
@@ -147,8 +242,8 @@ std::uint64_t ExampleDefinition::TotalBytes() const {
   std::uint64_t bytes=0;for(std::size_t i=0;i<count;++i) bytes+=files[i].bytes;return bytes;
 }
 
-const std::array<ExampleDefinition,27> & DrivingExamples() {
-  static const std::array<ExampleDefinition,27> examples{{
+const std::array<ExampleDefinition,42> & DrivingExamples() {
+  static const std::array<ExampleDefinition,22> base{{
     {ExampleKind::Quick,"driving-v1","Quick preview | 6 frames","Karlsruhe Institute of Technology and Toyota Technological Institute at Chicago",
       "https://raw.githubusercontent.com/url-kaist/patchwork-plusplus/3e6903a1d5537a4cc2ace897b0bbb98a92d6014c/data/",DrivingExampleFiles().data(),6,"Velodyne HDL-64E",64,"example",
       "KITTI Odometry","Quick preview","CC BY-NC-SA 3.0 (non-commercial)","360 x 26.8 deg / roof-mounted",10,6,"example_quick"},
@@ -156,26 +251,6 @@ const std::array<ExampleDefinition,27> & DrivingExamples() {
       "https://zenodo.org/records/14841855/files/",&mid360_driving,1,mid360_sensor,0,"example-mid360-aist-driving",
       "Driving SLAM Test","Road driving","CC BY 4.0",mid360_coverage,10,2772,"example_mid360_driving",
       true,nullptr,0,{},"Recorded sensor axes",false,{},nullptr,ExamplePreparation::LivoxSqlite},
-    {ExampleKind::Mid360CampusLong,"mid360-campus1-v1","MID-360 | Extended campus route",elevator_source,
-      elevator_url,&mid360_campus_long,1,mid360_sensor,0,"example-mid360-campus1","Elevator-LIO",
-      "Extended campus route",elevator_license,mid360_coverage,10,2808,"example_mid360_campus_long",
-      true,nullptr,0,elevator_mount,elevator_alignment,false,{},nullptr,ExamplePreparation::LivoxBag},
-    {ExampleKind::Mid360Dormitory,"mid360-dormitory1-v1","MID-360 | Dormitory elevator",elevator_source,
-      elevator_url,&mid360_dormitory,1,mid360_sensor,0,"example-mid360-dormitory1","Elevator-LIO",
-      "Dormitory elevator",elevator_license,mid360_coverage,10,989,"example_mid360_dormitory",
-      true,nullptr,0,elevator_mount,elevator_alignment,false,{},nullptr,ExamplePreparation::LivoxBag},
-    {ExampleKind::Mid360Campus,"mid360-campus3-v1","MID-360 | Campus elevator",elevator_source,
-      elevator_url,&mid360_campus,1,mid360_sensor,0,"example-mid360-campus3","Elevator-LIO",
-      "Campus elevator",elevator_license,mid360_coverage,10,1379,"example_mid360_campus",
-      true,nullptr,0,elevator_mount,elevator_alignment,false,{},nullptr,ExamplePreparation::LivoxBag},
-    {ExampleKind::Mid360Office,"mid360-office2-v1","MID-360 | Office elevator",elevator_source,
-      elevator_url,&mid360_office,1,mid360_sensor,0,"example-mid360-office2","Elevator-LIO",
-      "Office elevator",elevator_license,mid360_coverage,10,1095,"example_mid360_office",
-      true,nullptr,0,elevator_mount,elevator_alignment,false,{},nullptr,ExamplePreparation::LivoxBag},
-    {ExampleKind::Mid360Mall,"mid360-mall1-v1","MID-360 | Shopping mall elevator",elevator_source,
-      elevator_url,&mid360_mall,1,mid360_sensor,0,"example-mid360-mall1","Elevator-LIO",
-      "Shopping mall elevator",elevator_license,mid360_coverage,10,2066,"example_mid360_mall",
-      true,nullptr,0,elevator_mount,elevator_alignment,false,{},nullptr,ExamplePreparation::LivoxBag},
     {ExampleKind::GrandTourEth,"grandtour-eth-2-v1","GrandTour ETH-2 | Main building",grandtour_source,
       grandtour_url,grandtour_eth_files,std::size(grandtour_eth_files),"Hesai XT32",32,"example-grandtour-eth-2","GrandTour","ETH Zurich main building",
       grandtour_license,grandtour_coverage,10,4306,"example_grandtour_eth",
@@ -251,6 +326,14 @@ const std::array<ExampleDefinition,27> & DrivingExamples() {
       "CC BY-NC-SA 4.0 (non-commercial)","360 x 30 deg",9.54,std::size(lcas_scans),"example_lcas_people",
       true,lcas_scans,std::size(lcas_scans),{0.f,.72f,1.55f,.95f},"Local floor-plane leveling (estimated from the recording)",true},
   }};
+  static const auto examples=[] {
+    std::array<ExampleDefinition,base.size()+std::size(elevator_recordings)> combined{};
+    const auto after_quick_and_road=std::copy_n(base.begin(),2,combined.begin());
+    const auto after_elevators=std::transform(std::begin(elevator_recordings),std::end(elevator_recordings),
+      after_quick_and_road,ElevatorExample);
+    std::copy(base.begin()+2,base.end(),after_elevators);
+    return combined;
+  }();
   return examples;
 }
 
@@ -326,26 +409,9 @@ const ExampleRecordingInfo & ExampleRecordingDetails(ExampleKind kind) {
     "Industrial site, Switzerland",
     "SPX-1. ANYmal D walks around an outdoor industrial site with metal stairs and people.",
     "https://grand-tour.leggedrobotics.com/dataset",grandtour_scans,ExampleImuAvailability::Playback};
-  constexpr auto elevator_project="https://huggingface.co/datasets/xiaofan0100/Elevator-LIO-Dataset";
-  constexpr auto elevator_scans="Timestamped XYZI scans and synchronized MID-360 IMU";
   static constexpr ExampleRecordingInfo livox_driving{
     "Outdoor road", "AIST vehicle recording for LiDAR-IMU SLAM and odometry evaluation.",
-    "https://zenodo.org/records/14841855",elevator_scans,ExampleImuAvailability::Playback};
-  static constexpr ExampleRecordingInfo elevator_campus_long{
-    "Campus building", "Campus1. Extended multi-floor route through a campus building and a reflective elevator.",
-    elevator_project,elevator_scans,ExampleImuAvailability::Playback};
-  static constexpr ExampleRecordingInfo elevator_dormitory{
-    "Dormitory building","Dormitory1. Multi-floor route through a dormitory and elevator.",
-    elevator_project,elevator_scans,ExampleImuAvailability::Playback};
-  static constexpr ExampleRecordingInfo elevator_campus{
-    "Campus building","Campus3. Multi-floor route through a campus building and a reflective elevator.",
-    elevator_project,elevator_scans,ExampleImuAvailability::Playback};
-  static constexpr ExampleRecordingInfo elevator_office{
-    "Office building","Office2. Multi-floor office route recorded with a moving MID-360.",
-    elevator_project,elevator_scans,ExampleImuAvailability::Playback};
-  static constexpr ExampleRecordingInfo elevator_mall{
-    "Shopping mall","Mall1. Shopping mall route with elevator motion and strong reflections.",
-    elevator_project,elevator_scans,ExampleImuAvailability::Playback};
+    "https://zenodo.org/records/14841855","Timestamped XYZI scans, per-point timing, and synchronized MID-360 IMU",ExampleImuAvailability::Playback};
   switch (kind) {
     case ExampleKind::Quick: return preview;
     case ExampleKind::Movin: return movin;
@@ -369,12 +435,9 @@ const ExampleRecordingInfo & ExampleRecordingDetails(ExampleKind kind) {
     case ExampleKind::GrandTourAlbis: return grandtour_forest;
     case ExampleKind::GrandTourIndustrial: return grandtour_stairs;
     case ExampleKind::Mid360Driving: return livox_driving;
-    case ExampleKind::Mid360CampusLong: return elevator_campus_long;
-    case ExampleKind::Mid360Dormitory: return elevator_dormitory;
-    case ExampleKind::Mid360Campus: return elevator_campus;
-    case ExampleKind::Mid360Office: return elevator_office;
-    case ExampleKind::Mid360Mall: return elevator_mall;
+    default: break;
   }
+  for(const auto & recording:elevator_recordings) if(recording.kind==kind) return recording.details;
   throw std::invalid_argument("Unknown LiDAR example");
 }
 

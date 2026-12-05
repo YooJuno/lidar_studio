@@ -167,6 +167,7 @@ int main(int argc,char ** argv) {
     Check(short_drive.files==long_drive.files,"Recording lengths do not share a contiguous prefix");
     Check(DrivingExampleDirectory(ExampleKind::Quick)!=DrivingExampleDirectory(ExampleKind::Urban30) &&
       DrivingExampleDirectory(ExampleKind::Urban30)!=DrivingExampleDirectory(ExampleKind::Urban60),"Example caches overlap");
+    std::set<std::string> elevator_bags;
     for(const auto & example:DrivingExamples()) {
       const auto & recording=ExampleRecordingDetails(example.kind);
       Check(*recording.location && *recording.description &&
@@ -187,7 +188,9 @@ int main(int argc,char ** argv) {
       if(example.movin_clip) Check(contents.find("XYZ-only")!=std::string_view::npos,
         "MOVIN saved example details should describe its source XYZ-only point clouds");
       if(example.kind==ExampleKind::Quick) continue;
-      Check((example.channels>0 || example.movin_clip || example.IsPreparedRecording()) && example.frame_rate>0 && example.scan_count>0,
+      const bool livox_bag=example.preparation==ExamplePreparation::LivoxBag;
+      Check((example.channels>0 || example.movin_clip || example.IsPreparedRecording()) && example.frame_rate>0 &&
+        (example.scan_count>0 || (livox_bag && example.source_point_messages>0)),
         "Missing sensor or playback metadata");
       if(example.IsPreparedRecording()) {
         const bool grandtour=example.preparation==ExamplePreparation::GrandTour;
@@ -196,6 +199,8 @@ int main(int argc,char ** argv) {
           !example.movin_clip && fs::path(example.files[0].name).extension()==extension &&
           example.files[0].bytes>0 && std::strlen(example.files[0].sha256)==64,
           "Prepared example needs a pinned source recording");
+        if(livox_bag) Check(example.source_point_messages>=example.scan_count &&
+          elevator_bags.emplace(example.files[0].name).second,"Invalid or duplicate Elevator-LIO recording");
         if(grandtour)
           Check(std::string_view(example.files[1].name)=="adis-imu.tar" && example.files[1].bytes &&
             std::strlen(example.files[1].sha256)==64,"GrandTour needs the matching pinned IMU stream");
@@ -296,6 +301,8 @@ int main(int argc,char ** argv) {
     Check(active==4 && !parallel.Start(),"Connections were not bounded or duplicate job started");
     parallel.Cancel();Finish(parallel);Check(parallel.Progress().stage==ExampleStage::Canceled,"Parallel cancellation failed");
     Check(parallel.Progress().files==0 && parallel.Progress().total_files==300,"Canceled downloads published a scan");NoPartials(parallel.Directory());
+    Check(elevator_bags.size()==20 && elevator_bags.count("Campus2.bag") && elevator_bags.count("Campus4.bag"),
+      "The complete set of Elevator-LIO recordings is missing");
     // Isolate the app-owned cache APIs from the real user's downloaded examples.
     {
       const char * previous=std::getenv("XDG_DATA_HOME");const std::string original=previous ? previous : "";const bool had_original=previous!=nullptr;
@@ -315,6 +322,27 @@ int main(int argc,char ** argv) {
 #else
       setenv("XDG_DATA_HOME",data.u8string().c_str(),1);
 #endif
+      const auto & campus=DrivingExample(ExampleKind::Mid360Campus2);
+      const auto campus_root=DrivingExampleDirectory(campus.kind);
+      const auto campus_scans=campus_root/"scans";
+      fs::create_directories(campus_scans);
+      Check(!InspectExampleCache(campus.kind).scans_ready,"An empty Campus2 cache was marked ready");
+      const std::string stamp="1775061214300055";
+      const std::string digest(64,'a');
+      {std::ofstream scan(campus_scans/(stamp+".bin"),std::ios::binary);scan<<std::string(16,'\0');}
+      {std::ofstream timing(campus_scans/(stamp+kLivoxTimingExtension),std::ios::binary);timing<<std::string(14,'\0');}
+      {std::ofstream imu(campus_scans/kMid360ImuFile);imu<<"1775061214300055000\t0\t0\t9.81\t0\t0\t0\n";}
+      {std::ofstream imu_hash(campus_scans/"imu.sha256");imu_hash<<digest;}
+      const auto write_manifest=[&](std::size_t count) {
+        std::ofstream out(campus_scans/"scans.sha256");
+        out<<campus.files[0].sha256<<'\n'<<count<<'\n'<<stamp<<" 16 "<<digest<<'\n';
+      };
+      write_manifest(2);
+      Check(!InspectExampleCache(campus.kind).scans_ready,"A truncated prepared scan list was accepted");
+      write_manifest(1);
+      const auto campus_info=InspectExampleCache(campus.kind);
+      Check(campus_info.files==1 && campus_info.prepared_scan_count==1 && campus_info.point_timing_ready &&
+        PreparedExampleScans(campus,campus_root).size()==1,"Measured Campus2 scan count was lost on reopen");
       const auto short_cache=DrivingExampleDirectory(ExampleKind::Urban30),long_cache=DrivingExampleDirectory(ExampleKind::Urban60);
       fs::create_directories(short_cache);fs::create_directories(long_cache);
       const auto name=long_drive.files[0].name;{std::ofstream output(short_cache/name);output<<"shared scan";}

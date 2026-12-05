@@ -25,7 +25,10 @@ enum class ExampleKind {
   Quick,Urban30,Urban60,Velodyne30,Velodyne60,At12830,At12860,OusterOs0,OusterOs1,OusterOs2,
   LcasPeople,BoreasTraffic,BoreasPedestrians,BoreasWinter,UrbanRoadside,HeightFusionIntersection,HeightFusionRoad,Movin,
   GrandTourEth,GrandTourAlbis,GrandTourIndustrial,
-  Mid360Driving,Mid360CampusLong,Mid360Dormitory,Mid360Campus,Mid360Office,Mid360Mall
+  Mid360Driving,Mid360CampusLong,Mid360Dormitory,Mid360Campus,Mid360Office,Mid360Mall,
+  Mid360Campus2,Mid360Campus4,Mid360Dormitory2,Mid360Dormitory3,Mid360Dormitory4,Mid360Mall2,
+  Mid360Office1,Mid360Office3,Mid360Office4,Mid360Office5,Mid360Office6,Mid360Office7,
+  Mid360Office8,Mid360Office9,Mid360Office10
 };
 inline constexpr auto kMid360ImuFile="livox-imu.tsv";
 inline constexpr auto kLivoxTimingExtension=".livox";
@@ -56,6 +59,8 @@ struct ExampleDefinition {
   std::optional<float> default_ground_z{};
   const MovinExampleClip * movin_clip{nullptr};
   ExamplePreparation preparation{ExamplePreparation::None};
+  // For Livox bags whose grouped scan count is measured during preparation.
+  std::size_t source_point_messages{0};
   std::uint64_t TotalBytes() const;
   bool IsExampleVariant(const ExampleDefinition & other) const {return files==other.files;}
   bool IsPreparedRecording() const {return preparation!=ExamplePreparation::None;}
@@ -63,7 +68,7 @@ struct ExampleDefinition {
     return preparation==ExamplePreparation::LivoxBag || preparation==ExamplePreparation::LivoxSqlite;
   }
 };
-const std::array<ExampleDefinition,27> & DrivingExamples();
+const std::array<ExampleDefinition,42> & DrivingExamples();
 const ExampleDefinition & DrivingExample(ExampleKind kind);
 enum class ExampleImuAvailability { NotIncluded, RawPcapOnly, Playback };
 struct ExampleRecordingInfo {
@@ -89,6 +94,7 @@ struct ExampleCacheInfo {
   std::size_t files{0};
   std::uint64_t bytes{0};
   bool present{false},scans_ready{false},point_timing_ready{false};
+  std::size_t prepared_scan_count{0};
 };
 // Metadata only; full SHA-256 verification is performed before opening.
 ExampleCacheInfo InspectExampleCache(ExampleKind kind);
