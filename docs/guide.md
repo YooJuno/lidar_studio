@@ -322,6 +322,16 @@ ROI 목록의 **이름 우클릭 → Rename… → 이름 입력 → Enter/Save*
 
 NPY는 [NumPy 표준 형식](https://numpy.org/doc/2.0/reference/generated/numpy.lib.format.html), PCD는 [PCL v0.7 binary 형식](https://pointclouds.org/documentation/tutorials/pcd_file_format.html)을 사용합니다. 예를 들어 metadata.json의 samples에 있는 points 경로를 `np.load(path, allow_pickle=False)`로 읽을 수 있습니다. OpenPCDet 커스텀 학습에는 points 아래 NPY와 별도로 작성한 라벨을 연결하고, PCD 라벨링 도구에는 pointcloud 아래 파일을 가져갑니다. 선택한 학습 프레임워크의 클래스·박스 좌표 규칙에 맞춰 라벨을 변환해야 합니다.
 
+## 2D 점유 지도와 바닥 기준
+
+**Mapping → 2D occupancy**에서 **Ground reference**를 선택하고 **Build 2D map**을 누릅니다.
+
+- **Starting floor**는 시작 위치의 센서 높이에서 장착 높이를 빼 고정 바닥을 설정합니다. **Minimum / Maximum**으로 바닥 위 장애물 높이 범위를 지정합니다.
+- **Local ground**는 등록된 센서 위치 근처에서 실제로 관측한 바닥을 찾아 인접 구역에 연결합니다. 구역별 바닥에서 차체 하부 여유부터 차체 높이까지 장애물을 검사합니다. 바닥 근거가 부족한 곳은 회색으로 남고, 허용 경사나 단차를 넘는 곳은 점유로 표시됩니다.
+- **Robot profile**의 차체 크기, 여유 높이, 허용 경사·단차는 **Route clearance**와 공유합니다. **Apply robot footprint**는 차체 대각선 길이의 절반을 여유 기준으로 사용해 장애물과 미관측 구역 주변의 통과 가능 영역을 보수적으로 줄입니다.
+
+조건을 바꾸면 화면에 이전 결과와 적용된 바닥 기준이 표시됩니다. **Rebuild 2D map** 후 **Save PGM + YAML**로 흰색(자유)·검은색(점유)·회색(미관측) 지도를 저장합니다. **Local ground**는 단일 바닥층 기준이며 서로 다른 높이의 통행면이 겹치는 곳을 층별로 구분할 수 없습니다.
+
 ## 데이터셋 열람과 학습
 
 상단 **Dataset → Samples**에서 **Open samples**를 눌러 점군 파일이나 폴더를 선택합니다. **Scan Viewer** 버튼으로 기존 재생 상태와 시점을 유지한 채 돌아갑니다. 같은 입력란에 **파일 또는 폴더 경로**를 넣고 Enter/Open을 누릅니다. 파일이면 한 샘플, 폴더이면 내부 샘플 목록을 표시합니다. ROI 내보내기 폴더·그 안의 points 폴더·일반 NPY/PCD/XYZI BIN 폴더·coord.npy 샘플 폴더를 지원합니다. **Samples** 화면에서 **Open samples** 또는 Ctrl+O로 경로를 다시 선택합니다. **Browse…**의 **Choose folder… / Choose file…**에서 탐색기로 폴더나 파일을 고릅니다. **Data**의 Previous/Next, 목록, **←/→**로 하나씩 확인합니다. 폴더의 파일·샘플 폴더는 숫자 순서로 정렬하며, 프레임을 넘겨도 시점과 줌을 유지합니다. **Fit [F]**를 눌렀을 때만 현재 샘플에 화면을 맞춥니다. 경로를 다시 입력해 열면 외부에서 수정한 라벨도 다시 읽습니다.

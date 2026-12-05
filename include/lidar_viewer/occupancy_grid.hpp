@@ -6,10 +6,25 @@ namespace lidar_viewer::mapping
 {
 enum class Occupancy : std::uint8_t {Occupied = 0, Unknown = 205, Free = 254};
 
+struct GridTerrainOptions
+{
+  float max_slope_deg{20.f};
+  float max_step_m{.15f};
+  float footprint_radius_m{};
+
+  bool operator==(const GridTerrainOptions & other) const
+  {
+    return max_slope_deg == other.max_slope_deg && max_step_m == other.max_step_m &&
+      footprint_radius_m == other.footprint_radius_m;
+  }
+};
+
 struct GridOptions
 {
   ObstacleLayer heights;
   float resolution_m{.10f};
+  // No terrain settings selects the original constant-height projection.
+  std::optional<GridTerrainOptions> terrain;
 };
 
 struct OccupancyGrid
@@ -20,9 +35,10 @@ struct OccupancyGrid
   std::size_t unreadable_scans{};
   // Image order, with the northernmost row first.
   std::vector<Occupancy> cells;
+  std::optional<GridTerrainOptions> terrain;
 };
 
-// Raycast registered returns through the obstacle height band above the initial floor.
+// With local terrain enabled, project rays through the obstacle band above measured ground.
 std::optional<OccupancyGrid> BuildOccupancyGrid(const std::vector<FrameHandle> & frames,
   std::size_t first_frame, const MethodResult & map, const GridOptions & options, Progress & progress);
 

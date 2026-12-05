@@ -494,6 +494,7 @@ struct MappingWorkspace::Impl
   MapView route_view;
   MapView grid_view;
   float grid_resolution_m{kDefaultGridResolutionM};
+  bool grid_local_ground{false}, grid_robot_footprint{true};
   GLuint grid_texture{};
   std::shared_ptr<const m::OccupancyGrid> grid;
   m::GridOptions built_grid_options;
@@ -740,21 +741,33 @@ struct MappingWorkspace::Impl
     });
   }
 
-  bool GridMatchesSettings() const
+  m::GridOptions GridSettings() const
   {
-    const auto & heights = built_grid_options.heights;
-    return grid && built_grid_options.resolution_m == grid_resolution_m &&
-      heights.mount_height_m == obstacle_layer.mount_height_m &&
-      heights.range.minimum_m == obstacle_layer.range.minimum_m &&
-      heights.range.maximum_m == obstacle_layer.range.maximum_m;
+    m::GridOptions options{obstacle_layer,grid_resolution_m,std::nullopt};
+    if (grid_local_ground) {
+      options.heights.mount_height_m = route_mount_m;
+      options.heights.range = {robot.clearance_m,robot.height_m};
+      options.terrain = m::GridTerrainOptions{robot.max_slope_deg,robot.max_step_m,
+        grid_robot_footprint ? .5f*std::hypot(robot.length_m,robot.width_m) : 0.f};
+    }
+    return options;
   }
 
-  void StartGrid()
+  bool GridMatchesSettings(const m::GridOptions & current) const
   {
-    const m::GridOptions options{obstacle_layer,grid_resolution_m};
+    const auto & heights = built_grid_options.heights;
+    return grid && built_grid_options.resolution_m == current.resolution_m &&
+      heights.mount_height_m == current.heights.mount_height_m &&
+      heights.range.minimum_m == current.heights.range.minimum_m &&
+      heights.range.maximum_m == current.heights.range.maximum_m &&
+      built_grid_options.terrain == current.terrain;
+  }
+
+  void StartGrid(const m::GridOptions & options)
+  {
     const auto map = ShareDisplayed();
     progress = std::make_shared<m::Progress>();
-    job_total = map->scans.size();
+    job_total = map->scans.size()*(options.terrain ? 2 : 1);
     error.clear();
     message.clear();
     grid_job = worker.Submit([recording = recording, map, options, progress = progress]() -> std::optional<GridBuild> {
@@ -978,28 +991,61 @@ struct MappingWorkspace::Impl
     };
     number("Cell size (m)","##GridResolution",grid_resolution_m,.05f,.50f,.01f);
     ImGui::SetItemTooltip("Smaller cells show more detail. Larger cells cover longer routes with fewer cells.");
-    bool changed = number("LiDAR mount height (m)","##GridMount",obstacle_layer.mount_height_m,0.f,20.f,.05f);
-    ImGui::SetItemTooltip("Vertical distance from the LiDAR to the floor at the start of the run.");
-    ImGui::Spacing();
-    ImGui::TextUnformatted("Above starting floor (m)");
-    ImGui::SetItemTooltip("Only obstacle hits within this height range are counted.");
-    auto & range = obstacle_layer.range;
-    if (ImGui::BeginTable("##Grid heights",2,ImGuiTableFlags_SizingStretchSame |
-      ImGuiTableFlags_NoPadOuterX)) {
-      ImGui::TableNextColumn();
-      changed |= number("Minimum","##GridMin",range.minimum_m,0.f,range.maximum_m);
-      ImGui::TableNextColumn();
-      changed |= number("Maximum","##GridMax",range.maximum_m,range.minimum_m,50.f);
-      ImGui::EndTable();
+    ImGui::TextUnformatted("Ground reference");
+    ImGui::SetNextItemWidth(-1);
+    int reference = grid_local_ground ? 1 : 0;
+    if (ImGui::Combo("##GridGround",&reference,"Starting floor\0Local ground\0")) grid_local_ground = reference == 1;
+    Trace("ground_reference");
+    ImGui::SetItemTooltip("Local ground uses measured surface height near the recorded route. Unsupported areas stay unknown.");
+    bool robot_changed = false, height_changed = false;
+    if (grid_local_ground) {
+      robot_changed = number("LiDAR mount height (m)","##TerrainMount",route_mount_m,0.f,20.f,.05f);
+      ImGui::SetItemTooltip("Sensor height used to seed the measured ground surface.");
+      ImGui::Checkbox("Apply robot footprint",&grid_robot_footprint);
+      ImGui::SetItemTooltip("Add a conservative margin around obstacles. Unobserved footprint cells limit free space.");
+      if (ImGui::CollapsingHeader("Robot profile")) {
+        robot_changed |= number("Length (m)","##TerrainLength",robot.length_m,.4f,8.f);
+        robot_changed |= number("Width (m)","##TerrainWidth",robot.width_m,.4f,5.f);
+        robot_changed |= number("Height (m)","##TerrainHeight",robot.height_m,.2f,5.f);
+        robot.clearance_m = std::min(robot.clearance_m,robot.height_m-.02f);
+        robot_changed |= number("Chassis clearance (m)","##TerrainClearance",robot.clearance_m,0.f,robot.height_m-.02f);
+        robot_changed |= number("Maximum slope (deg)","##TerrainSlope",robot.max_slope_deg,0.f,50.f);
+        robot_changed |= number("Maximum step (m)","##TerrainStep",robot.max_step_m,0.f,1.f);
+      }
+    } else {
+      height_changed = number("LiDAR mount height (m)","##GridMount",obstacle_layer.mount_height_m,0.f,20.f,.05f);
+      ImGui::SetItemTooltip("Vertical distance from the LiDAR to the floor at the start of the run.");
+      ImGui::TextUnformatted("Above starting floor (m)");
+      auto & range = obstacle_layer.range;
+      if (ImGui::BeginTable("##Grid heights",2,ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
+        ImGui::TableNextColumn();
+        height_changed |= number("Minimum","##GridMin",range.minimum_m,0.f,range.maximum_m);
+        ImGui::TableNextColumn();
+        height_changed |= number("Maximum","##GridMax",range.maximum_m,range.minimum_m,50.f);
+        ImGui::EndTable();
+      }
     }
     if (ImGui::SmallButton("Restore defaults")) {
       grid_resolution_m = kDefaultGridResolutionM;
-      obstacle_layer.mount_height_m = recording->ground.mount_height_m;
-      obstacle_layer.range = recording->ground.height;
-      changed = true;
+      if (grid_local_ground) {
+        const t::Robot defaults;
+        robot.length_m = defaults.length_m;
+        robot.width_m = defaults.width_m;
+        robot.height_m = defaults.height_m;
+        robot.clearance_m = defaults.clearance_m;
+        robot.max_slope_deg = defaults.max_slope_deg;
+        robot.max_step_m = defaults.max_step_m;
+        route_mount_m = recording->ground.mount_height_m;
+        grid_robot_footprint = true;
+        robot_changed = true;
+      } else {
+        obstacle_layer.mount_height_m = recording->ground.mount_height_m;
+        obstacle_layer.range = recording->ground.height;
+        height_changed = true;
+      }
     }
-    ImGui::SetItemTooltip("Restore the recording's height settings and a 0.10 m cell size.");
-    if (changed) obstacle_source = nullptr;
+    if (height_changed) obstacle_source = nullptr;
+    if (robot_changed) ClearRoute();
     if (Correction() && ImGui::Checkbox("Use corrected trajectory",&show_corrected)) {
       grid.reset();
       ClearRoute();
@@ -1292,8 +1338,9 @@ struct MappingWorkspace::Impl
 
   void GridResults(float scale)
   {
-    const bool up_to_date = GridMatchesSettings();
-    const auto & range = obstacle_layer.range;
+    const auto settings = GridSettings();
+    const bool up_to_date = GridMatchesSettings(settings);
+    const auto & range = settings.heights.range;
     const bool valid_range = range.minimum_m < range.maximum_m;
     const char * build_label = grid_job.valid() ? "Building map..." : grid ? "Rebuild 2D map" : "Build 2D map";
     const char * save_label = saving_grid ? "Saving..." : "Save PGM + YAML";
@@ -1302,7 +1349,7 @@ struct MappingWorkspace::Impl
     const bool actions_fit = build_width + save_width + ImGui::GetStyle().ItemSpacing.x <= ImGui::GetContentRegionAvail().x;
     ImGui::BeginDisabled(Busy() || !valid_range);
     if (!up_to_date) ImGui::PushStyleColor(ImGuiCol_Button,ui::SelectionColor());
-    if (ActionButton("##BuildOccupancyMap",UiIcon::Play,build_label,{build_width,32*scale},scale)) StartGrid();
+    if (ActionButton("##BuildOccupancyMap",UiIcon::Play,build_label,{build_width,32*scale},scale)) StartGrid(settings);
     if (!up_to_date) ImGui::PopStyleColor();
     Trace("build_grid");
     ImGui::EndDisabled();
@@ -1318,7 +1365,11 @@ struct MappingWorkspace::Impl
     if (grid_job.valid()) {
       const auto done = progress->completed.load();
       ImGui::ProgressBar(job_total ? static_cast<float>(done) / job_total : 0.f, {-1, 0});
-      ImGui::TextDisabled("Projected %zu / %zu scans",done,job_total);
+      const auto scans = Displayed().scans.size();
+      if (settings.terrain && done < scans) ImGui::TextDisabled("Measuring ground %zu / %zu scans",done,scans);
+      else if (settings.terrain && done == scans) ImGui::TextDisabled("Finding connected ground...");
+      else if (settings.terrain) ImGui::TextDisabled("Projected %zu / %zu scans",done-scans,scans);
+      else ImGui::TextDisabled("Projected %zu / %zu scans",done,job_total);
       ImGui::SameLine();
       ImGui::BeginDisabled(progress->cancel.load());
       if (ImGui::SmallButton(progress->cancel.load() ? "Cancelling..." : "Cancel")) progress->cancel.store(true);
@@ -1349,6 +1400,8 @@ struct MappingWorkspace::Impl
     if (!grid) return;
 
     ImGui::Spacing();
+    ImGui::TextDisabled("%s",grid->terrain ?
+      (grid->terrain->footprint_radius_m > 0 ? "Local ground with robot footprint" : "Local ground") : "Starting floor");
     if (ImGui::Button("-##GridZoomOut",{28*scale,0})) Zoom(grid_view,-1);
     ImGui::SetItemTooltip("Zoom out");
     ImGui::SameLine();

@@ -43,6 +43,14 @@ FrameHandle WriteScan(const fs::path & path, const std::vector<KittiPoint> & wor
   return handle;
 }
 
+m::Occupancy GridCell(const m::OccupancyGrid & image, double x, double y)
+{
+  const auto ix = static_cast<int>(std::floor((x-image.origin_x_m)/image.resolution_m));
+  const auto iy = static_cast<int>(std::floor((y-image.origin_y_m)/image.resolution_m));
+  if (ix < 0 || ix >= image.width || iy < 0 || iy >= image.height) return m::Occupancy::Unknown;
+  return image.cells.at(static_cast<std::size_t>(image.height-1-iy)*image.width+ix);
+}
+
 void CheckOccupancyGrid(const fs::path & directory)
 {
   const std::vector<FrameHandle> frames{
@@ -62,12 +70,7 @@ void CheckOccupancyGrid(const fs::path & directory)
   m::Progress progress;
   const auto grid = m::BuildOccupancyGrid(frames,10,map,settings,progress);
   Require(grid && progress.completed.load() == frames.size(), "Incomplete occupancy grid");
-  const auto cell = [](const m::OccupancyGrid & image, double x, double y) {
-    const auto ix = static_cast<int>(std::floor((x-image.origin_x_m)/image.resolution_m));
-    const auto iy = static_cast<int>(std::floor((y-image.origin_y_m)/image.resolution_m));
-    if (ix < 0 || ix >= image.width || iy < 0 || iy >= image.height) return m::Occupancy::Unknown;
-    return image.cells.at(static_cast<std::size_t>(image.height-1-iy)*image.width+ix);
-  };
+  const auto cell = GridCell;
   Require(cell(*grid,1.05,.02) == m::Occupancy::Free && cell(*grid,2.24,.02) == m::Occupancy::Occupied,
     "Ray did not clear the cells up to its obstacle");
   Require(cell(*grid,2.37,.02) == m::Occupancy::Unknown && cell(*grid,1.05,.52) == m::Occupancy::Unknown,
@@ -101,6 +104,98 @@ void CheckOccupancyGrid(const fs::path & directory)
   Require(fs::is_regular_file(exported/"map.yaml"), "Missing grid metadata");
   progress.cancel.store(true);
   Require(!m::BuildOccupancyGrid(repeated_frames,10,map,settings,progress), "Cancelled grid generation returned a result");
+}
+
+void CheckLocalGroundGrid(const fs::path & directory)
+{
+  const auto ground = [](float x) {return .22f*std::clamp(x-.6f,0.f,3.f)+(x >= 4.4f ? .28f : 0.f);};
+  std::vector<KittiPoint> points;
+  for (int ix=-30; ix<108; ++ix) {
+    for (int iy=-39; iy<=39; ++iy) {
+      const float x = .07f*ix+.013f, y = .07f*iy+.021f;
+      if (x > 1.4f && x < 3.4f && y > .85f && y < 2.3f) continue;
+      points.push_back({x,y,ground(x),1});
+    }
+  }
+  // A low obstacle and a high overhang above measured ground on the ramp.
+  for (int i=0; i<26; ++i) {
+    const float x = 2.82f+.002f*i, y = -.81f+.003f*i;
+    points.push_back({x,y,ground(x)+.55f,1});
+    points.push_back({x,y-.8f,ground(x)+1.6f,1});
+  }
+  std::vector<FrameHandle> frames;
+  m::MethodResult map{m::Method::Icp,{},{}};
+  for (const float x : {-1.2f,-.48f,.42f,1.32f,2.4f,3.32f,4.03f,5.2f,6.55f}) {
+    const Vec3 pose{x,-.30f,ground(x)+.80f};
+    auto scan = points;
+    for (auto & point : scan) {
+      point.x -= pose.x;
+      point.y -= pose.y;
+      point.z -= pose.z;
+    }
+    m::ScanResult estimate;
+    estimate.frame = frames.size();
+    estimate.pose = m::Pose{pose};
+    frames.push_back(WriteScan(directory/("terrain-"+std::to_string(estimate.frame)+".bin"),scan,0,0));
+    map.scans.push_back(estimate);
+  }
+  m::Progress progress;
+  m::GridOptions options{{{.10f,1.f},.80f,{0,0,1}},.10f};
+  const auto flat = m::BuildOccupancyGrid(frames,0,map,options,progress);
+  options.terrain = m::GridTerrainOptions{};
+  const auto local = m::BuildOccupancyGrid(frames,0,map,options,progress);
+  Require(flat && local && progress.completed.load() == 2*frames.size(),"Local grid did not finish both passes");
+  Require(GridCell(*local,-.45,.10) == m::Occupancy::Free, "Measured level floor was not clear");
+  Require(GridCell(*flat,2.06,.11) == m::Occupancy::Occupied &&
+    GridCell(*local,2.06,.11) == m::Occupancy::Free,"The local floor did not clear the allowed ramp");
+  Require(GridCell(*local,4.42,.16) == m::Occupancy::Occupied,"Observed step exceeded the robot limit but was not blocked");
+  Require(GridCell(*local,2.35,1.5) == m::Occupancy::Unknown,"A gap in ground observations was cleared");
+  Require(GridCell(*local,2.86,-.77) == m::Occupancy::Occupied &&
+    GridCell(*local,2.86,-1.57) != m::Occupancy::Occupied,"Local obstacle height did not distinguish a low obstacle from an overhang");
+  options.terrain->max_slope_deg = 5.f;
+  const auto steep = m::BuildOccupancyGrid(frames,0,map,options,progress);
+  Require(steep && GridCell(*steep,2.06,.11) == m::Occupancy::Occupied,"Sustained slope did not respect the robot limit");
+  options.resolution_m = .50f;
+  options.terrain->max_slope_deg = 50.f;
+  const auto coarse = m::BuildOccupancyGrid(frames,0,map,options,progress);
+  Require(coarse && GridCell(*coarse,4.42,.16) == m::Occupancy::Occupied,
+    "Permissive slope settings on a coarse grid hid a step above the robot limit");
+  options.resolution_m = .10f;
+  options.terrain->max_slope_deg = 20.f;
+  options.terrain->footprint_radius_m = .30f;
+  const auto body = m::BuildOccupancyGrid(frames,0,map,options,progress);
+  Require(body && GridCell(*local,2.63,-.77) == m::Occupancy::Free &&
+    GridCell(*body,2.63,-.77) == m::Occupancy::Occupied &&
+    GridCell(*body,2.35,1.5) == m::Occupancy::Unknown,"Footprint did not preserve unknowns and block body collisions");
+  const auto output = m::ExportOccupancyGrid(*body,directory);
+  std::ifstream yaml(output/"map.yaml");
+  const std::string description((std::istreambuf_iterator<char>(yaml)),{});
+  Require(description.find("# ground_reference: local") != std::string::npos &&
+    description.find("# footprint_margin_m: ") != std::string::npos,"Export lost the terrain mode");
+
+  progress.cancel.store(true);
+  Require(!m::BuildOccupancyGrid(frames,0,map,options,progress),"Cancelled terrain build returned a result");
+}
+
+void CheckTerrainSensorBlindArea(const fs::path & directory)
+{
+  std::vector<KittiPoint> points;
+  for (int y=-60; y<=60; ++y) {
+    for (int x=-60; x<=60; ++x) {
+      const float xx = .08f*x+.01f, yy = .08f*y+.015f;
+      if (std::hypot(xx,yy) >= 2.9f) points.push_back({xx,yy,-2.04f,1});
+    }
+  }
+  const std::vector<FrameHandle> frames{WriteScan(directory/"terrain-blind-area.bin",points,0,0)};
+  m::ScanResult scan;
+  scan.pose = m::Pose{{0,0,2.04f}};
+  const m::MethodResult map{m::Method::Icp,{scan},{}};
+  const m::GridOptions options{{{.10f,1.f},2.04f,{0,0,1}},.10f,m::GridTerrainOptions{}};
+  m::Progress progress;
+  const auto grid = m::BuildOccupancyGrid(frames,0,map,options,progress);
+  Require(grid && GridCell(*grid,3.35,.06) == m::Occupancy::Free &&
+    GridCell(*grid,1.05,.06) == m::Occupancy::Unknown,
+    "A tall mount should seed ground beyond the sensor blind area without clearing it");
 }
 
 void CheckTraversability(const fs::path & directory)
@@ -315,6 +410,8 @@ int main()
 
     CheckTraversability(fixture.directory);
     CheckOccupancyGrid(fixture.directory);
+    CheckLocalGroundGrid(fixture.directory);
+    CheckTerrainSensorBlindArea(fixture.directory);
 
     progress.cancel.store(true);
     Require(!m::PreviewLoop(frames, 10, opts, drifted, loop_options, progress), "Cancelled loop returned a preview");
