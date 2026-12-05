@@ -103,7 +103,7 @@ if(TARGET lidar_viewer_mapping)
   target_link_libraries(lidar_studio_kinematic_core PUBLIC lidar_studio_kiss_core)
   configure_file("${kinematic_icp_SOURCE_DIR}/LICENSE" "${CMAKE_CURRENT_BINARY_DIR}/licenses/Kinematic-ICP-MIT.txt" COPYONLY)
 
-  find_package(Ceres 2.1 QUIET CONFIG)
+  find_package(Ceres 2.0 QUIET CONFIG)
   if(TARGET Ceres::ceres)
     find_package(nanoflann 1.5.5 QUIET CONFIG)
     if(NOT TARGET nanoflann::nanoflann)
@@ -141,10 +141,24 @@ if(TARGET lidar_viewer_mapping)
     file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/loam_geometry.cpp"
       CONTENT "#include <cassert>
 ${studio_loam_geometry}" @ONLY)
+    # LOAM stores quaternions in Eigen's XYZW order. Ceres 2.0 (Ubuntu 22.04)
+    # provides the matching local parameterization under the older API.
+    if(Ceres_VERSION VERSION_LESS 2.1)
+      set(loam_quaternion_constraint EigenQuaternionParameterization)
+    else()
+      set(loam_quaternion_constraint EigenQuaternionManifold)
+    endif()
+    file(READ "${loam_source}/include/loam/registration-inl.h" studio_loam_registration)
+    string(REPLACE "ceres::QuaternionManifold()" "ceres::${loam_quaternion_constraint}()"
+      studio_loam_registration "${studio_loam_registration}")
+    string(REPLACE ", new ceres::EuclideanManifold<3>()" "" studio_loam_registration "${studio_loam_registration}")
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/loam_include/loam/registration-inl.h"
+      CONTENT "${studio_loam_registration}" @ONLY)
     add_library(lidar_studio_loam_core STATIC
       "${loam_source}/src/features.cpp" "${CMAKE_CURRENT_BINARY_DIR}/loam_geometry.cpp"
       "${loam_source}/src/kdtree.cpp" "${loam_source}/src/registration.cpp")
-    target_include_directories(lidar_studio_loam_core SYSTEM PUBLIC "${loam_source}/include")
+    target_include_directories(lidar_studio_loam_core SYSTEM PUBLIC
+      "${CMAKE_CURRENT_BINARY_DIR}/loam_include" "${loam_source}/include")
     target_link_libraries(lidar_studio_loam_core PUBLIC Eigen3::Eigen Ceres::ceres nanoflann::nanoflann)
     configure_file("${studio_loam_SOURCE_DIR}/LICENSE" "${CMAKE_CURRENT_BINARY_DIR}/licenses/LOAM-MIT.txt" COPYONLY)
   endif()

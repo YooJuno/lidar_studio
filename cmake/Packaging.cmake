@@ -154,6 +154,17 @@ if(APPLE)
   foreach(prefix IN LISTS CMAKE_PREFIX_PATH)
     list(APPEND lidar_fixup_dirs "${prefix}/lib")
   endforeach()
+  if(TARGET lidar_studio_loam_core)
+    # Homebrew Ceres can pull in GCC's Fortran runtime through OpenBLAS.
+    # Its sibling dylibs live outside the prefix's top-level lib directory.
+    foreach(prefix IN ITEMS ${CMAKE_PREFIX_PATH} /opt/homebrew /usr/local)
+      set(lidar_gcc_runtime_dir "${prefix}/opt/gcc/lib/gcc/current")
+      if(IS_DIRECTORY "${lidar_gcc_runtime_dir}")
+        list(APPEND lidar_fixup_dirs "${lidar_gcc_runtime_dir}")
+      endif()
+    endforeach()
+    list(REMOVE_DUPLICATES lidar_fixup_dirs)
+  endif()
   install(CODE "set(lidar_fixup_dirs \"${lidar_fixup_dirs}\")")
   install(CODE "set(lidar_sign_python \"${Python3_EXECUTABLE}\")\nset(lidar_sign_script \"${CMAKE_CURRENT_SOURCE_DIR}/tools/sign_macos_bundle.py\")")
   install(CODE [[

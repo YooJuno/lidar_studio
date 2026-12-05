@@ -251,7 +251,7 @@ source /opt/ros/jazzy/setup.bash
 
 **Continuous-time ICP**는 스캔 시작·끝의 자세를 함께 맞추는 LiDAR Studio 구현. **LOAM features**는 스캔 라인에서 모서리와 평면 특징을 추출해 정합. **Kinematic-ICP**는 평면을 주행하는 바퀴 로봇의 이동 제약과 휠 오도메트리를 사용.
 
-**Kinematic-ICP → Open wheel poses CSV**에서 CSV를 연 다음 **LiDAR to robot calibration**에 라이다 원점의 베이스 기준 XYZ와 roll/pitch/yaw 입력. CSV 헤더는 `timestamp_ns,x_m,y_m,yaw_deg` 또는 `scan,x_m,y_m,yaw_deg`. 시각은 LiDAR와 같은 시계의 나노초, 스캔 번호는 전체 녹화의 1번부터 시작. 시각 기반 입력은 두 휠 포즈 간격이 200 ms 이내일 때 보간. **LOAM features**를 소스 빌드에 포함하려면 Ceres 2.1 이상 필요.
+**Kinematic-ICP → Open wheel poses CSV**에서 CSV를 연 다음 **LiDAR to robot calibration**에 라이다 원점의 베이스 기준 XYZ와 roll/pitch/yaw 입력. CSV 헤더는 `timestamp_ns,x_m,y_m,yaw_deg` 또는 `scan,x_m,y_m,yaw_deg`. 시각은 LiDAR와 같은 시계의 나노초, 스캔 번호는 전체 녹화의 1번부터 시작. 시각 기반 입력은 두 휠 포즈 간격이 200 ms 이내일 때 보간. **LOAM features**를 소스 빌드에 포함하려면 Ceres 2.0 이상 필요.
 
 ## Controls
 
