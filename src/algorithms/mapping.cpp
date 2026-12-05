@@ -1,4 +1,5 @@
 #include "lidar_viewer/mapping.hpp"
+#include "lidar_viewer/background_worker.hpp"
 
 #include <Eigen/Geometry>
 #include <pcl/filters/voxel_grid.h>
@@ -508,18 +509,43 @@ void FuseTrajectoryMap(MethodResult & estimate, const std::vector<FrameHandle> &
   estimate.map.clear();
   estimate.map_limit_reached=false;
   std::unordered_set<Voxel,VoxelHash> voxels;
-  for (std::size_t i=0; i<frames.size(); ++i) {
-    if (progress.cancel.load()) return;
-    auto & row=estimate.scans[i];
-    if (row.pose) {
-      const Transform pose=*align*FromPose(*row.pose);
-      row.pose=ToPose(pose);
-      const auto scan=ReadScan(frames[i],options);
-      Cloud positioned;
-      pcl::transformPointCloud(*scan,positioned,pose);
-      AddToMap(estimate,voxels,positioned,options.voxel_m);
+  constexpr std::size_t batch_size=24;
+  const auto read_batch=[&](std::size_t begin) {
+    std::array<Cloud::Ptr,batch_size> scans{};
+    const auto count=std::min(batch_size,frames.size()-begin);
+    for (std::size_t j=0;j<count && !progress.cancel.load();++j) {
+      const auto i=begin+j;
+      if (estimate.scans[i].pose) scans[j]=ReadScan(frames[i],options);
     }
-    ++progress.completed;
+    return scans;
+  };
+  // Prepare a bounded batch ahead of the merger. The merger still visits
+  // frames and points in order, so the first sample in each voxel is stable.
+  std::optional<BackgroundWorker> prefetch;
+  if (frames.size()>batch_size && std::thread::hardware_concurrency()>1) {
+    try {prefetch.emplace();}
+    catch (const std::system_error &) {} // Fall back to preparing each batch in place.
+  }
+  auto scans=read_batch(0);
+  Cloud positioned;
+  for (std::size_t begin=0;begin<frames.size();begin+=batch_size) {
+    if (progress.cancel.load()) return;
+    const auto count=std::min(batch_size,frames.size()-begin);
+    const auto next=begin+count;
+    std::future<decltype(scans)> pending;
+    if (prefetch && next<frames.size()) pending=prefetch->Submit([&,next]{return read_batch(next);});
+    for (std::size_t j=0;j<count;++j) {
+      if (progress.cancel.load()) return;
+      if (scans[j]) {
+        auto & row=estimate.scans[begin+j];
+        const Transform pose=*align*FromPose(*row.pose);
+        row.pose=ToPose(pose);
+        pcl::transformPointCloud(*scans[j],positioned,pose);
+        AddToMap(estimate,voxels,positioned,options.voxel_m);
+      }
+      ++progress.completed;
+    }
+    if (next<frames.size()) scans=pending.valid() ? pending.get() : read_batch(next);
   }
 }
 

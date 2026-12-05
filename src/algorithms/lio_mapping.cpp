@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <future>
 #include <iomanip>
 #include <locale>
 #include <sstream>
@@ -80,13 +81,33 @@ MethodResult ReadLioResult(const fs::path & trajectory, Method method,
 }
 
 std::optional<MethodResult> RunLio(Method method, const std::vector<FrameHandle> & frames,
-  std::size_t first_frame, const LioInput & lio, const ReplayFiles & files, Progress & progress)
+  std::size_t first_frame, const LioInput & lio, const Progress & progress)
 {
-  const auto trajectory=files.root/"trajectory.txt";
   const bool rko=method==Method::RkoLio;
   const auto & worker=rko ? lio.rko_worker : lio.worker;
+  if (worker.empty() || lio.before_range>lio.scan_paths.size() ||
+      lio.scan_paths.size()-lio.before_range!=frames.size() || !HasLioPointTiming(frames.front()) ||
+      (!rko && frames.front().motion_profile!=MotionProfile::Mid360Indoor))
+    throw std::runtime_error("This method requires its engine and a supported timed LiDAR + IMU recording");
+  const auto origin=lio.scan_paths.front().parent_path();
+  if (std::any_of(lio.scan_paths.begin(),lio.scan_paths.end(),[&](const fs::path & path) {
+        return !path.is_absolute() || path.parent_path()!=origin;
+      })) throw std::runtime_error("LIO requires scans from one calibrated recording");
+
+  const ReplayFiles files;
+  const auto input=files.root/"input.txt";
+  const auto trajectory=files.root/"trajectory.txt";
   const auto log=files.root/"worker.log";
-  fs::remove(trajectory);
+  std::ofstream request(input);
+  request<<kProtocol<<'\n'<<std::quoted((origin/kMid360ImuFile).u8string())<<'\n';
+  for (const auto & path:lio.scan_paths) {
+    if (progress.cancel.load()) return std::nullopt;
+    request<<std::quoted(path.u8string())<<'\n';
+  }
+  request.close();
+  if (!request) throw std::runtime_error("Cannot save LIO replay request");
+  if (progress.cancel.load()) return std::nullopt;
+
   TrainingJob replay;
   try {
     std::vector<std::string> args{worker.u8string()};
@@ -96,19 +117,17 @@ std::optional<MethodResult> RunLio(Method method, const std::vector<FrameHandle>
       args.push_back(method==Method::Lio ? "lio" : "elevator");
       args.push_back((worker.parent_path()/"lio-config").u8string());
     }
-    args.push_back((files.root/"input.txt").u8string());
+    args.push_back(input.u8string());
     args.push_back(trajectory.u8string());
     replay.StartCommand(args,log);
   } catch (const std::runtime_error &) {
     throw std::runtime_error("Cannot launch the LIO engine");
   }
-  progress.awaiting_lio.store(true);
   while (replay.Running()) {
     if (progress.cancel.load()) replay.Cancel();
     replay.Poll();
     if (replay.Running()) std::this_thread::sleep_for(std::chrono::milliseconds(25));
   }
-  progress.awaiting_lio.store(false);
   if (progress.cancel.load()) return std::nullopt;
   if (replay.ExitCode().value_or(1)!=0) {
     auto detail=replay.LogTail(1024);
@@ -159,7 +178,21 @@ Result RunComparison(const std::vector<FrameHandle> & frames, std::size_t first_
     if (!result.odometry_error.empty()) result.odometry_error+='\n';
     result.odometry_error+=std::string(MethodName(method))+" — "+e.what();
   };
-  std::optional<ReplayFiles> files;
+  std::future<std::optional<MethodResult>> rko_replay;
+  const auto rko=std::find(methods.begin(),methods.end(),Method::RkoLio);
+  const auto can_overlap=[](Method method) {return IsNativeOdometry(method) || IsLio(method);};
+  // Let RKO replay while the earlier methods work. Export and alignment still
+  // follow the user's method order and each replay owns its scratch directory.
+  if (rko!=methods.end() && std::any_of(methods.begin(),rko,can_overlap) &&
+      !progress.cancel.load() && std::thread::hardware_concurrency()>=4) {
+    try {
+      rko_replay=std::async(std::launch::async,[&] {
+        return RunLio(Method::RkoLio,frames,first_frame,lio,progress);
+      });
+    } catch (const std::system_error &) {
+      // If a worker thread is unavailable, replay in the normal order.
+    }
+  }
   for (auto method:methods) {
     if (progress.cancel.load()) break;
     if (!IsLio(method) && !IsNativeOdometry(method)) continue;
@@ -177,31 +210,10 @@ Result RunComparison(const std::vector<FrameHandle> & frames, std::size_t first_
         }
         progress.active_odometry.store(-1);
       } else {
-        const auto & worker=method==Method::RkoLio ? lio.rko_worker : lio.worker;
-        if (worker.empty() || lio.before_range>lio.scan_paths.size() ||
-            lio.scan_paths.size()-lio.before_range!=frames.size() || !HasLioPointTiming(frames.front()) ||
-            (method!=Method::RkoLio && frames.front().motion_profile!=MotionProfile::Mid360Indoor))
-          throw std::runtime_error("This method requires its engine and a supported timed LiDAR + IMU recording");
-        if (!files) {
-          const auto origin=lio.scan_paths.front().parent_path();
-          if (std::any_of(lio.scan_paths.begin(),lio.scan_paths.end(),[&](const fs::path & path) {
-                return !path.is_absolute() || path.parent_path()!=origin;
-              })) throw std::runtime_error("LIO requires scans from one calibrated recording");
-          files.emplace();
-          std::ofstream request(files->root/"input.txt");
-          request<<kProtocol<<'\n'<<std::quoted((origin/kMid360ImuFile).u8string())<<'\n';
-          for (const auto & path:lio.scan_paths) {
-            if (progress.cancel.load()) break;
-            request<<std::quoted(path.u8string())<<'\n';
-          }
-          request.close();
-          if (!request) {
-            files.reset();
-            throw std::runtime_error("Cannot save LIO replay request");
-          }
-        }
-        if (progress.cancel.load()) break;
-        estimate=RunLio(method,frames,first_frame,lio,*files,progress);
+        progress.awaiting_lio.store(true);
+        estimate=method==Method::RkoLio && rko_replay.valid() ? rko_replay.get() :
+          RunLio(method,frames,first_frame,lio,progress);
+        progress.awaiting_lio.store(false);
       }
       if (!estimate || progress.cancel.load()) break;
       const auto reference=std::find_if(result.methods.begin(),result.methods.end(),
@@ -211,6 +223,7 @@ Result RunComparison(const std::vector<FrameHandle> & frames, std::size_t first_
       else progress.completed.store(complete);
       if (!progress.cancel.load()) result.methods.push_back(std::move(*estimate));
     } catch (const std::exception & e) {
+      progress.awaiting_lio.store(false);
       progress.active_odometry.store(-1);
       reported_error(method,e);
       progress.completed.store(complete);

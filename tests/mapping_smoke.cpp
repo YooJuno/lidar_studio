@@ -81,6 +81,19 @@ void CheckLioAlignment(const fs::path & directory)
   try {m::FuseTrajectoryMap(estimate,frames,{},&reference,progress);}
   catch(const std::runtime_error &) {rejected=true;}
   Require(rejected,"Overlaid two trajectories with no common pose");
+
+  std::vector<FrameHandle> long_run(61,scan);
+  m::MethodResult ordered{};
+  ordered.method=m::Method::ElevatorLio;
+  ordered.scans.resize(long_run.size());
+  for (std::size_t i=0;i<long_run.size();++i) ordered.scans[i].pose=m::Pose{{static_cast<float>(i),0,0}};
+  long_run[24].path=directory/"unregistered-unreadable.bin";
+  ordered.scans[24].pose.reset();
+  progress.completed.store(0);
+  m::FuseTrajectoryMap(ordered,long_run,{},nullptr,progress);
+  Require(progress.completed.load()==long_run.size() && ordered.map.size()==long_run.size()-1 &&
+    ordered.map[23].x==24.f && ordered.map[24].x==26.f && ordered.map.back().x==61.f,
+    "Prefetched fusion must publish points in scan order and skip unregistered scans");
 }
 
 void CheckOccupancyGrid(const fs::path & directory)

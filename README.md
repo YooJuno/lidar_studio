@@ -2,7 +2,7 @@
 
 **Open real LiDAR recordings. Try multiple algorithms. Compare accuracy and speed.**
 
-LiDAR Studio is a desktop workspace for testing LiDAR perception. Download public recordings in the app or open your own data, switch algorithms on the same scan, and measure their performance against labeled nuScenes data.
+LiDAR Studio is a desktop workspace for LiDAR perception and mapping. Download public recordings or open your own scans, compare odometry and perception methods, and evaluate perception against labeled nuScenes data.
 
 [Download latest](https://github.com/YooJuno/lidar_studio/releases/latest) · [Example datasets](#example-datasets) · [Perception benchmark](#perception-benchmark) · [Detailed guide (Korean)](docs/guide.md)
 
@@ -12,6 +12,9 @@ Choose **Open → Examples** below the **Scan Viewer** canvas to download and op
 
 | Dataset | Sensors | Recording |
 | --- | --- | --- |
+| Elevator-LIO | Livox MID-360 and built-in IMU | 20 campus, dormitory, office and mall recordings, including Campus2 |
+| AIST Driving SLAM Test | Livox MID-360 and built-in IMU | 2,772 scans of road driving |
+| GrandTour | Hesai XT32 and ADIS IMU | Full indoor, forest and industrial routes recorded on ANYmal |
 | Boreas / Boreas Objects | Velodyne Alpha Prime | Toronto traffic, pedestrian crowds, and a snow-covered drive |
 | HeightFusion++ | RoboSense solid-state and blind-spot LiDARs | Fixed views of a busy intersection and a mid-block road, about two minutes each |
 | UrbanV2X | Velodyne HDL-32E, Hesai XT32 and AT128P, Innovusion Jaguar | Outdoor driving and a fixed view of a Hong Kong roundabout |
@@ -21,6 +24,20 @@ Choose **Open → Examples** below the **Scan Viewer** canvas to download and op
 | Patchwork++ | Velodyne | Six-scan preview, 12 MB |
 
 Downloads show progress. Cached recordings reopen offline and can be deleted in the app. [Example sources, licenses and KITTI instructions](docs/examples.md).
+
+## Mapping and odometry
+
+Open a recording and choose **Mapping** to compare trajectories, reconstruct a 3D point cloud, or build a 2D occupancy grid using a height band above the starting floor or measured local ground. Export the point cloud as PCD, the trajectory as CSV and the occupancy grid as PGM + YAML. [Mapping guide](docs/guide.md)
+
+| Input | Odometry methods |
+| --- | --- |
+| LiDAR | ICP, GICP, NDT, KISS-ICP, LOAM features, continuous-time ICP |
+| LiDAR + IMU | RKO-LIO, ESKF-LIO, Elevator-LIO |
+| LiDAR + wheel poses | Kinematic-ICP |
+
+Sensor-specific methods use the required scan lines, point timestamps or synchronized motion inputs. Open **Campus2** through **Open → Examples** to replay 7,057 scans and their IMU samples from an 11 min 46 s campus recording. The standalone workflow prepares the ROS 1 recording in the app and runs the LIO engines offline. [Campus2 maps and elevation comparison](https://yoojuno.github.io/blog/elevator-lio/#lidar-studio-campus2)
+
+On an Apple M1 Pro, replaying Campus2 with Elevator-LIO and RKO-LIO and building both 3D maps took **172.1 s before and 136.3 s after** the replay and fusion changes (21% shorter). This comparison uses one run per build with the recording already prepared and stops before export.
 
 ## Perception benchmark
 

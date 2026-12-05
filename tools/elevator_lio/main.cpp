@@ -5,6 +5,7 @@
 #include "estimator/IMUProcess.h"
 #include "elevator/ElevatorSelfExit.h"
 #include "node/LidarPipeline.h"
+#include "../common/livox_replay_scan.hpp"
 
 #include <cstdint>
 #include <stdexcept>
@@ -28,43 +29,24 @@ string current_tempdir_log;
 string package_share_path;
 
 namespace {
-template<class T> T Read(std::istream & stream) {
-  T value{};
-  if (!stream.read(reinterpret_cast<char *>(&value), sizeof(value)))
-    throw std::runtime_error("Truncated timed scan");
-  return value;
-}
-
-SharedBuffers::LidarFrame ReadScan(const fs::path & file, std::int64_t time_origin) {
-  auto sidecar = file;
-  sidecar.replace_extension(".livox");
-  std::ifstream timing(sidecar, std::ios::binary);
-  std::ifstream points(file, std::ios::binary);
-  const auto stamp = Read<std::int64_t>(timing);
-  if (stamp<=0 || stamp>4000000000000000000ll) throw std::runtime_error("Invalid scan timestamp");
-  const double base = (stamp - time_origin) * 1e-9;
-  const auto size = fs::file_size(file);
-  if (!size || size % (4 * sizeof(float)) != 0 || size > 100000 * 4 * sizeof(float) ||
-      fs::file_size(sidecar) != 8 + size / (4 * sizeof(float)) * 6)
-    throw std::runtime_error("Point and timing counts differ");
+SharedBuffers::LidarFrame DecodeScan(const lidar_studio::replay::LivoxScan & scan,std::int64_t time_origin) {
+  const double base = (scan.start_ns - time_origin) * 1e-9;
+  const auto count = scan.points.size();
+  if (!count) throw std::runtime_error("Empty MID-360 scan");
+  const auto stride=std::max(1,point_filter_num);
   auto cloud = std::make_shared<PointCloudXYZI>();
-  const auto count = size / (4 * sizeof(float));
-  cloud->reserve(count / std::max(1, point_filter_num));
+  cloud->reserve(count / stride);
   std::uint32_t end_offset = 0;
   std::size_t valid_returns = 0;
   for (std::size_t i = 0; i < count; ++i) {
-    PointType p{};
-    p.x = Read<float>(points);
-    p.y = Read<float>(points);
-    p.z = Read<float>(points);
-    p.intensity = Read<float>(points);
-    const auto offset = Read<std::uint32_t>(timing);
-    const auto tag = Read<std::uint8_t>(timing);
-    const auto line = Read<std::uint8_t>(timing);
-    if (offset >= 1000000000) throw std::runtime_error("Point time exceeds one second");
+    const auto offset=scan.Offset(i);
+    const auto tag=scan.timing[i][4],line=scan.timing[i][5];
     end_offset = std::max(end_offset, offset);
     if (line >= 6 || ((tag & 0x30) != 0x10 && (tag & 0x30) != 0)) continue;
-    if (++valid_returns % std::max(1, point_filter_num) || !keepLidarPoint(p.x, p.y, p.z)) continue;
+    const auto & raw=scan.points[i];
+    if (++valid_returns % stride || !keepLidarPoint(raw[0],raw[1],raw[2])) continue;
+    PointType p{};
+    p.x=raw[0];p.y=raw[1];p.z=raw[2];p.intensity=raw[3];
     p.curvature = offset * 1e-6f;
     cloud->push_back(p);
   }
@@ -156,9 +138,11 @@ void Replay(const fs::path & manifest, const fs::path & result, bool elevator) {
   Eigen::Vector3d last_pose{};
   std::size_t accepted = 0, sequence = 0;
   std::string scan_path;
+  lidar_studio::replay::LivoxScan raw_scan;
   while (request >> std::quoted(scan_path)) {
     const auto index = sequence++;
-    auto frame = ReadScan(fs::u8path(scan_path), clock_origin);
+    raw_scan.Read(fs::u8path(scan_path));
+    auto frame = DecodeScan(raw_scan,clock_origin);
     const double end_time = frame.end_time;
     if (end_time <= previous_time) throw std::runtime_error("Unordered scan end times");
     previous_time = end_time;

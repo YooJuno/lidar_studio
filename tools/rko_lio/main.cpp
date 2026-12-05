@@ -1,5 +1,6 @@
 #include <rko_lio/core/error.hpp>
 #include <rko_lio/core/lio.hpp>
+#include "../common/livox_replay_scan.hpp"
 
 #include <algorithm>
 #include <array>
@@ -19,42 +20,24 @@ namespace fs = std::filesystem;
 namespace rko = rko_lio::core;
 
 namespace {
-template<typename T> T Read(std::istream & stream)
-{
-  T value{};
-  if (!stream.read(reinterpret_cast<char *>(&value),sizeof(T)))
-    throw std::runtime_error("Incomplete MID-360 scan");
-  return value;
-}
-
 struct Scan {
   rko::Vector3sVector points;
   rko::Timestamps times{};
 };
 
-Scan ReadScan(const fs::path & path)
+Scan DecodeScan(const lidar_studio::replay::LivoxScan & raw)
 {
-  auto timing_path=path;
-  timing_path.replace_extension(".livox");
-  std::ifstream points(path,std::ios::binary),timing(timing_path,std::ios::binary);
-  const auto base=Read<std::int64_t>(timing);
-  const auto bytes=fs::file_size(path);
-  if (base<=0 || base>4000000000000000000ll || bytes%16 || bytes>1600000 ||
-      fs::file_size(timing_path)!=8+bytes/16*6)
-    throw std::runtime_error("Invalid MID-360 scan timing");
+  const auto base=raw.start_ns;
   Scan scan;
-  scan.points.reserve(bytes/16);
-  scan.times.per_point.reserve(bytes/16);
+  scan.points.reserve(raw.points.size());
+  scan.times.per_point.reserve(raw.points.size());
   scan.times.min=scan.times.max=rko::Nsec(base);
-  for (std::size_t i=0;i<bytes/16;++i) {
-    const auto point=Read<std::array<float,4>>(points);
-    const auto offset=Read<std::uint32_t>(timing);
-    const auto tag=Read<std::uint8_t>(timing);
-    const auto line=Read<std::uint8_t>(timing);
-    if (offset>=1000000000u) throw std::runtime_error("Invalid MID-360 point timestamp");
-    const rko::Nsec t(base+offset);
+  for (std::size_t i=0;i<raw.points.size();++i) {
+    const auto tag=raw.timing[i][4],line=raw.timing[i][5];
+    const rko::Nsec t(base+raw.Offset(i));
     scan.times.max=std::max(scan.times.max,t);
     if (line>=6 || ((tag&0x30)!=0 && (tag&0x30)!=0x10)) continue;
+    const auto & point=raw.points[i];
     Eigen::Vector3s p(point[0],point[1],point[2]);
     if (!p.allFinite()) throw std::runtime_error("Invalid MID-360 point coordinate");
     if (p.squaredNorm()<.09 || p.squaredNorm()>10000) continue;
@@ -124,10 +107,12 @@ void Replay(const fs::path & manifest,const fs::path & trajectory,bool road)
   rko::Nsec last_scan{},last_pose_time{};
   Eigen::Vector3s last_position=Eigen::Vector3s::Zero();
   std::string path;
+  lidar_studio::replay::LivoxScan raw_scan;
   while (request>>std::quoted(path)) {
     const auto scan_index=index++;
     const auto started=std::chrono::steady_clock::now();
-    auto scan=ReadScan(fs::path(std::u8string(path.begin(),path.end())));
+    raw_scan.Read(fs::path(std::u8string(path.begin(),path.end())));
+    auto scan=DecodeScan(raw_scan);
     if (scan.times.max<=last_scan) throw std::runtime_error("Unordered MID-360 scan times");
     last_scan=scan.times.max;
     if (scan.times.min<imu.front().time || scan.times.max>imu.back().time || scan.points.size()<40) continue;

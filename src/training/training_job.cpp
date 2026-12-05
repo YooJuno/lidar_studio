@@ -4,6 +4,9 @@
 #include <chrono>
 #include <fstream>
 #include <stdexcept>
+#ifdef _WIN32
+#include <mutex>
+#endif
 #ifndef _WIN32
 #include <cerrno>
 #include <csignal>
@@ -71,6 +74,10 @@ void TrainingJob::StartCommand(const std::vector<std::string> & arguments,const 
     if(!command.empty()) command+=L' ';
     command+=quote(std::filesystem::u8path(argument).wstring());
   }
+  // CreateProcess inherits open handles. Keep simultaneous helper launches
+  // from inheriting each other's temporary stdout and stdin handles.
+  static std::mutex launch_mutex;
+  const std::lock_guard<std::mutex> launch(launch_mutex);
   SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES),nullptr,TRUE};
   HANDLE output=CreateFileW(log.c_str(),GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,&sa,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
   HANDLE input=CreateFileW(L"NUL",GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,&sa,OPEN_EXISTING,0,nullptr);
