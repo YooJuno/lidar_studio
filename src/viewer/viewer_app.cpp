@@ -5342,7 +5342,7 @@ void BuildViewerHeader(ViewerState & state, ViewerState & studio, bool dataset_i
 
   const bool dataset = studio.page == StudioPage::Samples || studio.page == StudioPage::Training;
   if (!studio.review_window) {
-    if (action("##ViewerWorkspace",UiIcon::Cloud,"Scans",studio.page == StudioPage::Scans,true))
+    if (action("##ViewerWorkspace",UiIcon::Cloud,"Scan Viewer",studio.page == StudioPage::Scans,true))
       SelectStudioPage(state,StudioPage::Scans);
     TraceUi("review_back");Tip("Open recordings, connect a sensor, and inspect point clouds.");
     ImGui::SameLine();
@@ -5372,7 +5372,7 @@ void BuildViewerHeader(ViewerState & state, ViewerState & studio, bool dataset_i
           ImGui::TextUnformatted(description);
         };
         if (studio.page == StudioPage::Mapping) {
-          shortcut("Escape", "Return to Scans");
+          shortcut("Escape", "Return to Scan Viewer");
           shortcut("Left drag", "Orbit in 3D, pan in 2D");
           shortcut("Right drag", "Pan map");
           shortcut("Wheel", "Zoom map");
@@ -5385,7 +5385,7 @@ void BuildViewerHeader(ViewerState & state, ViewerState & studio, bool dataset_i
           if (dataset_input) {
             shortcut("Delete", "Delete sample");
             shortcut("Ctrl+Z", "Restore sample");
-            if (state.studio_parent) shortcut("Escape", "Return to Scans");
+            if (state.studio_parent) shortcut("Escape", "Return to Scan Viewer");
           } else {
             shortcut("Ctrl+S", "Save profile");
             shortcut("Ctrl+E", "Export ROI points");

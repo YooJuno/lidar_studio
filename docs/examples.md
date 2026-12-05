@@ -2,7 +2,7 @@
 
 ## In-app recordings — no account required
 
-Select **Open → Examples** below the **Scans** canvas, choose a scene, then **Download and open**. Use **Recordings** in the same panel to switch between registered captures.
+Select **Open → Examples** below the **Scan Viewer** canvas, choose a scene, then **Download and open**. Use **Recordings** in the same panel to switch between registered captures.
 The information icon beside each example shows its capture details, source, file contents and IMU availability. **Included data** describes the files saved by the app for that example.
 
 | Recording | Sensor and scene | Playback | Download |
@@ -124,7 +124,7 @@ Expand-Archive -LiteralPath "$HOME\Downloads\2011_09_26_drive_0005_sync.zip" -De
   .\dataset\2011_09_26\2011_09_26_drive_0005_sync\velodyne_points\data --play
 ```
 
-You can also launch the app and use **Open → Open file** below the **Scans** canvas to select a single `.bin` scan. Opening the `data` folder on the command line loads the scan sequence for playback. Use **Samples** to browse exported samples and labels.
+You can also launch the app and use **Open → Open file** below the **Scan Viewer** canvas to select a single `.bin` scan. Opening the `data` folder on the command line loads the scan sequence for playback. Use **Dataset → Samples** to browse exported samples and labels.
 
 ### 2. Explore the recording
 

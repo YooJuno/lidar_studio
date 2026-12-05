@@ -1,6 +1,6 @@
 # Native public datasets
 
-On Windows, Linux and macOS, open the extracted folder in **Scans** to compare
+On Windows, Linux and macOS, open the extracted folder in **Scan Viewer** to compare
 ground methods and learned detectors. Open the same folder in **Samples** to
 inspect supplied annotations in their original sensor coordinates. No conversion
 script, Python or ROS is needed for these readers. Download links are also in
@@ -54,7 +54,7 @@ evaluation; this point reader does not fabricate annotations from detections.
 
 ## Models and sensor compatibility
 
-All six object detectors can be selected in Scans on these clouds. The
+All six object detectors can be selected in Scan Viewer on these clouds. The
 CenterPoint variants consume aligned XYZ. TransFusion requires original
 8-bit-scale reflectivity and reports normalized or missing reflectivity instead
 of inventing an intensity conversion. Sensor height and alignment still need to

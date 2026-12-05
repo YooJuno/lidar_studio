@@ -40,7 +40,7 @@ BIN 파일이나 단일 bag 폴더를 뷰어에 드래그해 열 수도 있습�
 상단 **설정(톱니바퀴) → Appearance → Light / Dark**에서 테마를 바꿉니다.
 패널·상태 표시·점군 배경이 함께 바뀌며, 라이트 모드는 흰 캔버스와 대비를 조정한
 일반점·라벨 색상을 사용합니다. 선택은 앱 설정에 자동 저장되어 재실행과
-**Scans**, **Mapping**, **Dataset** 간 이동에도 유지됩니다. 데이터별 프로파일과 원본
+**Scan Viewer**, **Mapping**, **Dataset** 간 이동에도 유지됩니다. 데이터별 프로파일과 원본
 점 좌표·라벨·내보내기 결과에는 영향을 주지 않습니다.
 
 입력 경로를 직접 주면 해당 데이터를 열어 시작합니다.
@@ -69,7 +69,7 @@ BIN 파일이나 단일 bag 폴더를 뷰어에 드래그해 열 수도 있습�
 ### 센서 직접 연결
 
 1. 센서 전원과 Ethernet을 연결합니다. PC 유선 어댑터를 센서와 같은 IPv4 서브넷으로 설정하고, 센서의 UDP 목적지를 PC 주소 또는 해당 네트워크의 브로드캐스트 주소로 지정합니다.
-2. **Scans** 아래의 **Live → Direct Ethernet**에서 **Auto** 또는 모델을 선택한 뒤 **Connect**를 누릅니다. 단독 설치에서는 **Live**를 열면 직접 연결 설정이 바로 표시됩니다. 기본 포트는 아래 표에서 확인할 수 있습니다. 변경한 포트, 센서 주소, 멀티캐스트 그룹, 보정 파일은 **Network and calibration**에서 설정합니다.
+2. **Scan Viewer** 아래의 **Live → Direct Ethernet**에서 **Auto** 또는 모델을 선택한 뒤 **Connect**를 누릅니다. 단독 설치에서는 **Live**를 열면 직접 연결 설정이 바로 표시됩니다. 기본 포트는 아래 표에서 확인할 수 있습니다. 변경한 포트, 센서 주소, 멀티캐스트 그룹, 보정 파일은 **Network and calibration**에서 설정합니다.
 3. 첫 스캔을 기다리는 동안 수신 포트와 센서 주소 설정이 화면에 표시됩니다. **Live settings**에서 연결 설정을 다시 열 수 있습니다.
 4. 화면 아래 **Record**를 누르면 수신 중인 스트림을 저장합니다. **Freeze** 또는 **Space**로 화면을 고정해도 수신과 녹화가 이어집니다. **Stop recording**으로 저장을 마친 뒤 같은 위치의 **Open PCAP**을 누르면 실시간 연결을 종료하고 녹화 파일을 엽니다.
 
@@ -233,8 +233,8 @@ source /opt/ros/jazzy/setup.bash
 
 ## Controls
 
-- **Scans**에서 점군을 재생하고 분석. 캔버스 아래 **Open**으로 파일·녹화·예제 열기, **Live**로 센서 연결.
-- **Mapping**에서 스캔 정합, 3D 지도, 2D 점유 지도, 경로 여유 검사. 녹화는 **Scans**에서 먼저 열기.
+- **Scan Viewer**에서 점군을 재생하고 분석. 캔버스 아래 **Open**으로 파일·녹화·예제 열기, **Live**로 센서 연결.
+- **Mapping**에서 스캔 정합, 3D 지도, 2D 점유 지도, 경로 여유 검사. 녹화는 **Scan Viewer**에서 먼저 열기.
 - **Dataset → Samples**에서 점군 샘플과 라벨 검토. **Dataset → Training**에서 학습 환경과 작업 관리.
 - 작업 공간을 이동해도 각 화면의 카메라, 재생 위치, 지도 결과 유지.
 - 왼쪽 `View`: 색상·점 크기·격자·카메라 설정. UI 배율은 오른쪽 위 앱 설정에서 관리합니다.
@@ -321,7 +321,7 @@ NPY는 [NumPy 표준 형식](https://numpy.org/doc/2.0/reference/generated/numpy
 
 ## 데이터셋 열람과 학습
 
-상단 **Dataset → Samples**에서 **Open samples**를 눌러 점군 파일이나 폴더를 선택합니다. **Scans** 버튼으로 기존 재생 상태와 시점을 유지한 채 돌아갑니다. 같은 입력란에 **파일 또는 폴더 경로**를 넣고 Enter/Open을 누릅니다. 파일이면 한 샘플, 폴더이면 내부 샘플 목록을 표시합니다. ROI 내보내기 폴더·그 안의 points 폴더·일반 NPY/PCD/XYZI BIN 폴더·coord.npy 샘플 폴더를 지원합니다. **Samples** 화면에서 **Open samples** 또는 Ctrl+O로 경로를 다시 선택합니다. **Browse…**의 **Choose folder… / Choose file…**에서 탐색기로 폴더나 파일을 고릅니다. **Data**의 Previous/Next, 목록, **←/→**로 하나씩 확인합니다. 폴더의 파일·샘플 폴더는 숫자 순서로 정렬하며, 프레임을 넘겨도 시점과 줌을 유지합니다. **Fit [F]**를 눌렀을 때만 현재 샘플에 화면을 맞춥니다. 경로를 다시 입력해 열면 외부에서 수정한 라벨도 다시 읽습니다.
+상단 **Dataset → Samples**에서 **Open samples**를 눌러 점군 파일이나 폴더를 선택합니다. **Scan Viewer** 버튼으로 기존 재생 상태와 시점을 유지한 채 돌아갑니다. 같은 입력란에 **파일 또는 폴더 경로**를 넣고 Enter/Open을 누릅니다. 파일이면 한 샘플, 폴더이면 내부 샘플 목록을 표시합니다. ROI 내보내기 폴더·그 안의 points 폴더·일반 NPY/PCD/XYZI BIN 폴더·coord.npy 샘플 폴더를 지원합니다. **Samples** 화면에서 **Open samples** 또는 Ctrl+O로 경로를 다시 선택합니다. **Browse…**의 **Choose folder… / Choose file…**에서 탐색기로 폴더나 파일을 고릅니다. **Data**의 Previous/Next, 목록, **←/→**로 하나씩 확인합니다. 폴더의 파일·샘플 폴더는 숫자 순서로 정렬하며, 프레임을 넘겨도 시점과 줌을 유지합니다. **Fit [F]**를 눌렀을 때만 현재 샘플에 화면을 맞춥니다. 경로를 다시 입력해 열면 외부에서 수정한 라벨도 다시 읽습니다.
 
 **샘플 정리:** 이전/다음 옆 휴지통 버튼 또는 **Delete**로 현재 샘플을 삭제합니다. 목록 항목을 우클릭해 해당 샘플만 삭제할 수도 있습니다. 삭제 후 다음 샘플을 표시하며 시점은 유지합니다. 연결된 점군 형식·전용 라벨·메타데이터도 함께 정리하고 데이터셋 목록을 갱신합니다. **Ctrl+Z** 또는 되돌리기 아이콘으로 최근 삭제를 복구합니다(현재 데이터에서 최대 32건). 파일은 데이터 폴더의 `.lidar_studio_trash`에 이동하며 열람·학습에서 제외합니다. 원본 bag은 수정하지 않습니다.
 
@@ -481,7 +481,7 @@ source /opt/ros/jazzy/setup.bash
 
 **Objects → Inference performance → CPU threads**에서 컴퓨터에 맞게 추론 스레드를 조절할 수 있습니다. Auto는 기존 제한된 기본값을 유지하고, 슬라이더에서 손을 떼면 모델을 다시 준비합니다. 스레드 수는 프로파일에 저장되며 CUDA 실행 풀은 별도로 유지합니다. [측정 방법](performance.md).
 
-**Scans**와 **Dataset → Samples**는 SemanticKITTI·KITTI Object·nuScenes 원본 폴더를 직접 엽니다. Scans에서는 탐지·지면 처리를 실행하고, Samples에서는 SemanticKITTI 점 라벨과 보정된 KITTI 박스를 확인합니다. nuScenes는 XYZI 뒤의 ring 필드를 분리하고 촬영 시각을 유지합니다. [폴더 구조와 지원 범위](datasets.md).
+**Scan Viewer**와 **Dataset → Samples**는 SemanticKITTI·KITTI Object·nuScenes 원본 폴더를 직접 엽니다. **Scan Viewer**에서 탐지·지면 처리를 실행하고, **Samples**에서 SemanticKITTI 점 라벨과 보정된 KITTI 박스를 확인합니다. nuScenes는 XYZI 뒤의 ring 필드를 분리하고 촬영 시각을 유지합니다. [폴더 구조와 지원 범위](datasets.md).
 
 별도 CUDA 환경이나 자동화에는 기존 명령행 설치기를 사용할 수 있습니다.
 

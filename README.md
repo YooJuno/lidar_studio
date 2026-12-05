@@ -8,7 +8,7 @@ LiDAR Studio is a desktop workspace for testing LiDAR perception. Download publi
 
 ## Example datasets
 
-Choose **Open → Examples** below the **Scans** canvas to download and open real sensor recordings without an account, Python, ROS or a GPU. Use the same **Open** panel for local BIN, NPY, PCD and LiDAR PCAP files, recording folders and the **Recordings** list. The Jazzy build also opens ROS 2 bags.
+Choose **Open → Examples** below the **Scan Viewer** canvas to download and open real sensor recordings without an account, Python, ROS or a GPU. Use the same **Open** panel for local BIN, NPY, PCD and LiDAR PCAP files, recording folders and the **Recordings** list. The Jazzy build also opens ROS 2 bags.
 
 | Dataset | Sensors | Recording |
 | --- | --- | --- |
@@ -52,7 +52,7 @@ Background loading and analysis keep the interface usable. Separate **Ground avg
 Choose **Settings (gear) → Appearance → Light / Dark** to switch the entire
 interface and point-cloud canvas. Light mode uses a white canvas and contrasting
 point-label colors for inspection and figures. The choice is saved automatically
-and shared by **Scans**, **Samples** and **Train**.
+and shared by **Scan Viewer**, **Mapping** and **Dataset**.
 
 ## Demos
 
@@ -114,15 +114,16 @@ The core viewer and ground algorithms work without Python or a GPU. Detection an
 
 | Workspace | What to do |
 | --- | --- |
-| **Scans** | Open or drop a recording, browse a recordings folder, or connect a live LiDAR through **Live**. |
-| **Align / Ground** | Adjust the scan's orientation and vertical offset, set the expected ground Z, and inspect the selected method's classification. |
-| **Objects** | Select learned detection or geometric clustering; adjust targets, confidence or cluster settings. |
-| **ROI** | Draw in 2D and edit directly on the canvas. Right-click a region for details, rename, duplicate or delete. |
-| **Samples** | Open a file or dataset folder, step through samples and inspect point labels or annotated boxes. Delete unwanted samples with undo support. |
-| **Train** | Connect labeled data to LitePT or CenterPoint/MMDetection3D training projects; configure parameters, check setup and monitor jobs. |
+| **Scan Viewer** | Open or drop a recording, browse a recordings folder, or connect a live LiDAR through **Live**. |
+| **Scan Viewer → Align / Ground** | Adjust the scan's orientation and vertical offset, set the expected ground Z, and inspect the selected method's classification. |
+| **Scan Viewer → Objects** | Choose learned detection or geometric clustering, then tune targets, confidence or cluster settings. |
+| **Scan Viewer → ROI** | Draw in 2D and edit directly on the canvas. Right-click a region for details, rename, duplicate or delete. |
+| **Mapping** | Register a recording and build 3D and 2D maps. |
+| **Dataset → Samples** | Open a file or dataset folder, step through samples and inspect point labels or annotated boxes. Delete unwanted samples with undo support. |
+| **Dataset → Training** | Connect labeled data to LitePT or CenterPoint/MMDetection3D training projects; configure parameters, check setup and monitor jobs. |
 
 Open extracted **SemanticKITTI**, **KITTI Object** or **nuScenes** folders directly.
-**Scans** runs ground segmentation and detection on the source points; **Samples**
+**Scan Viewer** runs ground segmentation and detection on the source points. **Dataset → Samples**
 loads SemanticKITTI semantic labels and KITTI calibrated 3D boxes for inspection.
 nuScenes five-float XYZI/ring files preserve original reflectivity and timestamps.
 Opening a nuScenes root selects keyframes; open `sweeps/LIDAR_TOP` for the full-rate

@@ -1009,7 +1009,7 @@ struct MappingWorkspace::Impl
     const auto name = source.empty() ? first_file.parent_path().filename().u8string() : source.filename().u8string();
     if (is_live) ImGui::TextWrapped("Open a saved capture for offline mapping.");
     else if (loading) ImGui::TextUnformatted("Opening recording...");
-    else if (frames.size() < 2) ImGui::TextWrapped("Open a recording with at least two scans in Scans.");
+    else if (frames.size() < 2) ImGui::TextWrapped("In Scan Viewer, open a recording with at least two scans.");
     else {
       ImGui::TextWrapped("%s", name.empty() ? "Point cloud recording" : name.c_str());
       ImGui::TextDisabled("%zu scans available", frames.size());
