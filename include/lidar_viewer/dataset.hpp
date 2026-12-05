@@ -1,5 +1,6 @@
 #pragma once
 #include "lidar_viewer/data_io.hpp"
+#include <algorithm>
 #include <utility>
 
 namespace lidar_viewer
@@ -13,6 +14,10 @@ struct DatasetAnnotations {
   std::string source,error;
   bool draft{false};
   bool box_annotations{false};
+  bool HasAssignedPointLabels() const
+  {
+    return std::any_of(label_counts.begin(),label_counts.end(),[](const auto & label) {return label.first >= 0;});
+  }
 };
 struct DatasetSample
 {

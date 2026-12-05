@@ -2,6 +2,7 @@
 #include "lidar_viewer/training_job.hpp"
 #include "lidar_viewer/file_dialog.hpp"
 #include "lidar_viewer/config.hpp"
+#include "lidar_viewer/dataset.hpp"
 #include "lidar_viewer/platform.hpp"
 #include "lidar_viewer/settings_io.hpp"
 #include "lidar_viewer/ui_theme.hpp"
@@ -113,19 +114,25 @@ struct TrainingWorkspace::Impl
 TrainingWorkspace::TrainingWorkspace():impl_(std::make_unique<Impl>()) {}
 TrainingWorkspace::~TrainingWorkspace()=default;
 bool TrainingWorkspace::Running() const {return impl_->job.Running();}
-void TrainingWorkspace::Draw(bool open,const UiLayout & layout,const fs::path & active_dataset)
+bool TrainingWorkspace::DatasetLocked() const {return Running() || impl_->picker.Active();}
+void TrainingWorkspace::Draw(bool open,const UiLayout & layout,const fs::path & active_dataset,
+  const DatasetAnnotations * sample_annotations,bool select_dataset)
 {
   auto & state=*impl_;state.job.Poll();
+  const auto reviewed_path = active_dataset.u8string();
   try {
-    if (!open && state.was_open && state.initialized) state.Save();
-    state.was_open = open;
-    if (!open) return;
-    state.Initialize();
-    if(!state.dataset[0] && !active_dataset.empty()) Set(state.dataset,active_dataset.u8string());
     if(const auto result=state.picker.Poll()) {
       if(!result->error.empty()) state.error=result->error;
       else if(!result->path.empty() && state.picker_target) Set(*state.picker_target,result->path.u8string());
       state.picker_target=nullptr;
+    }
+    if (!open && state.was_open && state.initialized) state.Save();
+    state.was_open = open;
+    if (!open) return;
+    state.Initialize();
+    if (!reviewed_path.empty() && (select_dataset || !state.dataset[0]) && !DatasetLocked()) {
+      Set(state.dataset,reviewed_path);
+      if (select_dataset) state.error.clear();
     }
   } catch(const std::exception & error) {state.error=error.what();}
   if (!open) {state.was_open = false;return;}
@@ -148,7 +155,12 @@ void TrainingWorkspace::Draw(bool open,const UiLayout & layout,const fs::path & 
   if(ImGui::BeginCombo("##TrainingAdapter",recipe.title.c_str())) {
     for(std::size_t i=0;i<state.recipes.size();++i) {
       if(ImGui::Selectable(state.recipes[i].title.c_str(),i==static_cast<std::size_t>(state.selected))) {
-        try {state.Save();state.selected=static_cast<int>(i);state.Load();state.error.clear();state.run.clear();state.log.clear();state.progress_epoch=0;state.cancelled=false;}
+        try {
+          const bool use_reviewed = !reviewed_path.empty() && reviewed_path == state.dataset.data();
+          state.Save();state.selected=static_cast<int>(i);state.Load();
+          if (use_reviewed) Set(state.dataset,reviewed_path);
+          state.error.clear();state.run.clear();state.log.clear();state.progress_epoch=0;state.cancelled=false;
+        }
         catch(const std::exception & error) {state.error=error.what();}
       }
       Trace("adapter_"+state.recipes[i].id);
@@ -177,6 +189,20 @@ void TrainingWorkspace::Draw(bool open,const UiLayout & layout,const fs::path & 
   }
   ImGui::PopID();
   path_field("Training data","dataset",state.dataset,true,true);
+  if (sample_annotations && reviewed_path == state.dataset.data()) {
+    const auto & sample = *sample_annotations;
+    if (!sample.error.empty()) {
+      ImGui::TextColored(ui::WarningColor(),"Could not read annotations for the reviewed sample");
+    } else {
+      const char * points = !sample.HasAssignedPointLabels() ? "no point labels" :
+        sample.draft ? "draft point labels" : "point labels present";
+      const auto boxes = sample.box_annotations ? std::to_string(sample.boxes.size())+" annotated 3D boxes" :
+        std::string("no box annotations");
+      ImGui::TextWrapped("Reviewed sample  |  %s  |  %s",points,boxes.c_str());
+      ImGui::SetItemTooltip("Check setup validates the full training dataset.");
+    }
+    Trace("sample_annotations");
+  }
   if(recipe.config) {ImGui::TextUnformatted("Classes (annotation names, comma separated)");ImGui::SetNextItemWidth(-1);ImGui::InputText("##TrainingClasses",state.classes.data(),state.classes.size());Trace("classes");}
   path_field("Output parent folder","output",state.output,true);ImGui::Spacing();
   if(ImGui::BeginTable("TrainingParameters",2,ImGuiTableFlags_SizingStretchSame)) {

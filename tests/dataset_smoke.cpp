@@ -70,8 +70,12 @@ int main()
     Npy(root/"organized/segment.npy","<i8",2,1,{reinterpret_cast<char *>(labels),sizeof(labels)});
     organized=ResolveInputFrames(root/"organized");auto annotated=LoadFrame(organized[0]);
     Check(annotated.annotations && annotated.annotations->point_labels==std::vector<std::int32_t>({-1,2}) &&
-      !annotated.annotations->draft,"Manual point labels failed to load in source order");
+      !annotated.annotations->draft && annotated.annotations->HasAssignedPointLabels(),
+      "Manual point labels failed to load in source order");
     labels[0]=-1;labels[1]=-1;Npy(root/"organized/segment.npy","<i8",2,1,{reinterpret_cast<char *>(labels),sizeof(labels)});
+    annotated=LoadFrame(organized[0]);
+    Check(annotated.annotations && !annotated.annotations->HasAssignedPointLabels(),
+      "Ignored points alone must be reported as unlabeled");
     labels[0]=1;labels[1]=2;Npy(root/"organized/draft_segment.npy","<i8",2,1,{reinterpret_cast<char *>(labels),sizeof(labels)});
     annotated=LoadFrame(organized[0]);Check(annotated.annotations->draft && annotated.annotations->source=="draft_segment.npy","Draft labels were not distinguished from manual annotations");
     Npy(root/"organized/draft_segment.npy","<i8",1,1,{reinterpret_cast<char *>(labels),sizeof(labels[0])});

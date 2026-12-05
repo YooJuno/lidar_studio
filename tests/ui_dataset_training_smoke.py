@@ -27,7 +27,7 @@ def main():
     (project/'base_config.py').write_text("model=dict(type='CenterPoint')\n")
     (project/'training/run.py').write_text("import os,argparse,json,time\nfrom pathlib import Path\np=argparse.ArgumentParser();p.add_argument('--output');p.add_argument('--epochs',type=int);a,rest=p.parse_known_args();out=Path(a.output);out.mkdir();(out/'contract.json').write_text(json.dumps(dict(epochs=a.epochs,args=rest,pid=os.getpid())));print('TRAINER CONTRACT STARTED',flush=True)\nfor epoch in range(a.epochs):\n time.sleep(.03 if a.epochs<10 else 1);print(json.dumps(dict(epoch=epoch+1,train_loss=.5/(epoch+1))),flush=True)\n(out/'contract_complete.txt').write_text('process contract only; no model accuracy claimed')\n")
     settings=out/'settings/lidar_viewer';settings.mkdir(parents=True);runs=out/'runs'
-    profiles={name:dict(python=sys.executable,project=str(project),dataset=str(data),config=str(project/'base_config.py'),output=str(runs),epochs=2,max_points=128,seed=42,classes='person,car')for name in('litept','centerpoint')}
+    profiles={name:dict(python=sys.executable,project=str(project),dataset=str(out/'previous-dataset'),config=str(project/'base_config.py'),output=str(runs),epochs=2,max_points=128,seed=42,classes='person,car')for name in('litept','centerpoint')}
     (settings/'training.json').write_text(json.dumps(dict(selected=0,profiles=profiles)))
     chooser=out/'chooser';chooser.mkdir();(chooser/'zenity').write_text('#!'+sys.executable+'\nimport os\nprint(os.environ["DATASET_FOLDER"])\n');(chooser/'zenity').chmod(0o755)
     env=dict(os.environ,XDG_CONFIG_HOME=str(out/'settings'),PATH=str(chooser)+os.pathsep+os.environ['PATH'],DATASET_FOLDER=str(data),LIDAR_VIEWER_UI_TRACE='1')
@@ -62,7 +62,9 @@ def main():
         if not profile.exists():profile=private/'config/profiles/dataset.cfg'
         values=dict(line.split('=',1)for line in profile.read_text().splitlines()if '='in line)
         check('dataset_view_does_not_apply_sensor_height_or_imu',float(values['calibration_z_m'])==0 and values['imu_level_enabled']=='0'and values['ground_removal_enabled']=='0')
-        controls.click('open_training');controls.rect('training_epochs');controls.click('training_validate');wait(lambda:len(jobs())==1)
+        controls.click('dataset_use_for_training');controls.rect('training_epochs')
+        controls.rect('training_sample_annotations');controls.click('training_validate');wait(lambda:len(jobs())==1)
+        check('use_for_training_replaces_the_saved_dataset',Path(json.loads((jobs()[0].parent/'request.json').read_text())['dataset'])==data)
         check('training_setup_validates_annotated_dataset',json.loads(jobs()[0].read_text())['status']=='validated')
         controls.click('training_start');wait(lambda:len(jobs())==2)
         check('training_uses_selected_epochs_and_writes_run_status',json.loads(jobs()[1].read_text())['status']=='complete'and json.loads((jobs()[1].parent/'model/contract.json').read_text())['epochs']==2)

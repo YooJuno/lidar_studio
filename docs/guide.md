@@ -292,6 +292,8 @@ ROI 이름 우클릭 → **Details… → Color**에서 청록·주황·초록·
 
 ### 학습·라벨링용 ROI 점군 내보내기
 
+내보내기가 끝나면 **Review in Samples**로 저장한 폴더 열기. 내보내기 창과 **Ctrl+E**로 빠르게 저장한 뒤의 ROI 패널에서 사용 가능.
+
 ROI 목록의 **이름 우클릭 → Rename… → 이름 입력 → Enter/Save**로 표시용·지면 제외용 박스의 이름을 바꿉니다. Cancel/Esc로 취소하며 이름 변경도 Undo/Redo와 프로필 저장을 지원합니다.
 
 내보내기 창의 **Class label**은 공통 클래스 이름입니다. 비워 두면 **Use ROI names when class is empty** 설정에 따라 각 ROI 이름을 라벨 후보로 사용합니다. 공통 클래스를 입력하면 그 값을 우선하되 원래 ROI 이름도 함께 저장합니다. 예를 들어 ROI 이름 `front-left`, `front-right`와 공통 클래스 `train_front`를 함께 보존할 수 있습니다. 서로 다른 ROI 이름으로 만든 혼합 점군에는 단일 category를 붙이지 않습니다.
@@ -329,6 +331,8 @@ NPY는 [NumPy 표준 형식](https://numpy.org/doc/2.0/reference/generated/numpy
 검토 화면은 **Data / View** 탭으로 구성하며 저장된 좌표·점 순서를 유지합니다. **Color points by label**은 점별 ID를 색으로 표시하고 클래스별 점 개수를 보여 줍니다. 원본 metadata에 classes 배열이 있으면 해당 클래스 이름을 사용합니다. 포인트 라벨은 `labels/<id>.npy` 또는 `segment.npy`의 N개 정수(-1 무시, 0..65535 클래스 ID)입니다. 수동 라벨에 유효한 값이 없으면 `draft_segment.npy`, `weak_segment.npy` 순으로 찾아 **Unverified draft**로 구분합니다. ROI 이름으로 저장한 클래스 후보만 있는 데이터에는 점별 라벨이 없다고 표시합니다.
 
 `annotations/<id>.json` 또는 `annotations.json`의 수동 3D 박스는 **Show annotated boxes**로 확인합니다. 빈 boxes는 배경 샘플입니다. 라벨 수·형식·좌표계가 맞지 않으면 점군을 유지하면서 오류를 표시합니다. NPY는 pickle 없는 C-order float32/float64 N×3/4, PCD는 ascii/binary XYZ와 선택 intensity를 지원합니다. 같은 샘플의 NPY와 PCD를 중복 표시하지 않습니다. 파일과 라벨 읽기는 별도 작업 스레드에서 처리합니다.
+
+**Samples**의 **Use for training**으로 검토 중인 폴더를 학습 데이터 칸에 채우기. 학습 화면에는 검토한 샘플의 점 라벨과 3D 박스 여부를 표시. **Check setup**에서 선택한 모델의 라벨과 실행 환경을 검사.
 
 **Dataset → Training**에서 모델·학습용 Python·트레이너 프로젝트·데이터·출력 폴더를 설정합니다. **Check setup**은 실제 선택한 Python에서 환경과 라벨을 검사합니다. **Start training**은 별도 프로세스로 실행하고 epoch·loss·로그를 표시합니다. 다른 작업 공간으로 이동해도 학습은 계속됩니다. **Stop training**으로 자식 프로세스까지 종료합니다. 출력은 `litept_001`, `centerpoint_001`처럼 분리하고 request·validation·result JSON, training.log, prepared 데이터, model 체크포인트를 보존합니다. 체크포인트는 추론 모델로 자동 교체하지 않습니다.
 

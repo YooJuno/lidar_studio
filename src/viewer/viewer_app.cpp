@@ -405,6 +405,8 @@ struct ViewerState
   std::unique_ptr<ViewerState> point_review;
   ViewerState * studio_parent{nullptr};
   StudioPage page{StudioPage::Scans};
+  fs::path pending_sample_folder;
+  bool use_reviewed_dataset{false};
   bool dataset_tab_requested{false};
   bool open_dataset_review{false},close_dataset_review{false},dataset_show_labels{true},dataset_show_boxes{true};
   std::array<char,4096> dataset_review_path{};fs::path dataset_opened_root;
@@ -434,6 +436,7 @@ struct ViewerState
   double export_started_at{0};
   std::string export_error,export_message;
   fs::path export_destination;
+  bool export_samples_ready{false};
   lidar_viewer::RoiSettings saved_roi;
   lidar_viewer::RoiSettings analysis_roi;
   lidar_viewer::RoiSettings applied_exclusions;
@@ -2062,6 +2065,12 @@ void OpenInputPath(ViewerState & state, const fs::path & input)
     return;
   }
   OpenInputSources(state, path, dataset ? std::vector<BagSource>{} : DiscoverBagSources(path), dataset, /*reload=*/true);
+}
+
+bool DatasetInputBusy(const ViewerState & state)
+{
+  return state.loading_bag_source || state.folder_scan_future.valid() || state.dataset_edit_future.valid() ||
+    state.bag_picker.Active() || state.dataset_picker.Active();
 }
 
 void CompleteInputFolder(ViewerState & state)
@@ -4359,11 +4368,14 @@ void UpdateRoiExport(ViewerState & state)
       state.export_future.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return;
   try {
     const auto result=state.export_future.get();
+    state.export_samples_ready=!result.canceled && result.frames>0;
+    if (state.export_samples_ready) state.export_destination=result.destination;
     state.export_message=result.canceled ? "Export canceled" :
       "Saved "+CountText(result.points)+" points in "+std::to_string(result.frames)+" frames";
     SetTransientStatus(state,state.export_message);
     std::cout<<"ROI export: "<<state.export_message<<" | "<<result.destination.u8string()<<std::endl;
   } catch (const std::exception & error) {
+    state.export_samples_ready=false;
     state.export_error=error.what();state.export_message.clear();
     SetTransientStatus(state,"ROI export failed: "+state.export_error);
     std::cerr<<"ROI export failed: "<<state.export_error<<std::endl;
@@ -4406,12 +4418,32 @@ void StartRoiExport(ViewerState & state,bool current_frame_only)
     state.export_region_count=static_cast<std::size_t>(std::count_if(request.regions.boxes.begin(),request.regions.boxes.end(),
       [](const auto & b){return b.enabled;}));
     state.export_destination=request.destination;state.export_progress=std::make_shared<lidar_viewer::RoiExportProgress>();
+    state.export_samples_ready=false;
     state.export_error.clear();state.export_message.clear();state.export_started_at=glfwGetTime();
     if (!state.export_worker) state.export_worker=std::make_unique<lidar_viewer::BackgroundWorker>();
     state.export_future=state.export_worker->Submit([request=std::move(request),progress=state.export_progress] {
       return lidar_viewer::ExportRoiDataset(request,progress);
     });
   } catch (const std::exception & error) {state.export_error=error.what();if(current_frame_only) {state.open_roi_export=true;SetTransientStatus(state,"Export failed");}}
+}
+
+void BuildReviewExportAction(ViewerState & state, bool in_export_dialog)
+{
+  if (!state.export_samples_ready) return;
+  const bool busy = state.point_review && DatasetInputBusy(*state.point_review);
+  constexpr auto label = "Review in Samples";
+  const float scale = state.ui_layout.scale;
+  const float width = in_export_dialog ? ImGui::CalcTextSize(label).x+40*scale : -1.f;
+  ImGui::BeginDisabled(busy);
+  if (lidar_viewer::ActionButton("##ReviewExport",lidar_viewer::UiIcon::Folder,label,{width,0},scale)) {
+    state.pending_sample_folder = state.export_destination;
+    if (in_export_dialog) ImGui::CloseCurrentPopup();
+    SelectStudioPage(state,StudioPage::Samples);
+  }
+  TraceUi(in_export_dialog ? "export_review" : "quick_export_review");
+  ImGui::EndDisabled();
+  ImGui::SetItemTooltip("%s",busy ? "Wait for Samples to finish opening or updating data." :
+    state.export_destination.u8string().c_str());
 }
 
 void BuildRoiExportDialog(ViewerState & state)
@@ -4428,17 +4460,29 @@ void BuildRoiExportDialog(ViewerState & state)
     state.export_last=static_cast<int>(std::min<std::size_t>(state.frames.size(),std::numeric_limits<int>::max()));
   }
   const auto display=ImGui::GetIO().DisplaySize;
-  const float width=std::min(600*s,display.x-32*s);
-  ImGui::SetNextWindowPos({display.x*.5f,display.y*.5f},ImGuiCond_Appearing,{.5f,.5f});
-  ImGui::SetNextWindowSizeConstraints({width,0},{width,display.y-32*s});
-  ImGui::SetNextWindowSize({width,0},ImGuiCond_Appearing);
-  if (!ImGui::BeginPopupModal("Export ROI dataset",nullptr,ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoSavedSettings)) return;
   const bool running=state.export_future.valid(),picking=state.export_picker.Active();
+  const float width=std::min(600*s,display.x-32*s);
+  const float height=std::min((running ? 240.f : 770.f)*s,display.y-32*s);
+  ImGui::SetNextWindowPos({display.x*.5f,display.y*.5f},ImGuiCond_Always,{.5f,.5f});
+  ImGui::SetNextWindowSize({width,height});
+  if (!ImGui::BeginPopupModal("Export ROI dataset",nullptr,
+      ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoSavedSettings)) return;
+  if (state.export_samples_ready) {
+    ImGui::TextColored(ui::SuccessColor(),"%s",state.export_message.c_str());
+    ImGui::TextWrapped("%s",state.export_destination.filename().u8string().c_str());
+    BuildReviewExportAction(state,true);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Copy output path")) ImGui::SetClipboardText(state.export_destination.u8string().c_str());
+    TraceUi("export_copy_path");
+    ImGui::Separator();
+  }
   const auto regions=std::count_if(state.display_roi.boxes.begin(),state.display_roi.boxes.end(),[](const auto & b){return b.enabled;});
   ImGui::TextWrapped("Export points inside %zu checked display regions.",
     running ? state.export_region_count : static_cast<std::size_t>(regions));
   ImGui::TextDisabled("NumPy XYZI + PCD + metadata  |  Original intensity");
   if (!running) {
+    const float footer = 32*s+ImGui::GetStyle().ItemSpacing.y*2;
+    ImGui::BeginChild("Export settings",{0,-footer},ImGuiChildFlags_None);
     ImGui::Spacing();ImGui::BeginDisabled(picking);
     ImGui::TextUnformatted("Frames");
     if (state.live_mode) ImGui::Text("Current live frame #%llu",static_cast<unsigned long long>(state.live_display_sequence));
@@ -4481,6 +4525,11 @@ void BuildRoiExportDialog(ViewerState & state)
     }
     TraceUi("export_browse");ImGui::EndDisabled();
     ImGui::TextDisabled("Names: recording, frame and ROI. Full details are saved in JSON.");
+    if (!state.export_samples_ready && !state.export_message.empty())
+      ImGui::TextDisabled("%s",state.export_message.c_str());
+    if (!state.export_error.empty()) ImGui::TextWrapped("Export failed: %s",state.export_error.c_str());
+    ImGui::TextWrapped("Exported samples are unlabeled. Add object boxes or point labels in your annotation tool.");
+    ImGui::EndChild();
   }
   ImGui::Spacing();
   if (running) {
@@ -4493,16 +4542,6 @@ void BuildRoiExportDialog(ViewerState & state)
     if (ImGui::Button("Cancel export")) state.export_progress->cancel.store(true);
     TraceUi("export_cancel");ImGui::EndDisabled();ImGui::SameLine();
   } else {
-    if (!state.export_message.empty()) {
-      ImGui::TextColored(ui::SuccessColor(),"%s",state.export_message.c_str());
-      if (state.export_message!="Export canceled") {
-        ImGui::TextWrapped("%s",state.export_destination.u8string().c_str());
-        if (ImGui::SmallButton("Copy output path")) ImGui::SetClipboardText(state.export_destination.u8string().c_str());
-        TraceUi("export_copy_path");
-      }
-    }
-    if (!state.export_error.empty()) ImGui::TextWrapped("Export failed: %s",state.export_error.c_str());
-    ImGui::TextWrapped("Exported samples are unlabeled. Add object boxes or point labels in your annotation tool.");
     ImGui::BeginDisabled(picking || regions==0 || state.loading_bag_source.has_value() || state.roi_gesture.active);
     if (lidar_viewer::ActionButton("##StartExport",lidar_viewer::UiIcon::Export,"Export dataset",{160*s,32*s},s)) StartRoiExport(state);
     TraceUi("export_start");ImGui::EndDisabled();ImGui::SameLine();
@@ -4760,6 +4799,7 @@ void BuildRoiEditor(ViewerState & state)
       catch(const std::exception & error) {state.export_error=error.what();}
     }
     TraceUi("quick_export_browse");ImGui::EndDisabled();ImGui::TextDisabled("Ctrl+E: export current frame");
+    BuildReviewExportAction(state,false);
     if(!state.export_error.empty()) ImGui::TextWrapped("%s",state.export_error.c_str());
   }
   ImGui::PopID();
@@ -4955,8 +4995,9 @@ void BuildDatasetPanel(ViewerState & state)
   TraceUi("dataset_fit");Tip("Fit this sample. Browsing preserves the camera and zoom.");
   const auto selected=state.current_index;
   const auto labels=state.base_frame.annotations;
+  const bool has_point_labels=labels && labels->HasAssignedPointLabels();
   const auto sample=selected<state.frames.size() ? state.frames[selected].dataset_sample : nullptr;
-  const auto label_rows=labels && !labels->point_labels.empty() ? std::min<std::size_t>(4,labels->label_counts.size())+1 : 1;
+  const auto label_rows=has_point_labels ? std::min<std::size_t>(4,labels->label_counts.size())+1 : 1;
   const float summary_rows=3.f+static_cast<float>(label_rows)+(labels && labels->box_annotations ? 1.f : 0.f)+
     (sample && (!sample->category.empty() || !sample->class_hints.empty()) ? 1.f : 0.f)+(labels && !labels->error.empty() ? 1.f : 0.f);
   const float list_height=std::max(140*s,ImGui::GetContentRegionAvail().y-summary_rows*ImGui::GetTextLineHeightWithSpacing()-24*s);
@@ -4989,9 +5030,15 @@ void BuildDatasetPanel(ViewerState & state)
     std::string names;for(const auto & name:sample->class_hints) {if(!names.empty()) names+=", ";names+=name;}
     ImGui::Text("Class hints: %s",names.c_str());Tip(names.c_str());
   }
-  if(!labels) return;
-  if(!labels->error.empty()) {ImGui::TextColored(ui::ErrorColor(),"Could not read labels");Tip(labels->error.c_str());}
-  if(labels->point_labels.empty()) ImGui::TextDisabled("No point labels");
+  if(labels && !labels->error.empty()) {
+    ImGui::TextColored(ui::ErrorColor(),"Could not read labels");
+    Tip(labels->error.c_str());
+    return;
+  }
+  if(!has_point_labels) {
+    ImGui::TextDisabled(labels && labels->box_annotations ? "No point labels" : "Unlabeled sample");
+    TraceUi("dataset_no_point_labels");
+  }
   else {
     ImGui::Checkbox("Label colors",&state.dataset_show_labels);TraceUi("dataset_label_colors");
     Tip(("Point labels: "+labels->source).c_str());
@@ -5007,9 +5054,11 @@ void BuildDatasetPanel(ViewerState & state)
       if(ImGui::BeginPopup("Label IDs")) {for(const auto & entry:labels->label_counts) row(entry);ImGui::EndPopup();}
     }
   }
-  if(labels->box_annotations) {
-    if(!labels->boxes.empty()) ImGui::Checkbox("Annotated boxes",&state.dataset_show_boxes);
-    else ImGui::TextDisabled("No annotated boxes");
+  if(labels && labels->box_annotations) {
+    if(!labels->boxes.empty()) {
+      const auto title=std::to_string(labels->boxes.size())+" annotated 3D boxes";
+      ImGui::Checkbox((title+"###DatasetBoxes").c_str(),&state.dataset_show_boxes);
+    } else ImGui::TextDisabled("Box annotations: 0 objects");
   }
 }
 
@@ -5447,15 +5496,32 @@ void BuildDatasetBar(ViewerState & state, ViewerState & studio)
   }
   if (!training && state.review_window) {
     constexpr auto label = "Open samples";
+    constexpr auto use_label = "Use for training";
     const float width = ImGui::CalcTextSize(label).x+40*scale;
-    ImGui::SameLine(bar.w - ImGui::GetStyle().WindowPadding.x - width);
-    ImGui::BeginDisabled(state.dataset_edit_future.valid() || state.loading_bag_source ||
-      state.folder_scan_future.valid() || state.bag_picker.Active() || state.dataset_picker.Active());
+    const float use_width = ImGui::CalcTextSize(use_label).x+40*scale;
+    const bool has_dataset = !CurrentDatasetRoot(state).empty();
+    const float actions_width = width + (has_dataset ? use_width+ImGui::GetStyle().ItemSpacing.x : 0.f);
+    ImGui::SameLine(bar.w - ImGui::GetStyle().WindowPadding.x - actions_width);
+    const bool input_busy = DatasetInputBusy(state);
+    ImGui::BeginDisabled(input_busy);
     if (lidar_viewer::ActionButton("##OpenSamples",lidar_viewer::UiIcon::Folder,label,{width,0},scale))
       state.open_dataset_review = true;
     TraceUi("open_input");
     ImGui::EndDisabled();
     Tip("Open a point cloud file or folder. Ctrl+O.");
+    if (has_dataset) {
+      ImGui::SameLine();
+      const bool locked = studio.training_workspace && studio.training_workspace->DatasetLocked();
+      ImGui::BeginDisabled(input_busy || locked);
+      if (lidar_viewer::ActionButton("##UseForTraining",lidar_viewer::UiIcon::Next,use_label,{use_width,0},scale)) {
+        studio.use_reviewed_dataset = true;
+        SelectStudioPage(state,StudioPage::Training);
+      }
+      TraceUi("dataset_use_for_training");
+      ImGui::EndDisabled();
+      ImGui::SetItemTooltip("%s",locked ? "Wait for the training job or file chooser to finish." :
+        "Use this folder in Training. Check setup to validate its annotations.");
+    }
   }
   ImGui::End();
 }
@@ -5938,11 +6004,15 @@ void DrawStudioWorkspaces(ViewerState & state, ViewerState & studio)
     studio.training_workspace = std::make_unique<lidar_viewer::TrainingWorkspace>();
   if (studio.training_workspace) {
     fs::path dataset;
+    const lidar_viewer::DatasetAnnotations * sample_annotations = nullptr;
     if (training) {
       dataset = CurrentDatasetRoot(state);
+      if (!dataset.empty() && state.review_window && !DatasetInputBusy(state))
+        sample_annotations = state.base_frame.annotations.get();
       if (dataset.empty() && state.studio_parent) dataset = CurrentDatasetRoot(studio);
     }
-    studio.training_workspace->Draw(training,layout,dataset);
+    const bool select_dataset = training && std::exchange(studio.use_reviewed_dataset,false);
+    studio.training_workspace->Draw(training,layout,dataset,sample_annotations,select_dataset);
   }
   if (studio.open_benchmark && !studio.benchmark_workspace)
     studio.benchmark_workspace = std::make_unique<lidar_viewer::BenchmarkWorkspace>();
@@ -7907,6 +7977,12 @@ int RunViewer(int argc, char ** argv)
       CompleteInputFolder(state);
       UpdateRoiExport(state);
       CompleteBagLoad(state);
+      if (state.review_window && studio.page == StudioPage::Samples && !studio.pending_sample_folder.empty() &&
+          !DatasetInputBusy(state)) {
+        const auto folder = std::exchange(studio.pending_sample_folder,{});
+        try {OpenInputPath(state,folder);}
+        catch (const std::exception & error) {state.ui_error=std::string("Could not open exported samples: ")+error.what();}
+      }
       if(!state.review_window) UpdateSourceDurations(state);
       const bool geometry_ready=CompleteGeometry(state);
       const bool requested_frame_ready=CompleteFrameRequest(state) || geometry_ready;
