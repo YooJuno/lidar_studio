@@ -712,7 +712,8 @@ struct MappingWorkspace::Impl
     pending_recording = job;
     const auto independent=std::count_if(chosen.begin(),chosen.end(),
       [](m::Method method) {return m::IsLio(method) || method==m::Method::KissIcp;});
-    job_total=job->frames.size()*(independent+(static_cast<std::size_t>(independent)<chosen.size()));
+    job_total=job->frames.size()*(independent+(static_cast<std::size_t>(independent)<chosen.size())+
+      (std::find(chosen.begin(),chosen.end(),m::Method::KissIcp)!=chosen.end()));
     progress = std::make_shared<m::Progress>();
     if (std::getenv("LIDAR_VIEWER_UI_TRACE"))
       std::cout << "Mapping source frames " << begin << ' ' << end-1 << std::endl;

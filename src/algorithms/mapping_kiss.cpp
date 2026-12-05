@@ -3,6 +3,7 @@
 #ifdef LIDAR_STUDIO_HAS_KISS_ICP
 #include "lidar_viewer/example_dataset.hpp"
 #include <kiss_icp/pipeline/KissICP.hpp>
+#include <tbb/task_arena.h>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -45,18 +46,22 @@ std::vector<double> PointTimes(const FrameHandle & frame, std::size_t count)
 }  // namespace
 
 MethodResult EstimateKissIcp(const std::vector<FrameHandle> & frames, std::size_t first_frame,
-  const Options & options, const Progress & progress)
+  const Options & options, Progress & progress)
 {
   kiss_icp::pipeline::KISSConfig config;
-  config.voxel_size=options.voxel_m;
+  config.voxel_size=frames.front().motion_profile==MotionProfile::Mid360Road ?
+    std::max(1.,static_cast<double>(options.voxel_m)) : options.voxel_m;
   config.min_range=.1;
   config.initial_threshold=options.match_distance_m;
   config.max_num_iterations=options.iterations;
   kiss_icp::pipeline::KissICP tracker(config);
+  tbb::task_arena arena(4);
+  const auto initial_progress=progress.completed.load();
   MethodResult result{};
   result.method=Method::KissIcp;
   bool lost=false,previous_pose=false;
   for (std::size_t i=0;i<frames.size() && !progress.cancel.load();++i) {
+    progress.completed.store(initial_progress+i);
     ScanResult row;
     row.frame=first_frame+i;
     row.timestamp_ns=frames[i].scan_timestamp_ns;
@@ -107,7 +112,7 @@ MethodResult EstimateKissIcp(const std::vector<FrameHandle> & frames, std::size_
       lost=matches*10<tested;
     }
     if (!lost) {
-      tracker.RegisterFrame(points,times);
+      arena.execute([&] {tracker.RegisterFrame(points,times);});
       const auto & pose=tracker.pose();
       const auto delta=predicted.inverse()*pose;
       lost=!pose.matrix().allFinite() || delta.translation().norm()>2.*options.match_distance_m ||
@@ -125,10 +130,11 @@ MethodResult EstimateKissIcp(const std::vector<FrameHandle> & frames, std::size_
     row.registration_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
     result.scans.push_back(std::move(row));
   }
+  progress.completed.store(initial_progress+result.scans.size());
   return result;
 }
 #else
-MethodResult EstimateKissIcp(const std::vector<FrameHandle> &,std::size_t,const Options &,const Progress &)
+MethodResult EstimateKissIcp(const std::vector<FrameHandle> &,std::size_t,const Options &,Progress &)
 {
   throw std::runtime_error("KISS-ICP is unavailable in this build");
 }

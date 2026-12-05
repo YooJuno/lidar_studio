@@ -16,7 +16,7 @@
 
 namespace lidar_viewer::mapping {
 MethodResult EstimateKissIcp(const std::vector<FrameHandle> & frames, std::size_t first_frame,
-  const Options & options, const Progress & progress);
+  const Options & options, Progress & progress);
 
 
 namespace {
@@ -167,7 +167,7 @@ Result RunComparison(const std::vector<FrameHandle> & frames, std::size_t first_
   for (auto method:methods) {
     if (progress.cancel.load()) break;
     if (!IsLio(method) && method!=Method::KissIcp) continue;
-    const auto complete=progress.completed.load()+frames.size();
+    const auto complete=progress.completed.load()+frames.size()*(method==Method::KissIcp ? 2 : 1);
     try {
       std::optional<MethodResult> estimate;
       if (method==Method::KissIcp) {
