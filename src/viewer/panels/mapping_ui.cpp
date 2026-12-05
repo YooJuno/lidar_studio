@@ -3,11 +3,14 @@
 #include "lidar_viewer/background_worker.hpp"
 #include "lidar_viewer/file_dialog.hpp"
 #include "lidar_viewer/mapping.hpp"
+#include "lidar_viewer/occupancy_grid.hpp"
 #include "lidar_viewer/platform.hpp"
 #include "lidar_viewer/traversability.hpp"
 #include "lidar_viewer/ui_theme.hpp"
 #include "../frame_processing.hpp"
 
+#include <GL/glew.h>
+#include <GLFW/glfw3.h>
 #include <imgui.h>
 
 #include <algorithm>
@@ -27,6 +30,7 @@ namespace
 namespace m = mapping;
 namespace t = traversability;
 constexpr std::size_t kPreviewPoints = 16000;
+enum class ResultView {Map, Grid, Route};
 
 void Trace(const char * name)
 {
@@ -186,6 +190,34 @@ void Navigate(MapView & view, float pixels, const Vec3 & right, const Vec3 & up)
   if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Right)) {
     view.center = view.center - right * (input.MouseDelta.x / pixels) + up * (input.MouseDelta.y / pixels);
   }
+}
+
+void FitGrid(MapView & view, const m::OccupancyGrid & grid)
+{
+  view.fitted_width = grid.width*grid.resolution_m;
+  view.fitted_height = grid.height*grid.resolution_m;
+  view.center = {view.fitted_width*.5f, view.fitted_height*.5f, 0};
+  view.zoom = 1;
+}
+
+void DrawGrid(MapView & view, GLuint texture, float scale)
+{
+  const auto available = ImGui::GetContentRegionAvail();
+  const ImVec2 size{std::max(1.f, available.x), std::max(180*scale, available.y-4*scale)};
+  ImGui::InvisibleButton("##Occupancy grid", size, ImGuiButtonFlags_MouseButtonRight);
+  Trace("grid_canvas");
+  const auto min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+  const auto [right, up] = view.Axes();
+  const float fit = .92f*std::min(size.x/view.fitted_width, size.y/view.fitted_height);
+  Navigate(view, fit*view.zoom, right, up);
+  const Projection projection{min, max, view.center, right, up, fit*view.zoom};
+  auto * draw = ImGui::GetWindowDrawList();
+  draw->AddRectFilled(min,max,ImGui::GetColorU32(ui::CanvasBackground()),5*scale);
+  draw->PushClipRect(min,max,true);
+  draw->AddImage(static_cast<ImTextureID>(texture), projection.Point({0,view.fitted_height,0}),
+    projection.Point({view.fitted_width,0,0}));
+  draw->PopClipRect();
+  draw->AddRect(min,max,ImGui::GetColorU32(ImGuiCol_Border),5*scale);
 }
 
 void DrawPoints(ImDrawList & draw, const Projection & projection, const std::vector<Vec3> & points,
@@ -416,9 +448,15 @@ struct MappingWorkspace::Impl
   MapView view;
   MapView pair_view;
   MapView route_view;
+  MapView grid_view;
+  float grid_resolution_m{.10f};
+  GLuint grid_texture{};
+  std::shared_ptr<const m::OccupancyGrid> grid;
+  std::future<std::optional<m::OccupancyGrid>> grid_job;
   t::Robot robot;
   float route_mount_m{};
-  bool show_route{false}, show_lidar{false};
+  ResultView result_view{ResultView::Map};
+  bool show_lidar{false};
   ScanPlayback route_playback, lidar_playback;
   PlaybackScan playback_scan;
   std::array<std::size_t, 3> route_counts{};
@@ -447,10 +485,17 @@ struct MappingWorkspace::Impl
   BackgroundWorker worker;
   std::unique_ptr<BackgroundWorker> scan_reader;
 
-  Impl() {pair_view.top = route_view.top = true;}
-  ~Impl() {if (progress) progress->cancel.store(true);}
+  Impl() {pair_view.top = route_view.top = grid_view.top = true;}
+  ~Impl()
+  {
+    if (progress) progress->cancel.store(true);
+    if (grid_texture && glfwGetCurrentContext()) glDeleteTextures(1,&grid_texture);
+  }
 
-  bool Processing() const {return run.valid() || preview_job.valid() || apply_job.valid() || route_job.valid();}
+  bool Processing() const
+  {
+    return run.valid() || preview_job.valid() || apply_job.valid() || route_job.valid() || grid_job.valid();
+  }
   bool Busy() const {return Processing() || export_job.valid() || picker.Active();}
 
   const m::MethodResult & Original() const {return result->methods[selected];}
@@ -536,6 +581,7 @@ struct MappingWorkspace::Impl
     selected = index;
     ClearPreview();
     ClearRoute();
+    grid.reset();
     lidar_playback.playing = false;
     const auto & scans = Original().scans;
     const auto first_pose = std::find_if(scans.begin(), scans.end(), [](const auto & scan) {return scan.pose.has_value();});
@@ -641,6 +687,49 @@ struct MappingWorkspace::Impl
     });
   }
 
+  void StartGrid()
+  {
+    const m::GridOptions options{obstacle_layer,grid_resolution_m};
+    const auto map = ShareDisplayed();
+    progress = std::make_shared<m::Progress>();
+    job_total = map->scans.size();
+    error.clear();
+    message.clear();
+    grid_job = worker.Submit([recording = recording, map, options, progress = progress] {
+      return m::BuildOccupancyGrid(recording->frames, recording->first, *map, options, *progress);
+    });
+  }
+
+  void UpdateGrid(m::OccupancyGrid outcome)
+  {
+    grid = std::make_shared<m::OccupancyGrid>(std::move(outcome));
+    FitGrid(grid_view,*grid);
+    if (!grid_texture) glGenTextures(1,&grid_texture);
+    GLint previous_texture, previous_alignment;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D,&previous_texture);
+    glGetIntegerv(GL_UNPACK_ALIGNMENT,&previous_alignment);
+    glBindTexture(GL_TEXTURE_2D,grid_texture);
+    glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_R8,grid->width,grid->height,0,GL_RED,GL_UNSIGNED_BYTE,grid->cells.data());
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+    const GLint grayscale[] = {GL_RED,GL_RED,GL_RED,GL_ONE};
+    glTexParameteriv(GL_TEXTURE_2D,GL_TEXTURE_SWIZZLE_RGBA,grayscale);
+    glPixelStorei(GL_UNPACK_ALIGNMENT,previous_alignment);
+    glBindTexture(GL_TEXTURE_2D,static_cast<GLuint>(previous_texture));
+  }
+
+  void SaveGrid()
+  {
+    const auto parent = UserHome()/"Documents/LiDARViewer/maps";
+    error.clear();
+    message.clear();
+    export_job = worker.Submit([map = grid, parent] {
+      fs::create_directories(parent);
+      return m::ExportOccupancyGrid(*map,parent);
+    });
+  }
+
   void ChooseExportFolder()
   {
     pending_export = ShareDisplayed();
@@ -698,6 +787,7 @@ struct MappingWorkspace::Impl
           show_corrected = true;
           ClearPreview();
           ClearRoute();
+          grid.reset();
           view.Fit(Displayed().map);
         } else {
           message = "Loop correction cancelled.";
@@ -720,6 +810,17 @@ struct MappingWorkspace::Impl
           message = "Route analysis cancelled.";
         }
       }
+      if (grid_job.valid() && grid_job.wait_for(now) == ready) {
+        auto outcome = grid_job.get();
+        if (outcome) {
+          if (outcome->unreadable_scans) {
+            message = "Skipped " + std::to_string(outcome->unreadable_scans) + " unreadable scans.";
+          }
+          UpdateGrid(std::move(*outcome));
+        } else {
+          message = "2D map generation cancelled.";
+        }
+      }
       if (const auto folder = picker.Poll()) {
         auto exported = std::move(pending_export);
         auto obstacles = std::exchange(pending_obstacle_export, std::nullopt);
@@ -732,7 +833,7 @@ struct MappingWorkspace::Impl
         }
       }
       if (export_job.valid() && export_job.wait_for(now) == ready) {
-        message = "Saved map and trajectory to " + export_job.get().u8string();
+        message = "Saved to " + export_job.get().u8string();
       }
     } catch (const std::exception & e) {
       pending_recording.reset();
@@ -774,7 +875,10 @@ struct MappingWorkspace::Impl
     }
     robot.clearance_m = std::min(robot.clearance_m, std::max(0.f, robot.height_m-.02f));
     if (Correction()) {
-      if (ImGui::Checkbox("Use corrected trajectory", &show_corrected)) changed = true;
+      if (ImGui::Checkbox("Use corrected trajectory", &show_corrected)) {
+        changed = true;
+        grid.reset();
+      }
     }
     if (changed) ClearRoute();
     ImGui::Spacing();
@@ -782,6 +886,40 @@ struct MappingWorkspace::Impl
     if (ImGui::Button("Analyze route", {-1,0})) StartRoute();
     Trace("analyze_route");
     ImGui::PopStyleColor();
+    ImGui::EndDisabled();
+  }
+
+  void GridControls()
+  {
+    ImGui::SeparatorText("Occupancy grid");
+    ImGui::BeginDisabled(Busy());
+    ImGui::TextDisabled("Cell size (m)");
+    ImGui::SetNextItemWidth(-1);
+    bool changed = ImGui::DragFloat("##GridResolution",&grid_resolution_m,.005f,.05f,.50f,"%.2f",
+      ImGuiSliderFlags_AlwaysClamp);
+    ImGui::TextDisabled("LiDAR mount height (m)");
+    ImGui::SetNextItemWidth(-1);
+    changed |= ImGui::DragFloat("##GridMount",&obstacle_layer.mount_height_m,.01f,0.f,20.f,"%.2f",
+      ImGuiSliderFlags_AlwaysClamp);
+    ImGui::TextDisabled("Height above starting floor (m)");
+    ImGui::SetNextItemWidth(-1);
+    changed |= ImGui::DragFloatRange2("##GridHeight",&obstacle_layer.range.minimum_m,&obstacle_layer.range.maximum_m,
+      .01f,0.f,50.f,"Min %.2f","Max %.2f",ImGuiSliderFlags_AlwaysClamp);
+    if (Correction()) changed |= ImGui::Checkbox("Use corrected trajectory",&show_corrected);
+    if (changed) {
+      grid.reset();
+      obstacle_source = nullptr;
+      ClearRoute();
+    }
+    ImGui::BeginDisabled(obstacle_layer.range.minimum_m >= obstacle_layer.range.maximum_m);
+    if (ImGui::Button("Build 2D map",{-1,0})) StartGrid();
+    Trace("build_grid");
+    ImGui::EndDisabled();
+    ImGui::BeginDisabled(!grid);
+    if (ImGui::Button("Save PGM + YAML",{-1,0})) SaveGrid();
+    Trace("export_grid");
+    ImGui::SetItemTooltip("Save to Documents/LiDARViewer/maps.");
+    ImGui::EndDisabled();
     ImGui::EndDisabled();
   }
 
@@ -835,13 +973,15 @@ struct MappingWorkspace::Impl
     } else if (Processing()) {
       const auto done = progress->completed.load();
       ImGui::ProgressBar(job_total ? static_cast<float>(done) / job_total : 0, {-1, 0});
-      ImGui::TextDisabled("%s %zu / %zu scans", route_job.valid() ? "Checked" :
+      ImGui::TextDisabled("%s %zu / %zu scans", grid_job.valid() ? "Projected" : route_job.valid() ? "Checked" :
         apply_job.valid() ? "Rebuilding" : "Processed", done, job_total);
       ImGui::BeginDisabled(progress->cancel.load());
       if (ImGui::Button(progress->cancel.load() ? "Stopping..." : "Stop after scan")) progress->cancel.store(true);
       ImGui::EndDisabled();
     }
-    if (result && !Original().map.empty() && show_route) {
+    if (result && !Original().map.empty() && result_view == ResultView::Grid) {
+      GridControls();
+    } else if (result && !Original().map.empty() && result_view == ResultView::Route) {
       RouteControls();
     } else if (result && !Original().map.empty()) {
       ImGui::SeparatorText("Manual loop closure");
@@ -876,12 +1016,16 @@ struct MappingWorkspace::Impl
       ImGui::EndDisabled();
       if (Correction()) {
         ImGui::BeginDisabled(Processing());
-        if (ImGui::Checkbox("Show corrected map", &show_corrected)) ClearRoute();
+        if (ImGui::Checkbox("Show corrected map", &show_corrected)) {
+          ClearRoute();
+          grid.reset();
+        }
         Trace("corrected");
         ImGui::EndDisabled();
         ImGui::TextDisabled("Applied loop: %d to %d", Correction()->anchor, Correction()->revisit);
       }
       ImGui::SeparatorText("Map layer");
+      ImGui::BeginDisabled(Busy());
       ImGui::Checkbox("Obstacle points", &show_obstacles);
       Trace("obstacle_layer");
       if (show_obstacles) {
@@ -891,6 +1035,7 @@ struct MappingWorkspace::Impl
         if (ImGui::InputFloat("##MapMountHeight", &mount, .05f, .5f, "%.2f") && std::isfinite(mount)) {
           obstacle_layer.mount_height_m = std::clamp(mount, 0.f, 20.f);
           obstacle_source = nullptr;
+          grid.reset();
         }
         ImGui::SetItemTooltip("Height of the LiDAR above the level floor at the start of this map.");
         ImGui::TextDisabled("Height above ground (m)");
@@ -900,10 +1045,12 @@ struct MappingWorkspace::Impl
             &range.maximum_m, .02f, 0.f, 50.f, "Min %.2f", "Max %.2f", ImGuiSliderFlags_AlwaysClamp) && range.Valid()) {
           obstacle_layer.range = range;
           obstacle_source = nullptr;
+          grid.reset();
         }
         if (!VisibleMap().empty()) ImGui::TextDisabled("%zu points  |  obstacles.pcd", VisibleMap().size());
         else ImGui::TextDisabled("No points in this height range");
       }
+      ImGui::EndDisabled();
       ImGui::SeparatorText("Export");
       ImGui::BeginDisabled(Busy() || show_pair);
       try {
@@ -1040,18 +1187,33 @@ struct MappingWorkspace::Impl
       return;
     }
 
-    if (ImGui::RadioButton("Map", !show_route)) {
-      show_route = false;
-      route_playback.playing = false;
-    }
+    auto mode = static_cast<int>(result_view);
+    if (ImGui::RadioButton("Map", &mode, static_cast<int>(ResultView::Map))) route_playback.playing = false;
     ImGui::SameLine();
-    if (ImGui::RadioButton("Route clearance", show_route)) {
-      show_route = true;
+    ImGui::RadioButton("2D occupancy", &mode, static_cast<int>(ResultView::Grid));
+    Trace("grid_view");
+    ImGui::SameLine();
+    ImGui::RadioButton("Route clearance", &mode, static_cast<int>(ResultView::Route));
+    Trace("route_view");
+    if (mode != static_cast<int>(result_view)) {
+      result_view = static_cast<ResultView>(mode);
+      route_playback.playing = false;
       lidar_playback.playing = false;
     }
-    Trace("route_view");
-    if (show_route) {
+    if (result_view == ResultView::Route) {
       RouteResults(scale);
+      return;
+    }
+    if (result_view == ResultView::Grid) {
+      if (!grid) {
+        ImGui::TextDisabled("%s", grid_job.valid() ? "Building occupancy grid..." : "Build a 2D map from the registered scans.");
+        return;
+      }
+      if (ImGui::Button("Fit")) FitGrid(grid_view,*grid);
+      ImGui::SameLine();
+      ImGui::TextDisabled("%d × %d cells at %.2f m",grid->width,grid->height,grid->resolution_m);
+      ImGui::TextUnformatted("White: free   Black: occupied   Gray: unknown");
+      DrawGrid(grid_view,grid_texture,scale);
       return;
     }
     if (preview) {

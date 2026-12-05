@@ -1,4 +1,5 @@
 #include "lidar_viewer/mapping.hpp"
+#include "lidar_viewer/occupancy_grid.hpp"
 #include "lidar_viewer/traversability.hpp"
 
 #include <chrono>
@@ -40,6 +41,66 @@ FrameHandle WriteScan(const fs::path & path, const std::vector<KittiPoint> & wor
   handle.path = path;
   handle.format = InputFormat::KittiXyzi;
   return handle;
+}
+
+void CheckOccupancyGrid(const fs::path & directory)
+{
+  const std::vector<FrameHandle> frames{
+    WriteScan(directory/"grid.bin", {{2.24f,.02f,0,1}, {0,2.24f,-.89f,1}, {-1.74f,0,2.7f,1},
+      {0,-2.24f,0,1}, {-1.25f,-1.25f,0,1}}, 0,0),
+    WriteScan(directory/"grid-rejected.bin", {{.02f,2.24f,0,1}}, 0,0),
+  };
+  m::MethodResult map{m::Method::Gicp, {}, {}};
+  m::ScanResult scan;
+  scan.frame = 10;
+  scan.pose = m::Pose{};
+  map.scans.push_back(scan);
+  m::ScanResult rejected;
+  rejected.frame = 11;
+  map.scans.push_back(rejected);
+  m::GridOptions settings{{{.15f,1.f},.8f,{0,0,1}},.1f};
+  m::Progress progress;
+  const auto grid = m::BuildOccupancyGrid(frames,10,map,settings,progress);
+  Require(grid && progress.completed.load() == frames.size(), "Incomplete occupancy grid");
+  const auto cell = [](const m::OccupancyGrid & image, double x, double y) {
+    const auto ix = static_cast<int>(std::floor((x-image.origin_x_m)/image.resolution_m));
+    const auto iy = static_cast<int>(std::floor((y-image.origin_y_m)/image.resolution_m));
+    if (ix < 0 || ix >= image.width || iy < 0 || iy >= image.height) return m::Occupancy::Unknown;
+    return image.cells.at(static_cast<std::size_t>(image.height-1-iy)*image.width+ix);
+  };
+  Require(cell(*grid,1.05,.02) == m::Occupancy::Free && cell(*grid,2.24,.02) == m::Occupancy::Occupied,
+    "Ray did not clear the cells up to its obstacle");
+  Require(cell(*grid,2.37,.02) == m::Occupancy::Unknown && cell(*grid,1.05,.52) == m::Occupancy::Unknown,
+    "Occluded or unobserved cells were cleared");
+  Require(cell(*grid,.02,1.05) == m::Occupancy::Free && cell(*grid,.02,2.24) == m::Occupancy::Unknown &&
+    cell(*grid,-1.74,.02) == m::Occupancy::Unknown, "Ground, overhang or rejected scan became an obstacle");
+  Require(cell(*grid,.02,-2.24) == m::Occupancy::Occupied && cell(*grid,-1.25,-1.25) == m::Occupancy::Occupied,
+    "Negative or diagonal ray placement is incorrect");
+  const auto background = WriteScan(directory/"grid-background.bin", {{3.24f,.02f,0,1}}, 0,0);
+  auto repeated_frames = frames;
+  while (repeated_frames.size() < 8) {
+    scan.frame = 10+repeated_frames.size();
+    repeated_frames.push_back(background);
+    map.scans.push_back(scan);
+  }
+  const auto updated = m::BuildOccupancyGrid(repeated_frames,10,map,settings,progress);
+  Require(updated && cell(*updated,2.24,.02) == m::Occupancy::Free &&
+    cell(*updated,3.24,.02) == m::Occupancy::Occupied, "Recent observations did not clear a transient obstacle");
+  const auto exported = m::ExportOccupancyGrid(*grid,directory);
+  const auto repeated = m::ExportOccupancyGrid(*grid,directory);
+  Require(exported != repeated, "Export reused an existing directory");
+  std::ifstream pgm(exported/"map.pgm",std::ios::binary);
+  std::string magic, dimensions, maximum;
+  std::getline(pgm,magic);
+  std::getline(pgm,dimensions);
+  std::getline(pgm,maximum);
+  std::vector<m::Occupancy> pixels(grid->cells.size());
+  pgm.read(reinterpret_cast<char *>(pixels.data()),static_cast<std::streamsize>(pixels.size()));
+  Require(pgm && magic == "P5" && maximum == "255" && pixels == grid->cells &&
+    dimensions == std::to_string(grid->width) + " " + std::to_string(grid->height), "Invalid binary PGM export");
+  Require(fs::is_regular_file(exported/"map.yaml"), "Missing grid metadata");
+  progress.cancel.store(true);
+  Require(!m::BuildOccupancyGrid(repeated_frames,10,map,settings,progress), "Cancelled grid generation returned a result");
 }
 
 void CheckTraversability(const fs::path & directory)
@@ -253,6 +314,7 @@ int main()
     Require(LoadFrame(pcd).points.size() == obstacle_fixture.map.size(), "Obstacle export changed the full map");
 
     CheckTraversability(fixture.directory);
+    CheckOccupancyGrid(fixture.directory);
 
     progress.cancel.store(true);
     Require(!m::PreviewLoop(frames, 10, opts, drifted, loop_options, progress), "Cancelled loop returned a preview");

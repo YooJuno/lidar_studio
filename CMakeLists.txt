@@ -179,7 +179,8 @@ target_link_libraries(lidar_viewer_export PRIVATE Boost::headers)
 target_link_libraries(lidar_viewer_export PUBLIC lidar_viewer_roi lidar_viewer_bag Threads::Threads)
 lidar_warnings(lidar_viewer_export)
 
-add_library(lidar_viewer_mapping STATIC src/algorithms/mapping.cpp src/algorithms/traversability.cpp)
+add_library(lidar_viewer_mapping STATIC
+  src/algorithms/mapping.cpp src/algorithms/occupancy_grid.cpp src/algorithms/traversability.cpp)
 target_link_libraries(lidar_viewer_mapping PUBLIC lidar_viewer_export PRIVATE pcl_registration pcl_filters Eigen3::Eigen)
 lidar_warnings(lidar_viewer_mapping)
 
