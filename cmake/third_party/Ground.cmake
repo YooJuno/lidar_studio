@@ -1,5 +1,6 @@
 # Build only the pinned segmentation cores. Studio-specific adapters and
 # generated headers leave the source checkouts under third_party/ unchanged.
+include("${CMAKE_CURRENT_LIST_DIR}/ApplyVendorPatch.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/FugSeg.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/GSeg3D.cmake")
 

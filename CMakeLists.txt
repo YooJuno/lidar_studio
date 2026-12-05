@@ -130,7 +130,7 @@ if(LIDAR_VIEWER_ENABLE_ROSBAG AND rosbag2_cpp_FOUND AND sensor_msgs_FOUND AND tf
   message(STATUS "Live ROS 2 input and raw MCAP recording enabled")
 endif()
 
-add_library(lidar_viewer_native SHARED src/inference/detector_native.cpp)
+add_library(lidar_viewer_native SHARED src/inference/adapters/detector_native.cpp)
 lidar_warnings(lidar_viewer_native)
 # Do not fuse or reassociate float32 feature operations: preserve NumPy bits.
 if(MSVC)
@@ -180,8 +180,13 @@ target_link_libraries(lidar_viewer_export PUBLIC lidar_viewer_roi lidar_viewer_b
 lidar_warnings(lidar_viewer_export)
 
 add_library(lidar_viewer_mapping STATIC
-  src/algorithms/mapping.cpp src/algorithms/lio_mapping.cpp src/algorithms/mapping_kiss.cpp
-  src/algorithms/mapping_motion.cpp src/algorithms/mapping_loam.cpp src/algorithms/occupancy_grid.cpp src/algorithms/traversability.cpp)
+  src/algorithms/mapping.cpp src/algorithms/lio_mapping.cpp
+  src/algorithms/odometry/scan_metadata.cpp
+  src/algorithms/odometry/continuous_icp.cpp
+  src/algorithms/odometry/upstream/kiss_icp_adapter.cpp
+  src/algorithms/odometry/upstream/kinematic_icp_adapter.cpp
+  src/algorithms/odometry/upstream/loam_adapter.cpp
+  src/algorithms/occupancy_grid.cpp src/algorithms/traversability.cpp)
 target_link_libraries(lidar_viewer_mapping PUBLIC lidar_viewer_export PRIVATE pcl_registration pcl_filters Eigen3::Eigen)
 lidar_warnings(lidar_viewer_mapping)
 

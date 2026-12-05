@@ -1,0 +1,28 @@
+--- a/fugseg/fugseg.h
++++ b/fugseg/fugseg.h
+@@ -100,6 +100,25 @@
+         ~GroundExtractor();
+
+     public:
++        // LiDAR Studio integration: sensor origin/noise, no KITTI vehicle crop,
++        // and dynamic buffers for scans larger than the upstream 134400 limit.
++        void ConfigureSensor(float height, float horizontal_deg, float vertical_deg,
++                             float range_sigma, size_t capacity) {
++            _lidarHeight = height;
++            _maxHeightSeed = 0.3f - height;
++            _close_region_boundary_x_neg = 0;
++            _close_region_boundary_x_pos = 0;
++            _close_region_boundary_y = 0;
++            _m2_theta = horizontal_deg * static_cast<float>(PI/180.0);
++            _m2_theta *= _m2_theta;
++            _m2_phi = vertical_deg * static_cast<float>(PI/180.0);
++            _m2_phi *= _m2_phi;
++            _m2_ra = range_sigma * range_sigma;
++            if (capacity > static_cast<size_t>(_range2d.size())) {
++                _range2d.resize(static_cast<Eigen::Index>(capacity));
++                _yaws.resize(static_cast<Eigen::Index>(capacity));
++            }
++        }
+         bool ExtractGround(const fugseg::Cloud& cloud, fugseg::Cluster3D& cluster_ground, fugseg::Cluster3D& cluster_others);
+
+     private:

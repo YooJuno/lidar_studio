@@ -1,4 +1,4 @@
-#include "mapping_motion_internal.hpp"
+#include "odometry/odometry_internal.hpp"
 
 #include "lidar_viewer/example_dataset.hpp"
 #include "lidar_viewer/platform.hpp"

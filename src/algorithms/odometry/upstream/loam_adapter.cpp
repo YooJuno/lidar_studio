@@ -1,4 +1,4 @@
-#include "mapping_motion_internal.hpp"
+#include "../odometry_internal.hpp"
 
 #ifdef LIDAR_STUDIO_HAS_LOAM
 #include <loam/loam.h>

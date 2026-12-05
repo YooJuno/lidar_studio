@@ -2,11 +2,11 @@
 
 ## External algorithms
 
-`third_party/` holds the pinned FugSeg, DFKI GSeg3D and KAIST Patchwork checkouts and dependency notices. The parent repository records each source commit. `git submodule update --init --recursive` restores those versions.
+`third_party/` holds the FugSeg, GSeg3D and Patchwork++ submodules, the pinned LineFit source snapshot and dependency notices. `git submodule update --init --recursive` restores the recorded submodule revisions.
 
-`cmake/third_party/` selects the vendor cores, pins Dear ImGui and generates the FugSeg and GSeg3D integration headers in the build tree. Studio's adapters convert inputs, map parameters and map results back to source points. [Source and license notices](../THIRD_PARTY_NOTICES.md)
+`cmake/third_party/` selects the ground-segmentation cores and pins the ImGui and odometry downloads by commit or release and archive hash. The FugSeg, GSeg3D, LOAM and Elevator-LIO patches live in `cmake/third_party/patches/`. CMake applies them to copies of the affected files in the build directory. Keep new third-party sources at their pinned upstream revision and implement format conversion, settings and result handling in Studio adapters. [Source and license notices](../THIRD_PARTY_NOTICES.md)
 
-Learned inference weights are managed by their installers. Object detection has a versioned model manifest in `python/lidar_detection/models.py`. The TerraSeg installer pins the official source and the worker verifies its checkpoint. Inference wrappers and worker protocols live in Studio source.
+Object detection uses the published ONNX models listed with their hashes in `python/lidar_detection/models.py`. The CenterPoint installer writes a separate portable inference graph that connects the published encoder and head. The original ONNX files stay intact. TransFusion loads the published ONNX graph directly. TerraSeg runs from a verified upstream checkout with a verified checkpoint. [Source and license notices](../THIRD_PARTY_NOTICES.md)
 
 ## Studio code
 
@@ -17,9 +17,11 @@ Learned inference weights are managed by their installers. Object detection has 
 | `src/io/` | Live input routing, ROS bag readers in `bag/`, direct sensors and PCAP in `ethernet/`, point cloud files in `pointcloud/`. |
 | `src/alignment/` and `src/roi/` | IMU alignment, box operations and point exports. |
 | `src/algorithms/ground/builtin/` | Studio's Fast grid, Grid and RANSAC implementations. |
-| `src/algorithms/ground/upstream/` | Studio adapters for FugSeg, GSeg3D and Patchwork. |
+| `src/algorithms/ground/upstream/` | Studio adapters for FugSeg, GSeg3D, LineFit and Patchwork++. |
+| `src/algorithms/odometry/` | Studio continuous-time ICP and shared scan metadata. `upstream/` contains the KISS-ICP, Kinematic-ICP and LOAM adapters. |
+| `tools/rko_lio/` and `tools/elevator_lio/` | Studio replay executables for the upstream estimators. |
 | `src/algorithms/` | Ground dispatch and clustering, with optional GPU backends in `cuda/` and Kalman tracking in `tracking/`. |
-| `src/inference/` and `python/lidar_detection/` | Model subprocess transport, object and TerraSeg lifecycles, detector preprocessing and decoding. |
+| `src/inference/` and `python/lidar_detection/` | Model subprocess transport and lifecycle. The `adapters/` directories contain detector input packing and output decoding. |
 | `src/datasets/` and `src/training/` | Dataset review, bundled example manifests and training jobs. |
 | `src/benchmark/` and `tools/benchmark_perception.py` | Ordered offline replay, evaluation and report generation. The native runner calls the same ground, detection and tracking code as Studio. |
 | `src/settings/` and `src/platform/` | Configuration, settings and system file dialogs. |

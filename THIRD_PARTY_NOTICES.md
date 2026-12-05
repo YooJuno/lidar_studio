@@ -20,6 +20,8 @@ third-party code, model weights, datasets or dataset-derived media.
 Files marked `SPDX-License-Identifier: Apache-2.0`, including the detection
 preprocessing/postprocessing adapters and native helper, retain that license.
 The third-party algorithm adapters retain their upstream attribution.
+The build-time compatibility changes for FugSeg, GSeg3D, LOAM and
+Elevator-LIO are listed in [the patch directory](cmake/third_party/patches).
 
 ## Optional offline odometry
 

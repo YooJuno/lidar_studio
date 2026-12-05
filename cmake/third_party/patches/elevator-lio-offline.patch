@@ -1,0 +1,150 @@
+--- a/include/estimator/IMUProcess.h
++++ b/include/estimator/IMUProcess.h
+@@ -29,10 +29,10 @@
+     /************ 固定大小的数组 ************/
+     static constexpr int MAX_LEN = 1000;
+     // IMU 数组
+-    array<Vector3d, MAX_LEN> imu_acc_buffer;
+-    array<Vector3d, MAX_LEN> imu_gyr_buffer;
++    std::array<Vector3d, MAX_LEN> imu_acc_buffer;
++    std::array<Vector3d, MAX_LEN> imu_gyr_buffer;
+     // 时间戳数组
+-    array<double, MAX_LEN> time_buffer;
++    std::array<double, MAX_LEN> time_buffer;
+     // 状态数组
+     std::vector<State, Eigen::aligned_allocator<State>> states_imu;
+     /************ 对外接口函数 ************/
+--- a/src/estimator/ESEKF.cpp
++++ b/src/estimator/ESEKF.cpp
+@@ -353,6 +353,7 @@
+ EskfEstimator::~EskfEstimator() = default;
+
+
++#if 0  // OpenCV debug window
+ #include <opencv2/opencv.hpp>
+ #include <opencv2/highgui.hpp>
+ #include <opencv2/imgproc.hpp>
+@@ -515,11 +516,11 @@
+  * @brief 利用lidar数据进行更新，寻找最近邻点、匹配对应点、迭代 kalman 更新当前状态 state_，迭代过程存储在s_next_v中
+  * @param Dedistort_clouds_lidar 去畸变点云，lidar坐标系
+  */
++#endif
+ void EskfEstimator::UpdateByLidarIESKF(PointCloudXYZI &Dedistort_clouds_lidar) {
+     const auto update_begin_tp = SteadyClock::now();
+     state_vector_post_.clear();
+     State s_next = state_;
+-    if (CovMatrix_vis) visualizeCovarianceMatrix(state_.P, createStateLabels());
+     const int iter_num = std::max(1, lidar_ieskf_max_iterations);
+     int point_num = Dedistort_clouds_lidar.points.size();
+     if (point_num < 10) {
+@@ -1581,7 +1582,7 @@
+             const std::string pcd_filename = runtimeLogger().makePrefixedPath(
+                     LogFileChannel::IkdTreeSnapshot, "_" + timestamp + ".pcd");
+             if (!pcd_filename.empty() && runtimeLogger().shouldLog(LogFileChannel::IkdTreeSnapshot)) {
+-                if (pcl::io::savePCDFileBinary(pcd_filename, *cloud_ikdtree) == 0) {
++                if (false) {
+                     LOG_WARN(Map, "saved ikdtree snapshot to " << pcd_filename << ", size=" << cloud_ikdtree->size());
+                 } else {
+                     LOG_ERROR(Map, "failed to save ikdtree snapshot to " << pcd_filename);
+@@ -1633,7 +1634,7 @@
+             const std::string pcd_filename = runtimeLogger().makePrefixedPath(
+                     LogFileChannel::IkdTreeSnapshot, "_" + timestamp + ".pcd");
+             if (!pcd_filename.empty() && runtimeLogger().shouldLog(LogFileChannel::IkdTreeSnapshot)) {
+-                if (pcl::io::savePCDFileBinary(pcd_filename, *cloud_ikdtree) == 0) {
++                if (false) {
+                     LOG_WARN(Map, "saved ikdtree snapshot to " << pcd_filename << ", size=" << cloud_ikdtree->size());
+                 } else {
+                     LOG_ERROR(Map, "failed to save ikdtree snapshot to " << pcd_filename);
+--- a/src/estimator/IMUProcess.cpp
++++ b/src/estimator/IMUProcess.cpp
+@@ -13,13 +13,13 @@
+
+ using namespace std;
+
+-#include <opencv2/opencv.hpp>
+ #include <deque>
+ #include <vector>
+ #include <string>
+ #include <cmath>
+ #include <iomanip>
+
++#if 0  // OpenCV debug window
+ class StatePlotter {
+ public:
+     // 配置参数
+@@ -144,6 +144,7 @@
+  * @param time_stamp
+  */
+ //TODO 初始化问题
++#endif
+ void IMUProcess::integration(Vector3d IMU_acc, Vector3d IMU_gyr, double time_stamp) {
+
+     /* ---------- 1. 写入环形缓冲 ---------- */
+@@ -173,6 +174,7 @@
+         State state_next = predictOnce(states_imu[prev] , acc_avg , gyr_avg, dt, time_stamp);
+
+         // 状态可视化
++#if 0  // OpenCV plot updates
+         if (EleState_vis) {
+             static StatePlotter plotter("Elevator State Monitor", {"Vz (Vel)", "Az (Acc)", "Z (Pos)"});
+             // 2. 准备数据并更新
+@@ -185,6 +187,7 @@
+             plotter.update(current_vals, state_next.in_elevator);
+         }
+
++#endif
+         if (!elevator_enable) {
+             ELEVATOR_TRIGGER = false;
+             EXIT_FROM_ELEVATOR = false;
+--- a/src/node/map.cpp
++++ b/src/node/map.cpp
+@@ -6,6 +6,7 @@
+  */
+
+ #include "support/LIONode.h"
++#if 0  // ROS application I/O and trajectory conversion
+ #include <fstream>
+ #include <sstream>
+ #include <unordered_map>
+@@ -185,6 +186,9 @@
+ /**
+  * @brief 根据当前位置动态移动局部地图，减少内存占用
+  */
++#endif
++extern std::shared_ptr<EskfEstimator> p_eskf_estimator;
++
+ void LIONode::lasermap_fov_segment() {
+     if (!ikd_map) return;
+     if (p_eskf_estimator -> get_prior_states().empty()) return;
+@@ -211,6 +215,7 @@
+     ikd_map->init(min_filter_size > 0.0 ? min_filter_size : filter_size);
+ }
+
++#if 0  // ROS application map relocation
+ void build_kdtree_from_file() {
+     if (relocation_enable) {
+         PointCloudXYZI::Ptr cloud_init_world(new PointCloudXYZI);
+@@ -226,3 +231,4 @@
+         std::cout << "[build_kdtree_from_file] Load Points Numble : " << cloud_init_world_downsampled->points.size() << std::endl;
+     }
+ }
++#endif
+--- a/include/support/YamlReader.cpp
++++ b/include/support/YamlReader.cpp
+@@ -1,3 +1,5 @@
++#include <filesystem>
++#include <fstream>
+ /*
+  * Copyright (c) 2026 xiaofan
+  * SPDX-License-Identifier: MIT
+@@ -71,7 +73,9 @@
+     rootNode_ = YAML::Node(YAML::NodeType::Map);
+     try {
+         for (const auto& file_path : filePaths_) {
+-            const YAML::Node file_node = YAML::LoadFile(file_path);
++            std::ifstream input(std::filesystem::u8path(file_path));
++            if (!input) throw YAML::BadFile(file_path);
++            const YAML::Node file_node = YAML::Load(input);
+             if (!mergeDisjointYaml(rootNode_, file_node, file_path)) {
+                 fileLoaded_ = false;
+                 return false;

@@ -8,6 +8,8 @@
     "glew",
     "nanoflann",
     "ceres",
+    "tbb",
+    "yaml-cpp",
     {
       "name": "pcl",
       "default-features": false

@@ -12,9 +12,9 @@ MAX_POINTS=4_000_000
 
 def create_detector(folder,provider,model,cpu_threads=0):
     if model=='transfusion':
-        from .transfusion import TransFusion
+        from .adapters.transfusion import TransFusion
         return TransFusion(folder,provider,cpu_threads=cpu_threads)
-    from .centerpoint import CenterPoint
+    from .adapters.centerpoint import CenterPoint
     return CenterPoint(folder,provider,model,cpu_threads=cpu_threads)
 
 def read_exact(stream,count):
