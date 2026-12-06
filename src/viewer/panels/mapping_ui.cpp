@@ -5,13 +5,12 @@
 #include "lidar_viewer/lio_mapping.hpp"
 #include "lidar_viewer/occupancy_grid.hpp"
 #include "lidar_viewer/platform.hpp"
+#include "lidar_viewer/rendering.hpp"
 #include "lidar_viewer/traversability.hpp"
 #include "lidar_viewer/ui_icons.hpp"
 #include "lidar_viewer/ui_theme.hpp"
 #include "../frame_processing.hpp"
 
-#include <GL/glew.h>
-#include <GLFW/glfw3.h>
 #include <imgui.h>
 
 #include <algorithm>
@@ -221,7 +220,7 @@ void FitGrid(MapView & view, const m::OccupancyGrid & grid)
   view.zoom = 1;
 }
 
-void DrawGrid(MapView & view, GLuint texture, float scale)
+void DrawGrid(MapView & view, std::uintptr_t texture, float scale)
 {
   const auto available = ImGui::GetContentRegionAvail();
   const ImVec2 size{std::max(1.f, available.x), std::max(180*scale, available.y-4*scale)};
@@ -505,7 +504,7 @@ struct MappingWorkspace::Impl
   MapView grid_view;
   float grid_resolution_m{kDefaultGridResolutionM};
   bool grid_local_ground{false}, grid_robot_footprint{true};
-  GLuint grid_texture{};
+  std::unique_ptr<rendering::Texture2D> grid_texture;
   std::shared_ptr<const m::OccupancyGrid> grid;
   m::GridOptions built_grid_options;
   std::future<std::optional<GridBuild>> grid_job;
@@ -549,7 +548,6 @@ struct MappingWorkspace::Impl
   ~Impl()
   {
     if (progress) progress->cancel.store(true);
-    if (grid_texture && glfwGetCurrentContext()) glDeleteTextures(1,&grid_texture);
   }
 
   bool Processing() const
@@ -826,19 +824,9 @@ struct MappingWorkspace::Impl
     built_grid_options = outcome.options;
     saved_grid_folder.clear();
     FitGrid(grid_view,*grid);
-    if (!grid_texture) glGenTextures(1,&grid_texture);
-    GLint previous_texture, previous_alignment;
-    glGetIntegerv(GL_TEXTURE_BINDING_2D,&previous_texture);
-    glGetIntegerv(GL_UNPACK_ALIGNMENT,&previous_alignment);
-    glBindTexture(GL_TEXTURE_2D,grid_texture);
-    glPixelStorei(GL_UNPACK_ALIGNMENT,1);
-    glTexImage2D(GL_TEXTURE_2D,0,GL_R8,grid->width,grid->height,0,GL_RED,GL_UNSIGNED_BYTE,grid->cells.data());
-    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
-    const GLint grayscale[] = {GL_RED,GL_RED,GL_RED,GL_ONE};
-    glTexParameteriv(GL_TEXTURE_2D,GL_TEXTURE_SWIZZLE_RGBA,grayscale);
-    glPixelStorei(GL_UNPACK_ALIGNMENT,previous_alignment);
-    glBindTexture(GL_TEXTURE_2D,static_cast<GLuint>(previous_texture));
+    if (!grid_texture) grid_texture=rendering::CreateOpenGlTexture();
+    grid_texture->UploadGrayscale(grid->width,grid->height,
+      reinterpret_cast<const std::uint8_t *>(grid->cells.data()),grid->cells.size());
   }
 
   void SaveGrid()
@@ -1550,7 +1538,7 @@ struct MappingWorkspace::Impl
     ImGui::AlignTextToFramePadding();
     ImGui::TextDisabled("%s",extent);
     DrawGridLegend(scale);
-    DrawGrid(grid_view,grid_texture,scale);
+    DrawGrid(grid_view,grid_texture ? grid_texture->UiHandle() : 0,scale);
   }
 
   void SetResultView(ResultView next)

@@ -58,6 +58,12 @@ find_package(glfw3 CONFIG REQUIRED)
 find_package(GLEW REQUIRED)
 find_package(OpenGL REQUIRED)
 include(cmake/third_party/ImGui.cmake)
+add_library(lidar_viewer_rendering STATIC
+  src/viewer/render/gl_programs.cpp
+  src/viewer/render/scene_renderer.cpp)
+target_include_directories(lidar_viewer_rendering PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(lidar_viewer_rendering PRIVATE glfw GLEW::GLEW OpenGL::GL lidar_viewer_imgui)
+lidar_warnings(lidar_viewer_rendering)
 find_package(PCL REQUIRED COMPONENTS common filters kdtree segmentation registration)
 find_package(Boost REQUIRED)
 
@@ -195,7 +201,6 @@ add_executable(lidar_studio
   src/viewer/viewer_app.cpp
   src/viewer/camera.cpp
   src/viewer/frame_processing.cpp
-  src/viewer/render/gl_programs.cpp
   src/viewer/panels/about_ui.cpp
   src/viewer/panels/benchmark_ui.cpp
   src/viewer/panels/mapping_ui.cpp
@@ -232,6 +237,7 @@ target_link_libraries(lidar_studio PRIVATE
   lidar_viewer_geometry
   lidar_viewer_bag
   lidar_viewer_imgui
+  lidar_viewer_rendering
   lidar_viewer_roi
   lidar_viewer_file_dialog
   lidar_viewer_live
@@ -260,6 +266,10 @@ include(cmake/ExampleData.cmake)
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(rendering_smoke_test tests/rendering_smoke.cpp)
+  target_link_libraries(rendering_smoke_test PRIVATE lidar_viewer_rendering glfw GLEW::GLEW OpenGL::GL)
+  add_test(NAME rendering_smoke_test COMMAND rendering_smoke_test)
+  set_tests_properties(rendering_smoke_test PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
   add_executable(mapping_smoke_test tests/mapping_smoke.cpp)
   target_link_libraries(mapping_smoke_test PRIVATE lidar_viewer_mapping)
   add_test(NAME mapping_smoke_test COMMAND mapping_smoke_test)
