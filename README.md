@@ -39,6 +39,8 @@ Sensor-specific methods use the required scan lines, point timestamps or synchro
 
 On an Apple M1 Pro, replaying Campus2 with Elevator-LIO and RKO-LIO and building both 3D maps took **172.1 s before and 136.3 s after** the replay and fusion changes (21% shorter). This comparison uses one run per build with the recording already prepared and stops before export.
 
+**Mapping → Local driving** shows how recent LiDAR evidence, vehicle footprint and a braking-distance model affect five candidate paths at each replay frame. Compare measured terrain against a fixed height band with the same odometry. [Local driving workflow and research references](docs/local-driving.md)
+
 ## Perception benchmark
 
 Replay the same scans through selected ground methods, learned detectors and tracking profiles. Import the extracted **nuScenes** dataset for quantitative scores. For pointwise ground evaluation, include the **LiDARSeg** labels. [Benchmark guide and dataset downloads](docs/benchmark.md).

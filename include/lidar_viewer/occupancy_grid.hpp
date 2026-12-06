@@ -2,6 +2,8 @@
 
 #include "lidar_viewer/mapping.hpp"
 
+namespace lidar_viewer {class PreparedRoi;}
+
 namespace lidar_viewer::mapping
 {
 enum class Occupancy : std::uint8_t {Occupied = 0, Unknown = 205, Free = 254};
@@ -25,6 +27,7 @@ struct GridOptions
   float resolution_m{.10f};
   // No terrain settings selects the original constant-height projection.
   std::optional<GridTerrainOptions> terrain;
+  bool allow_unobserved{false};
 };
 
 struct OccupancyGrid
@@ -39,8 +42,10 @@ struct OccupancyGrid
 };
 
 // With local terrain enabled, project rays through the obstacle band above measured ground.
+// Sensor-space ROI exclusions discard the entire return, including its ray.
 std::optional<OccupancyGrid> BuildOccupancyGrid(const std::vector<FrameHandle> & frames,
-  std::size_t first_frame, const MethodResult & map, const GridOptions & options, Progress & progress);
+  std::size_t first_frame, const MethodResult & map, const GridOptions & options, Progress & progress,
+  const PreparedRoi * sensor_roi = nullptr);
 
 fs::path ExportOccupancyGrid(const OccupancyGrid & grid, const fs::path & parent);
 }  // namespace lidar_viewer::mapping

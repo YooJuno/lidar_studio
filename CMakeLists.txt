@@ -192,7 +192,8 @@ add_library(lidar_viewer_mapping STATIC
   src/algorithms/odometry/upstream/kiss_icp_adapter.cpp
   src/algorithms/odometry/upstream/kinematic_icp_adapter.cpp
   src/algorithms/odometry/upstream/loam_adapter.cpp
-  src/algorithms/occupancy_grid.cpp src/algorithms/traversability.cpp)
+  src/algorithms/occupancy_grid.cpp src/algorithms/traversability.cpp
+  src/algorithms/local_driving.cpp)
 target_link_libraries(lidar_viewer_mapping PUBLIC lidar_viewer_export PRIVATE pcl_registration pcl_filters Eigen3::Eigen)
 lidar_warnings(lidar_viewer_mapping)
 
@@ -203,6 +204,7 @@ add_executable(lidar_studio
   src/viewer/frame_processing.cpp
   src/viewer/panels/about_ui.cpp
   src/viewer/panels/benchmark_ui.cpp
+  src/viewer/panels/local_driving_ui.cpp
   src/viewer/panels/mapping_canvas.cpp
   src/viewer/panels/mapping_ui.cpp
   src/viewer/panels/training_ui.cpp

@@ -1,4 +1,5 @@
 #include "lidar_viewer/mapping_ui.hpp"
+#include "local_driving_ui.hpp"
 #include "mapping_canvas.hpp"
 
 #include "lidar_viewer/background_worker.hpp"
@@ -30,6 +31,7 @@ namespace
 {
 namespace m = mapping;
 namespace t = traversability;
+namespace l = local_driving;
 using mapping_ui::AnchorColor;
 using mapping_ui::Dot;
 using mapping_ui::DrawGrid;
@@ -44,7 +46,7 @@ using mapping_ui::RevisitColor;
 using mapping_ui::RouteColor;
 using mapping_ui::Trace;
 constexpr float kDefaultGridResolutionM = .10f;
-enum class ResultView {Map, Grid, Route, Elevation};
+enum class ResultView {Map, Grid, Route, LocalDriving, Elevation};
 
 struct Summary
 {
@@ -186,6 +188,12 @@ struct MappingWorkspace::Impl
   std::shared_ptr<const m::MethodResult> route_source;
   std::optional<t::Result> route_result;
   std::future<std::optional<t::Result>> route_job;
+  l::Options local_options;
+  ScanPlayback local_playback;
+  std::optional<std::size_t> local_requested;
+  std::optional<l::Snapshot> local_snapshot;
+  std::unique_ptr<rendering::Texture2D> local_texture;
+  std::future<std::optional<l::Snapshot>> local_job;
   std::vector<Summary> stats;
   std::shared_ptr<const Recording> recording, pending_recording;
   std::shared_ptr<const m::Result> result;
@@ -216,7 +224,8 @@ struct MappingWorkspace::Impl
 
   bool Processing() const
   {
-    return run.valid() || preview_job.valid() || apply_job.valid() || route_job.valid() || grid_job.valid();
+    return run.valid() || preview_job.valid() || apply_job.valid() || route_job.valid() ||
+      grid_job.valid() || local_job.valid();
   }
   bool Busy() const {return Processing() || export_job.valid() || picker.Active();}
 
@@ -241,6 +250,15 @@ struct MappingWorkspace::Impl
     route_result.reset();
     route_source.reset();
     route_playback.playing = false;
+    ClearLocalDriving();
+  }
+
+  void ClearLocalDriving()
+  {
+    if (local_job.valid()) progress->cancel.store(true);
+    local_requested.reset();
+    local_snapshot.reset();
+    local_playback.playing = false;
   }
 
   const PlaybackScan * CurrentPlaybackScan(const m::ScanResult & scan)
@@ -446,6 +464,21 @@ struct MappingWorkspace::Impl
     });
   }
 
+  void StartLocalDriving(const m::ScanResult & scan, std::size_t position)
+  {
+    local_requested = scan.frame;
+    local_snapshot.reset();
+    progress = std::make_shared<m::Progress>();
+    job_total = std::min<std::size_t>(local_options.recent_scans,position+1)*(local_options.local_ground ? 2 : 1);
+    error.clear();
+    message.clear();
+    const std::shared_ptr<const m::MethodResult> odometry(result,&Original());
+    local_job = worker.Submit([recording = recording, odometry, frame = scan.frame, robot = robot,
+      mount = route_mount_m, up = obstacle_layer.up, options = local_options, progress = progress] {
+      return l::EvaluateScan(recording->frames,recording->first,*odometry,frame,robot,mount,up,options,*progress);
+    });
+  }
+
   m::GridOptions GridSettings() const
   {
     m::GridOptions options{obstacle_layer,grid_resolution_m,std::nullopt};
@@ -602,6 +635,16 @@ struct MappingWorkspace::Impl
           message = "2D map generation cancelled.";
         }
       }
+      if (local_job.valid() && local_job.wait_for(now) == ready) {
+        auto snapshot = local_job.get();
+        if (snapshot && local_requested == snapshot->frame) {
+          if (!local_texture) local_texture = rendering::CreateOpenGlTexture();
+          const auto & grid = snapshot->grid;
+          local_texture->UploadGrayscale(grid.width,grid.height,
+            reinterpret_cast<const std::uint8_t *>(grid.cells.data()),grid.cells.size());
+          local_snapshot = std::move(snapshot);
+        }
+      }
       if (const auto file=wheel_picker.Poll()) {
         if (!file->error.empty()) error=file->error;
         else if (!file->path.empty()) wheel.csv=file->path;
@@ -633,7 +676,7 @@ struct MappingWorkspace::Impl
     }
   }
 
-  void RouteControls()
+  void RouteControls(bool local_driving = false)
   {
     ImGui::SeparatorText("Robot profile");
     ImGui::BeginDisabled(Busy());
@@ -651,10 +694,12 @@ struct MappingWorkspace::Impl
     changed |= number("##RouteSlope", robot.max_slope_deg, 0.f, 50.f);
     ImGui::TextDisabled("Maximum step (m)");
     changed |= number("##RouteStep", robot.max_step_m, 0.f, 1.f);
-    ImGui::TextDisabled("Probe ahead (m)");
-    changed |= number("##RouteLookahead", robot.lookahead_m, 0.f, 8.f);
-    Trace("route_lookahead");
-    ImGui::SetItemTooltip("Check a pose straight ahead from each recorded position. Zero checks the recorded position.");
+    if (!local_driving) {
+      ImGui::TextDisabled("Probe ahead (m)");
+      changed |= number("##RouteLookahead", robot.lookahead_m, 0.f, 8.f);
+      Trace("route_lookahead");
+      ImGui::SetItemTooltip("Check a pose straight ahead from each recorded position. Zero checks the recorded position.");
+    }
     if (ImGui::CollapsingHeader("Body clearance and sensor offsets")) {
       ImGui::TextDisabled("Chassis clearance (m)");
       changed |= number("##ChassisClearance", robot.clearance_m, 0.f, std::max(0.f,robot.height_m-.02f));
@@ -666,7 +711,7 @@ struct MappingWorkspace::Impl
       changed |= number("##RouteSensorYaw", robot.lidar_yaw_deg, -180.f, 180.f);
     }
     robot.clearance_m = std::min(robot.clearance_m, std::max(0.f, robot.height_m-.02f));
-    if (Correction()) {
+    if (!local_driving && Correction()) {
       if (ImGui::Checkbox("Use corrected trajectory", &show_corrected)) {
         changed = true;
         grid.reset();
@@ -674,10 +719,14 @@ struct MappingWorkspace::Impl
     }
     if (changed) ClearRoute();
     ImGui::Spacing();
-    ImGui::PushStyleColor(ImGuiCol_Button, ui::SelectionColor());
-    if (ImGui::Button("Analyze route", {-1,0})) StartRoute();
-    Trace("analyze_route");
-    ImGui::PopStyleColor();
+    if (local_driving) {
+      if (local_driving_ui::DrawSettings(local_options)) ClearLocalDriving();
+    } else {
+      ImGui::PushStyleColor(ImGuiCol_Button, ui::SelectionColor());
+      if (ImGui::Button("Analyze route", {-1,0})) StartRoute();
+      Trace("analyze_route");
+      ImGui::PopStyleColor();
+    }
     ImGui::EndDisabled();
   }
 
@@ -946,7 +995,10 @@ struct MappingWorkspace::Impl
       ImGui::TextDisabled("%s %zu / %zu scans", grid_job.valid() ? "Projected" : route_job.valid() ? "Checked" :
         apply_job.valid() ? "Rebuilding" : "Processed", done, job_total);
       ImGui::BeginDisabled(progress->cancel.load());
-      if (ImGui::Button(progress->cancel.load() ? "Stopping..." : "Stop")) progress->cancel.store(true);
+      if (ImGui::Button(progress->cancel.load() ? "Stopping..." : "Stop")) {
+        progress->cancel.store(true);
+        local_playback.playing = false;
+      }
       ImGui::EndDisabled();
     }
     if (previous) {
@@ -963,6 +1015,8 @@ struct MappingWorkspace::Impl
     if (editing_grid) return;
     if (result && !Original().map.empty() && result_view == ResultView::Route) {
       RouteControls();
+    } else if (result && !Original().map.empty() && result_view == ResultView::LocalDriving) {
+      RouteControls(true);
     } else if (result && !Original().map.empty() && result_view==ResultView::Map) {
       ImGui::SeparatorText("Manual loop closure");
       ImGui::BeginDisabled(Busy());
@@ -1211,6 +1265,35 @@ struct MappingWorkspace::Impl
     result_view = next;
     route_playback.playing = false;
     lidar_playback.playing = false;
+    local_playback.playing = false;
+  }
+
+  void LocalDrivingResults(float scale)
+  {
+    const auto & scans = Original().scans;
+    const int begin = static_cast<int>(scans.front().frame+1), end = static_cast<int>(scans.back().frame+1);
+    inspect = std::clamp(inspect,begin,end);
+    local_playback.DrawButton(inspect,begin,end,"local_play","local_pause");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(160*scale);
+    if (ImGui::SliderInt("Scan##LocalDriving",&inspect,begin,end)) local_playback.playing = false;
+    Trace("local_driving_scan");
+    const auto match = [&](int input_scan) {return local_snapshot && local_snapshot->frame+1 == static_cast<std::size_t>(input_scan);};
+    if (!Busy() && (match(inspect) || !scans[static_cast<std::size_t>(inspect-begin)].pose))
+      local_playback.Advance(scans,inspect,begin,end);
+    const auto position = static_cast<std::size_t>(inspect-begin);
+    const auto & scan = scans[position];
+    if (local_job.valid() && local_requested != scan.frame) progress->cancel.store(true);
+    if (!Busy() && scan.pose && local_requested != scan.frame) StartLocalDriving(scan,position);
+    if (match(inspect) && local_texture) {
+      local_driving_ui::DrawSnapshot(*local_snapshot,local_texture->UiHandle(),scale);
+    } else if (local_job.valid()) {
+      ImGui::TextDisabled("Building local observations...");
+    } else if (!scan.pose) {
+      ImGui::TextDisabled("No registered pose for this scan.");
+    } else if (ImGui::SmallButton("Re-evaluate scan") && !Busy()) {
+      StartLocalDriving(scan,position);
+    }
   }
 
   void Results(float scale)
@@ -1291,6 +1374,13 @@ struct MappingWorkspace::Impl
       if (route_tab) {
         SetResultView(ResultView::Route);
         RouteResults(scale);
+        ImGui::EndTabItem();
+      }
+      const bool local_tab = ImGui::BeginTabItem("Local driving");
+      Trace("local_driving_view");
+      if (local_tab) {
+        SetResultView(ResultView::LocalDriving);
+        LocalDrivingResults(scale);
         ImGui::EndTabItem();
       }
       const bool has_lio=std::any_of(result->methods.begin(),result->methods.end(),
@@ -1466,6 +1556,7 @@ void MappingWorkspace::Draw(bool open, const UiLayout & layout, const std::vecto
   if (!open) {
     impl_->lidar_playback.playing = false;
     impl_->route_playback.playing = false;
+    impl_->local_playback.playing = false;
     return;
   }
   impl_->SetInput(input);

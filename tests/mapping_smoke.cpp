@@ -1,4 +1,5 @@
 #include "lidar_viewer/lio_mapping.hpp"
+#include "lidar_viewer/local_driving.hpp"
 #include "lidar_viewer/occupancy_grid.hpp"
 #include "lidar_viewer/traversability.hpp"
 
@@ -328,6 +329,73 @@ void CheckTraversability(const fs::path & directory)
   Require(std::abs(ahead.center.x - 1.f) < .01f && !ahead.collision,
     "The lookahead volume was not placed ahead of the recorded pose");
 }
+
+void CheckLocalDriving(const fs::path & directory)
+{
+  namespace l = lidar_viewer::local_driving;
+  m::OccupancyGrid grid{.10f,-5,-6,140,120,0,std::vector<m::Occupancy>(140*120,m::Occupancy::Free),{}};
+  t::Robot robot;
+  l::Options options;
+  options.horizon_m = 6;
+  options.min_turn_radius_m = 3;
+  m::Progress progress;
+  auto paths = l::EvaluateCandidates(grid,{},robot,options,progress);
+  Require(paths.size()==5,"Open terrain did not return all five curves");
+  for (const auto & path : paths)
+    Require(path.status==l::Status::Observed && std::abs(path.observed_m-6.f)<1e-4f,
+      "Open terrain stopped curvature " + std::to_string(path.curvature_per_m) + " at " + std::to_string(path.observed_m));
+
+  const auto paint = [&](int x, int y, m::Occupancy state) {
+    grid.cells[static_cast<std::size_t>(grid.height-1-y)*grid.width+x]=state;
+  };
+  // A small obstacle in the straight corridor and on the left of the sensor.
+  for (int y = 60; y <= 63; ++y) paint(80,y,m::Occupancy::Occupied);
+  paths = l::EvaluateCandidates(grid,{},robot,options,progress);
+  Require(paths.front().status==l::Status::Blocked && paths.front().limit &&
+    paths.front().observed_m>2 && paths.front().observed_m<3 && paths[4].status==l::Status::Observed,
+    "Footprint did not block the straight path while preserving the right turn");
+  for (int y = 55; y <= 65; ++y) paint(68,y,m::Occupancy::Unknown);
+  paths = l::EvaluateCandidates(grid,{},robot,options,progress);
+  const auto & straight = paths.front();
+  Require(straight.status==l::Status::Unobserved && straight.observed_m<1.8f &&
+    std::find(straight.segments.begin(),straight.segments.end(),l::Status::Blocked)!=straight.segments.end(),
+    "A distant obstacle was hidden or an unobserved gap was counted toward braking distance");
+  std::fill(grid.cells.begin(),grid.cells.end(),m::Occupancy::Unknown);
+  paths = l::EvaluateCandidates(grid,{},robot,options,progress);
+  Require(std::all_of(paths.begin(),paths.end(),[](const auto & path) {
+    return path.status==l::Status::Unobserved && path.observed_m==0 && path.limit;
+  }),"Unseen terrain was cleared beyond the ego footprint");
+
+  const auto empty = WriteScan(directory/"local-sparse.bin",{{2,0,0,1}},0,0);
+  const auto future = WriteScan(directory/"local-future.bin",{{2,0,-1,1}},0,0);
+  m::MethodResult odometry{m::Method::Icp,{}, {}};
+  for (std::size_t i=0;i<2;++i) {
+    m::ScanResult row;
+    row.frame = i+12;
+    row.pose = m::Pose{{0,0,1}};
+    odometry.scans.push_back(row);
+  }
+  const auto snapshot = l::EvaluateScan({empty,future},12,odometry,12,robot,1,{0,0,1},options,progress);
+  const auto without_future = l::EvaluateScan({empty},12,odometry,12,robot,1,{0,0,1},options,progress);
+  Require(snapshot && without_future && snapshot->scans_used==1 && !snapshot->preferred &&
+    snapshot->grid.cells==without_future->grid.cells &&
+    std::all_of(snapshot->grid.cells.begin(),snapshot->grid.cells.end(),[](m::Occupancy cell) {
+      return cell == m::Occupancy::Unknown;
+    }),"Sparse scan used future data or invented free space");
+  options.local_ground = false;
+  const auto self = WriteScan(directory/"local-ego-return.bin",{{.3f,0,-.5f,1}},0,0);
+  const auto obstacle = WriteScan(directory/"local-obstacle-return.bin",{{1.2f,0,-.5f,1}},0,0);
+  const auto masked = l::EvaluateScan({self},12,odometry,12,robot,1,{0,0,1},options,progress);
+  const auto visible = l::EvaluateScan({obstacle},12,odometry,12,robot,1,{0,0,1},options,progress);
+  const auto occupied = [](const l::Snapshot & shot) {
+    return std::find(shot.grid.cells.begin(),shot.grid.cells.end(),m::Occupancy::Occupied) != shot.grid.cells.end();
+  };
+  Require(masked && !occupied(*masked) && visible && occupied(*visible),
+    "The sensor-space body mask leaked self returns or hid an external obstacle");
+  progress.cancel.store(true);
+  Require(!l::EvaluateScan({empty,future},12,odometry,12,robot,1,{0,0,1},options,progress),
+    "Cancelled local replay returned a result");
+}
 }  // namespace
 
 int main()
@@ -521,6 +589,7 @@ int main()
     Require(LoadFrame(pcd).points.size() == obstacle_fixture.map.size(), "Obstacle export changed the full map");
 
     CheckTraversability(fixture.directory);
+    CheckLocalDriving(fixture.directory);
     CheckLioAlignment(fixture.directory);
     CheckOccupancyGrid(fixture.directory);
     CheckLocalGroundGrid(fixture.directory);
