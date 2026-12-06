@@ -28,6 +28,7 @@ struct GridOptions
   // No terrain settings selects the original constant-height projection.
   std::optional<GridTerrainOptions> terrain;
   bool allow_unobserved{false};
+  std::size_t rays_per_scan{8192};
 };
 
 struct OccupancyGrid

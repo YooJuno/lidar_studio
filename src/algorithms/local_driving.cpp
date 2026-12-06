@@ -176,6 +176,8 @@ std::optional<Snapshot> EvaluateScan(const std::vector<FrameHandle> & frames, st
   mapping::MethodResult window{odometry.method,{selected+1-count,selected+1},{}};
   const auto ego = ProjectStart(*selected->pose,robot,up);
   mapping::GridOptions grid_options{{{robot.clearance_m,robot.height_m},mount_height_m,up},.20f,std::nullopt,true};
+  // A short replay window has fewer chances to observe each footprint cell.
+  grid_options.rays_per_scan = 32768;
   if (options.local_ground)
     grid_options.terrain = mapping::GridTerrainOptions{robot.max_slope_deg,robot.max_step_m,0};
   const float yaw = robot.lidar_yaw_deg*kPi/180.f;
