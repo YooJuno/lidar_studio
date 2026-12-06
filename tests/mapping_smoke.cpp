@@ -360,6 +360,8 @@ int main()
     m::Progress progress;
     const auto result = m::Run(frames, 10, opts, {m::Method::Icp, m::Method::Gicp, m::Method::Ndt}, progress);
     Require(progress.completed.load() == frames.size() && result.methods.size() == 3, "Incomplete comparison");
+    Require(result.methods[0].method == m::Method::Icp && result.methods[1].method == m::Method::Gicp &&
+      result.methods[2].method == m::Method::Ndt, "Comparison changed the requested method order");
     for (const auto & method : result.methods) {
       const std::string name = m::MethodName(method.method);
       Require(method.scans[0].status == m::Status::Seed && method.scans[0].frame == 10, name + " incorrect origin");
@@ -373,6 +375,19 @@ int main()
       Require(std::abs(method.scans[4].pose->position.x) < drift_bound, name + " excessive drift on a short revisit");
       Require(method.map.size() > 100 && method.map.size() < world.size()*4, name + " map is not downsampled");
       for (const auto & point : method.map) Require(point.x < 10 && point.y < 10, name + " fused a rejected scan");
+
+      const auto standalone = m::Run(frames, 10, opts, {method.method}, progress);
+      const auto & expected = standalone.methods.front().scans;
+      for (std::size_t i = 0; i < expected.size(); ++i) {
+        const auto & scan = method.scans[i];
+        Require(scan.status == expected[i].status && scan.pose.has_value() == expected[i].pose.has_value(),
+          name + " changed the accepted scans when comparing methods");
+        if (scan.pose) {
+          const auto offset = scan.pose->position - expected[i].pose->position;
+          Require(offset.x*offset.x + offset.y*offset.y + offset.z*offset.z < 1e-8f,
+            name + " changed the estimated pose when comparing methods");
+        }
+      }
     }
 
     if (m::HasKissIcp()) {
