@@ -2,6 +2,7 @@
 #include "lidar_viewer/occupancy_grid.hpp"
 #include "lidar_viewer/traversability.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <fstream>

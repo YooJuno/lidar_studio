@@ -49,3 +49,12 @@
 
      // Compute Associations and accumulate the optimization problem [WARN: Mutates "problem"]
      auto edge_assoc = registration_internal::associateEdges(params, source_eig, target_eig, target_edge_kdtree,
+--- a/src/kdtree.cpp
++++ b/src/kdtree.cpp
+@@ -16,5 +16,5 @@
+
+   // Run the search on the kdtree
+-  tree.findNeighbors(result_set, &query[0]);
++  tree.findNeighbors(result_set, &query[0], {});
+
+   // Setup the return structure

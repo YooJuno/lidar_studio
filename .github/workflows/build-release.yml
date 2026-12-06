@@ -271,9 +271,15 @@ jobs:
           submodules: recursive
       - name: Install dependencies
         run: |
+          unwind_packages=()
+          if [[ "${{ matrix.ubuntu }}" == '22.04' ]]; then
+            # Explicitly select the provider required by glog and Ceres on Jammy.
+            # The runner's LLVM 14 development headers otherwise block APT's resolver.
+            unwind_packages+=(libunwind-dev)
+          fi
           bash tools/install_ubuntu_ci_dependencies.sh ninja-build libglfw3-dev libglew-dev libpcl-dev libceres-dev \
             libnanoflann-dev libcurl4-openssl-dev libssl-dev libarchive-dev libhdf5-dev libblosc-dev libsqlite3-dev zlib1g-dev zenity xvfb xauth x11-utils x11-xserver-utils \
-            libxtst6 ffmpeg python3-pil python3-numpy libgl1-mesa-dri dpkg-dev file libtbb-dev libyaml-cpp-dev
+            libxtst6 ffmpeg python3-pil python3-numpy libgl1-mesa-dri dpkg-dev file libtbb-dev libyaml-cpp-dev "${unwind_packages[@]}"
       - name: Build and test without ROS
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
@@ -364,7 +370,7 @@ jobs:
         run: ./.vcpkg/bootstrap-vcpkg.bat -disableMetrics
       - name: Install macOS dependencies
         if: runner.os == 'macOS'
-        run: brew install pcl ceres-solver glfw glew nanoflann ninja openssl@3 libarchive hdf5 c-blosc
+        run: brew install pcl ceres-solver tbb glfw glew nanoflann ninja openssl@3 libarchive hdf5 c-blosc
       - name: Prepare offline Mac detector and original models
         if: runner.os == 'macOS'
         run: python3 tools/bundle_macos_detector.py --output build-detector
