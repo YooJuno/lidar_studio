@@ -10,16 +10,24 @@
 
 namespace lidar_viewer
 {
+// At the fitted width, neighbouring headings overlap by 10 degrees. The
+// shader can draw each return in the nearest sector and one adjacent sector.
+inline constexpr float kDefaultPanoramaSectorFovDeg = 100.f;
+inline constexpr float kMaxPanoramaSectorFovDeg = 180.f;
+
 // Spherical range view: front in the middle, +Y to the left.
 // Uses measured elevation, never an invented laser/ring ID. No sensor model
 // or uniform vertical channel spacing is assumed.
 struct PanoramaView
 {
   float center_deg{0}, elevation_deg{-10}, horizontal_fov{360}, vertical_fov{40};
+  float sector_horizontal_fov{kDefaultPanoramaSectorFovDeg};
   float range_max{80};
   int color_mode{0}; // Distance / existing point colors.
   bool initialized{false};
   bool four_views{false};
+
+  float HorizontalFov() const {return four_views ? sector_horizontal_fov : horizontal_fov;}
 };
 
 struct PanoramaSector
@@ -29,8 +37,6 @@ struct PanoramaSector
   bool right, lower;
 };
 
-// Neighbouring headings are 90 degrees apart, leaving a 10-degree overlap.
-inline constexpr float kPanoramaSectorFovDeg = 100.f;
 // Bearing order matches the point shader's 90-degree heading assignment.
 inline constexpr std::array<PanoramaSector, 4> kPanoramaSectors{{
   {"Front", 0, false, false}, {"Right", 90, true, true},
@@ -113,8 +119,9 @@ inline std::optional<PanoramaBoxAngles> MeasurePanoramaBox(
 
 inline PanoramaBoxProjection ProjectPanoramaBox(const PanoramaView & view, const PanoramaBoxAngles & box)
 {
+  const float horizontal_fov = view.HorizontalFov();
   if (!std::isfinite(view.center_deg) || !std::isfinite(view.elevation_deg) ||
-    !(view.horizontal_fov >= 2 && view.horizontal_fov <= 360) ||
+    !(horizontal_fov >= 2 && horizontal_fov <= 360) ||
     !(view.vertical_fov >= 2 && view.vertical_fov <= 180)) return {};
   const float top = .5f - (box.high - view.elevation_deg) / view.vertical_fov;
   const float bottom = .5f - (box.low - view.elevation_deg) / view.vertical_fov;
@@ -122,8 +129,8 @@ inline PanoramaBoxProjection ProjectPanoramaBox(const PanoramaView & view, const
   const float offset = WrapDegrees(box.bearing - view.center_deg);
   PanoramaBoxProjection result;
   for (const float turn : {-360.f, 0.f, 360.f}) {
-    const float x_min = .5f + (box.left + offset + turn) / view.horizontal_fov;
-    const float x_max = .5f + (box.right + offset + turn) / view.horizontal_fov;
+    const float x_min = .5f + (box.left + offset + turn) / horizontal_fov;
+    const float x_max = .5f + (box.right + offset + turn) / horizontal_fov;
     // A span below 180 degrees can intersect a 360-degree view at most twice.
     if (x_min < 1 && x_max > 0 && x_min < x_max) {
       result.rects[result.count++] = {x_min, top, x_max, bottom};
@@ -143,6 +150,7 @@ inline void ClampPanorama(PanoramaView & view)
 {
   view.center_deg=WrapDegrees(view.center_deg);
   view.horizontal_fov=std::clamp(view.horizontal_fov,2.f,360.f);
+  view.sector_horizontal_fov=std::clamp(view.sector_horizontal_fov,2.f,kMaxPanoramaSectorFovDeg);
   view.vertical_fov=std::clamp(view.vertical_fov,2.f,180.f);
   const float limit=90-view.vertical_fov*.5f;
   view.elevation_deg=std::clamp(view.elevation_deg,-limit,limit);
@@ -163,7 +171,8 @@ inline void FitPanorama(PanoramaView & view,const std::vector<KittiPoint> & poin
   if(lowest>highest) return;
   const float low=static_cast<float>(std::asin(std::clamp(lowest,-1.,1.))*180/kPi);
   const float high=static_cast<float>(std::asin(std::clamp(highest,-1.,1.))*180/kPi);
-  if (!view.four_views) {view.center_deg=0;view.horizontal_fov=360;}
+  if (view.four_views) view.sector_horizontal_fov=kDefaultPanoramaSectorFovDeg;
+  else {view.center_deg=0;view.horizontal_fov=360;}
   view.elevation_deg=(low+high)*.5f;
   view.vertical_fov=std::clamp(high-low+4.f,6.f,180.f);
   view.initialized=true;ClampPanorama(view);
@@ -175,10 +184,19 @@ inline void PanPanorama(PanoramaView & view,float dx_fraction,float dy_fraction)
 }
 inline void ZoomPanorama(PanoramaView & view,float factor,float x_ndc,float y_ndc)
 {
-  const float h=view.horizontal_fov,v=view.vertical_fov;
-  if (!view.four_views) view.horizontal_fov=std::clamp(h*factor,2.f,360.f);
-  view.vertical_fov=std::clamp(v*factor,2.f,180.f);
-  view.center_deg+=x_ndc*(h-view.horizontal_fov)*.5f;
+  const float v=view.vertical_fov;
+  if (view.four_views) {
+    const float h=view.sector_horizontal_fov;
+    // Stop both axes at the first limit so even the last step preserves the ratio.
+    factor=std::clamp(factor,std::max(2.f/h,2.f/v),std::min(kMaxPanoramaSectorFovDeg/h,180.f/v));
+    view.sector_horizontal_fov=h*factor;
+    view.vertical_fov=v*factor;
+  } else {
+    const float h=view.horizontal_fov;
+    view.horizontal_fov=std::clamp(h*factor,2.f,360.f);
+    view.vertical_fov=std::clamp(v*factor,2.f,180.f);
+    view.center_deg+=x_ndc*(h-view.horizontal_fov)*.5f;
+  }
   view.elevation_deg+=y_ndc*(v-view.vertical_fov)*.5f;ClampPanorama(view);
 }
 } // namespace lidar_viewer

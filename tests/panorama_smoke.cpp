@@ -47,7 +47,7 @@ void TestBoxProjection()
 
   view = PanoramaView{};
   view.elevation_deg = 0;
-  view.horizontal_fov = kPanoramaSectorFovDeg;
+  view.four_views = true;
   const auto diagonal = MeasurePanoramaBox(BoxCorners({9.5, -10.5, -1}, {10.5, -9.5, 1}), {10, -10, 0});
   Check(diagonal.has_value(), "Could not measure a box spanning two sectors");
   const auto front_edge = ProjectPanoramaBox(view, *diagonal);
@@ -74,6 +74,10 @@ void TestBoxProjection()
   const auto rear_pane = ProjectPanoramaBox(view, rear, {-10, 0, 0});
   Check(rear_pane.count == 1 && Near((rear_pane.rects[0].left+rear_pane.rects[0].right)*.5f,.5f),
     "The two edges of a rear box did not reunite in the rear pane");
+  ZoomPanorama(view,.5f,0,0);
+  const auto zoomed_box = ProjectPanoramaBox(view, rear, {-10, 0, 0});
+  Check(zoomed_box.count == 1 && Near(zoomed_box.rects[0].left,.5f-angle/50) &&
+    Near(zoomed_box.rects[0].top,.5f-angle/20), "Detection boxes did not zoom with their pane");
 
   view = PanoramaView{};
   view.elevation_deg = 0;
@@ -98,9 +102,43 @@ void TestBoxProjection()
     "A nonfinite box corner produced an overlay");
 }
 
+void TestFourViewZoom()
+{
+  PanoramaView view;
+  view.four_views = true;
+  view.center_deg = 130;
+  view.horizontal_fov = 210;
+  const float y = .35f;
+  const float anchor = view.elevation_deg+y*view.vertical_fov*.5f;
+  const float ratio = view.HorizontalFov()/view.vertical_fov;
+  ZoomPanorama(view,.8f,.4f,y);
+  Check(Near(view.HorizontalFov(),80) && Near(view.vertical_fov,32) &&
+    Near(view.elevation_deg+y*view.vertical_fov*.5f,anchor), "Four-view zoom did not scale both axes under the pointer");
+  ZoomPanorama(view,1.25f,.4f,y);
+  Check(Near(view.HorizontalFov(),100) && Near(view.vertical_fov,40),
+    "Four-view zoom in and out did not restore both fields of view");
+
+  ZoomPanorama(view,.01f,0,0);
+  Check(Near(view.vertical_fov,2) && Near(view.HorizontalFov()/view.vertical_fov,ratio),
+    "The four-view minimum zoom limit changed the aspect ratio");
+  ZoomPanorama(view,100.f,0,0);
+  Check(Near(view.HorizontalFov(),kMaxPanoramaSectorFovDeg) && Near(view.HorizontalFov()/view.vertical_fov,ratio),
+    "The four-view maximum zoom limit changed the aspect ratio");
+
+  view.sector_horizontal_fov = 20;
+  view.vertical_fov = 80;
+  ZoomPanorama(view,100.f,0,0);
+  Check(Near(view.vertical_fov,180) && Near(view.HorizontalFov(),45),
+    "A tall field of view did not stop both axes at the vertical limit");
+  view.four_views = false;
+  Check(Near(view.center_deg,130) && Near(view.HorizontalFov(),210),
+    "Four-view zoom changed the continuous panorama's horizontal bookmark");
+}
+
 int main()
 {
   TestBoxProjection();
+  TestFourViewZoom();
   Check(Near(SensorAngles({10,0,0})->bearing,0));
   Check(Near(SensorAngles({0,10,0})->bearing,-90));
   Check(Near(SensorAngles({0,-10,0})->bearing,90));
@@ -134,6 +172,8 @@ int main()
   FitPanorama(view,scan,2.3f);
   Check(Near(view.center_deg,saved_center) && Near(view.horizontal_fov,saved_width),
     "Four views changed the horizontal bookmark");
+  Check(Near(view.HorizontalFov(),kDefaultPanoramaSectorFovDeg) && Near(view.vertical_fov,32),
+    "Fitting four views did not restore the sector width and scan elevation span");
   view.four_views=false;
   Check(Near(WrapDegrees(-179-179),2)); // Zoom and pan across the rear seam.
   Check(Near(WrapDegrees(179-(-179)),-2));

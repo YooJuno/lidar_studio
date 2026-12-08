@@ -108,11 +108,11 @@ GLuint CreatePointProgram()
           if (gl_InstanceID==1) {
             int side=delta<0.0 ? -1 : 1;
             delta-=90.0*float(side);
-            if (abs(delta)>u_panorama_view.z*0.5) {
-              gl_Position=vec4(2,2,2,1);
-              return;
-            }
             sector=(sector+side+4)%4;
+          }
+          if (abs(delta)>u_panorama_view.z*0.5) {
+            gl_Position=vec4(2,2,2,1);
+            return;
           }
           v_panorama_pane=ivec2(int(sector==1 || sector==2),int(sector==0 || sector==2));
         } else {

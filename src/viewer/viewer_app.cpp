@@ -2558,7 +2558,7 @@ void SaveSettings(ViewerState & state)
       state.calibration.z_m, state.grid_settings.spacing, state.grid_settings.thickness,
       state.height_color_min, state.height_color_max, state.ui_scale,
       state.camera.panorama.center_deg,state.camera.panorama.elevation_deg,state.camera.panorama.horizontal_fov,
-      state.camera.panorama.vertical_fov,state.camera.panorama.range_max,
+      state.camera.panorama.vertical_fov,state.camera.panorama.sector_horizontal_fov,state.camera.panorama.range_max,
       state.imu_mount.roll_deg, state.imu_mount.pitch_deg, state.imu_mount.yaw_deg,state.tracking_params.max_missed_s}) {
     if (!std::isfinite(value)) throw std::runtime_error("Cannot save a non-finite setting");
   }
@@ -2619,6 +2619,7 @@ void SaveSettings(ViewerState & state)
   const auto & panorama=camera_snapshot.panorama;
   out<<"panorama_center_deg="<<panorama.center_deg<<'\n'<<"panorama_elevation_deg="<<panorama.elevation_deg<<'\n'
     <<"panorama_horizontal_fov="<<panorama.horizontal_fov<<'\n'<<"panorama_vertical_fov="<<panorama.vertical_fov<<'\n'
+    <<"panorama_sector_horizontal_fov="<<panorama.sector_horizontal_fov<<'\n'
     <<"panorama_range_max="<<panorama.range_max<<'\n'<<"panorama_color_mode="<<panorama.color_mode<<'\n'
     <<"panorama_four_views="<<panorama.four_views<<'\n'
     <<"panorama_valid="<<panorama.initialized<<'\n';
@@ -2800,6 +2801,8 @@ void LoadSettingsFile(ViewerState & state, const fs::path & path)
       } else if(key=="panorama_elevation_deg") {state.camera.panorama.elevation_deg=std::clamp(ParseFiniteFloat(value),-90.f,90.f);
       } else if(key=="panorama_horizontal_fov") {state.camera.panorama.horizontal_fov=std::clamp(ParseFiniteFloat(value),2.f,360.f);
       } else if(key=="panorama_vertical_fov") {state.camera.panorama.vertical_fov=std::clamp(ParseFiniteFloat(value),2.f,180.f);
+      } else if(key=="panorama_sector_horizontal_fov") {
+        state.camera.panorama.sector_horizontal_fov=std::clamp(ParseFiniteFloat(value),2.f,lidar_viewer::kMaxPanoramaSectorFovDeg);
       } else if(key=="panorama_range_max") {state.camera.panorama.range_max=std::clamp(ParseFiniteFloat(value),.1f,1000.f);
       } else if(key=="panorama_color_mode") {state.camera.panorama.color_mode=std::clamp(ParseStrictInt(value),0,1);
       } else if(key=="panorama_four_views") {state.camera.panorama.four_views=ParseStrictInt(value)!=0;
@@ -2970,6 +2973,7 @@ void LoadSettings(ViewerState & state)
   state.detector_model_loaded=false;
   state.obstacle_height={};
   state.ground_view=ViewerState::GroundView::All;
+  state.camera.panorama.sector_horizontal_fov=lidar_viewer::kDefaultPanoramaSectorFovDeg;
 #ifdef LIDAR_VIEWER_USER_SETTINGS
   LoadSettingsFile(state,lidar_viewer::ProjectResourcePath(kProfilesDir)/(state.dataset_profile+".cfg"));
 #endif
@@ -5914,8 +5918,7 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
         SectionTitle("Navigation");
         ImGui::Checkbox("Angle grid", &state.grid_settings.enabled);
         auto & p = state.camera.panorama;
-        ImGui::TextDisabled("%.0f° wide  /  %.1f° high",
-          p.four_views ? lidar_viewer::kPanoramaSectorFovDeg : p.horizontal_fov, p.vertical_fov);
+        ImGui::TextDisabled("%.0f° wide  /  %.1f° high",p.HorizontalFov(),p.vertical_fov);
         ImGui::TextDisabled("%s",p.four_views ? "Drag vertically  |  Scroll to zoom" : "Drag to pan  |  Scroll to zoom");
         if (ImGui::Button("Fit scan [F]", {-1, 0})) ResetCameraToFrame(state);
         TraceUi("panorama_reset");
@@ -7470,8 +7473,7 @@ int RunViewer(int argc, char ** argv)
         draw.point_size=state.camera.point_size;
         draw.panorama=panorama;draw.four_views=panorama && p.four_views;
         draw.light_theme=ui::IsLight();draw.panorama_yaw_deg=panorama ? PanoramaYaw(state) : 0.f;
-        draw.panorama_view={p.center_deg,p.elevation_deg,
-          draw.four_views ? lidar_viewer::kPanoramaSectorFovDeg : p.horizontal_fov,p.vertical_fov};
+        draw.panorama_view={p.center_deg,p.elevation_deg,p.HorizontalFov(),p.vertical_fov};
         draw.sensor_rotation=state.roi_frame.rotation;
         const auto & translation=state.roi_frame.translation;
         draw.sensor_translation={translation.x,translation.y,translation.z};

@@ -34,7 +34,7 @@ def main():
         # buffer must retain the 10 m return in the distance palette.
         points.extend([point(-120,0,2),point(-60,0,5),point(30,0,10),point(30,0,60),(0,0,0,.5)])
         points.extend([point(0,0,10),point(180,0,2),point(-90,0,20),point(90,0,5)])
-        points.extend([point(44.8,6,10),point(44.8,6,60),point(-44.8,6,10),
+        points.extend([point(20,8,10),point(44.8,6,10),point(44.8,6,60),point(-44.8,6,10),
                        point(49.8,9,10),point(50.2,12,10)])
         (clouds/f'{frame:04d}.bin').write_bytes(b''.join(struct.pack('<4f',*p) for p in points))
     env=dict(os.environ,XDG_CONFIG_HOME=str(out/'settings'),LIDAR_VIEWER_UI_TRACE='1')
@@ -86,6 +86,8 @@ def main():
                 if run==1:
                     check('panorama_navigation_restored_on_launch',view(prefs)==last_view and prefs['projection_mode']=='panorama')
                     check('four_views_restored_on_launch',prefs['panorama_four_views']=='1')
+                    check('four_view_horizontal_zoom_restored_on_launch',
+                          float(prefs['panorama_sector_horizontal_fov'])==last_sector_fov)
                     capture(x,window,out/'05_restored.png')
                     process.terminate();process.wait(timeout=5);process=None;break
                 check('cli_and_auto_fit_use_sensor_elevation',prefs['projection_mode']=='panorama' and
@@ -133,6 +135,23 @@ def main():
                 check('front_overlap_stops_at_50_degrees',
                       not color_close(sectors.getpixel((966,sector_y(72,12))),expected) and
                       color_close(sectors.getpixel((sector_x(right_center,50.2-90),sector_y(431,12))),expected))
+
+                x.wheel(window,left_center,251,1)
+                zoomed=save()
+                sector_width=float(zoomed['panorama_sector_horizontal_fov'])
+                _,elevation,_,sector_height=view(zoomed)
+                check('four_view_wheel_preserves_aspect_ratio',
+                      sector_width<100 and abs(sector_width/sector_height-100/39)<.01)
+                image_zoomed=capture(x,window,out/'07_four_views_zoomed.png')
+                zoomed_marker=(round(left_center+616*20/sector_width),
+                               round(72+359*(.5-(8-elevation)/sector_height)))
+                check('four_view_points_follow_both_zoom_axes',color_close(image_zoomed.getpixel(zoomed_marker),expected))
+                x.wheel(window,left_center,251,-1)
+                restored=save()
+                check('four_view_wheel_zoom_out_restores_both_axes',
+                      abs(float(restored['panorama_sector_horizontal_fov'])-100)<.01 and
+                      abs(view(restored)[3]-39)<.01)
+
                 c.click('tab_Align');c.enter('##Yaw',90)
                 rotated=capture(x,window,out/'08_four_views_yaw.png')
                 check('positive_yaw_moves_sensor_front_to_the_left_pane',
@@ -184,7 +203,11 @@ def main():
                 second=capture(x,window,out/'04_playing_later.png');x.key(window,'space')
                 check('panorama_playback_continues',changed_pixels(first,second,(500,220,1500,730))>500)
                 c.click('panorama_four_views')
-                last_view=view(save())
+                x.wheel(window,left_center,251,1)
+                last_prefs=save()
+                last_view=view(last_prefs)
+                last_sector_fov=float(last_prefs['panorama_sector_horizontal_fov'])
+                check('four_view_zoom_is_saved',last_sector_fov<100)
                 process.terminate();process.wait(timeout=5);process=None;window=None
         # Dataset files already store their chosen coordinate space. A CLI
         # open must not subtract the floor before the spherical projection.

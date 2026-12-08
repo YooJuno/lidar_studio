@@ -167,7 +167,6 @@ void DrawPanoramaDetections(ImDrawList & draw, const PanoramaOverlay & overlay)
     panes[i] = canvas;
     if (panorama.four_views) {
       view.center_deg = sectors[i].bearing_deg;
-      view.horizontal_fov = lidar_viewer::kPanoramaSectorFovDeg;
       panes[i] = PanoramaPaneRect(canvas,sectors[i]);
     }
     projections[i] = lidar_viewer::PanoramaSensorView(view,overlay.yaw_deg);
