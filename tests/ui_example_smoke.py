@@ -21,6 +21,12 @@ def main():
  def check(name,condition):
   result['checks'][name]=bool(condition)
   if not condition:raise AssertionError(name)
+ def open_quick_preview():
+  # The combo can move and scroll when it reopens. Use rectangles from this opening.
+  after=len(text());c.click('example_sensor')
+  c.rect('example_quick',after=after)
+  selected_after=len(text());c.click('example_quick',after=after)
+  c.click('example_start',after=selected_after)
  try:
   x=X11();subprocess.run(['xrdb','-merge'],input='Xft.dpi: 96\n',text=True,check=True)
   with log_path.open('wb')as log:process=subprocess.Popen([str(private/'build/lidar_studio')],cwd=private,env=env,stdout=log,stderr=subprocess.STDOUT)
@@ -47,8 +53,10 @@ def main():
   after=len(text());c.click('example_selected_info')
   check('viewing_another_row_preserves_selected_example',bool(c.rect('example_hdl32_details',after=after)))
   x.key(window,'Escape')
-  check('escape_keeps_example_chooser_open',bool(c.rect('example_sensor',after=len(text()))))
-  c.click('example_sensor');c.click('example_quick');c.click('example_start');wait(lambda:'Example ready |'in text())
+  after=len(text())
+  check('escape_keeps_example_chooser_open',bool(c.rect('example_sensor',after=after))and
+   'UI example_details_close 'not in text()[after:])
+  open_quick_preview();wait(lambda:'Example ready |'in text())
   wait(lambda:'Opened point cloud:'in text()and' | 6 frames'in text())
   check('one_click_downloads_and_opens_six_scans',len(list(cache.glob('*.bin')))==6)
   check('first_open_fetches_public_files','Example ready | cached 0 / 6'in text())
@@ -57,7 +65,7 @@ def main():
   c.click('tab_Ground');x.move(window,1590,780);time.sleep(.4);a=capture(x,window,out/'01_downloaded.png');time.sleep(.23);b=capture(x,window,out/'02_playing.png')
   check('example_autoplays_without_blocking_controls',changed_pixels(a,b,(380,180,1540,750))>100)
   stamps={p.name:(p.stat().st_mtime_ns,hashlib.sha256(p.read_bytes()).hexdigest())for p in cache.glob('*.bin')}
-  c.click('open_input');c.click('open_examples');c.click('example_sensor');c.click('example_quick');c.click('example_start');wait(lambda:'Example ready | cached 6 / 6'in text())
+  c.click('open_input');c.click('open_examples');open_quick_preview();wait(lambda:'Example ready | cached 6 / 6'in text())
   wait(lambda:text().count('Opened point cloud:')>=2)
   check('cached_open_does_not_download_or_rewrite',stamps=={p.name:(p.stat().st_mtime_ns,hashlib.sha256(p.read_bytes()).hexdigest())for p in cache.glob('*.bin')})
   c.chord('s');saved=out/'settings/lidar_viewer/profiles/example.cfg'
