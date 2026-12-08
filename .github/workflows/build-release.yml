@@ -402,6 +402,12 @@ jobs:
         run: ctest --test-dir build --build-config Release --output-on-failure
       - name: Package
         run: cpack --config build/CPackConfig.cmake -C Release
+      - name: Package Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cpack --config build/CPackConfig.cmake -C Release -G NSIS `
+            -D "CPACK_PACKAGE_FILE_NAME=lidar_studio-${env:RELEASE_VERSION}-Windows-AMD64-Setup"
       - name: Verify packaged preprocessing runtime
         if: runner.os == 'Windows'
         run: cmake --build build --target check-native-package --config Release
@@ -421,12 +427,22 @@ jobs:
           }
           & $viewer.FullName --help
           if ($LASTEXITCODE -ne 0) { throw "Packaged viewer exited with $LASTEXITCODE" }
+          $installer = Get-Item "build/packages/lidar_studio-${env:RELEASE_VERSION}-Windows-AMD64-Setup.exe"
+          $installDir = Join-Path (Resolve-Path build) 'installer-smoke'
+          $setup = Start-Process -FilePath $installer.FullName -ArgumentList '/S', "/D=$installDir" -WindowStyle Hidden -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Setup exited with $($setup.ExitCode)" }
+          foreach ($file in @('lidar_studio.exe', 'tools/setup_detector.py', 'lidar_studio_lio.exe', 'lidar_studio_rko_lio.exe')) {
+            $expected = (Get-FileHash -LiteralPath (Join-Path $viewer.DirectoryName $file) -ErrorAction Stop).Hash
+            $installed = (Get-FileHash -LiteralPath (Join-Path $installDir $file) -ErrorAction Stop).Hash
+            if ($expected -ne $installed) { throw "Setup installed a different $file" }
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: packages-${{ runner.os }}
           path: |
             build/packages/*.zip
             build/packages/*.dmg
+            build/packages/*-Setup.exe
           if-no-files-found: error
       - name: Upload diagnostics
         if: failure()

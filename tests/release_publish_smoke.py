@@ -52,7 +52,8 @@ class ReleasePublishTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(); self.addCleanup(self.temporary.cleanup)
         self.folder = Path(self.temporary.name)
         for name in ['Ubuntu22.04-x86_64-standalone.deb', 'Ubuntu24.04-x86_64-standalone.deb',
-                     'Ubuntu24.04-x86_64-jazzy.deb', 'Windows-AMD64.zip', 'Darwin-arm64.dmg']:
+                     'Ubuntu24.04-x86_64-jazzy.deb', 'Windows-AMD64-Setup.exe', 'Windows-AMD64.zip',
+                     'Darwin-arm64.dmg']:
             (self.folder / ('lidar_studio-0.2.53-' + name)).write_bytes(('package ' + name).encode())
 
     def publish(self, gh):
@@ -65,7 +66,9 @@ class ReleasePublishTests(unittest.TestCase):
         edit = next(i for i, c in enumerate(gh.calls) if c[:2] == ('release', 'edit'))
         self.assertLess(create, upload); self.assertLess(upload, edit)
         self.assertIn('--latest', gh.calls[edit])
-        self.assertEqual(len((self.folder / 'SHA256SUMS').read_text().splitlines()), 5)
+        checksums = (self.folder / 'SHA256SUMS').read_text().splitlines()
+        self.assertEqual(len(checksums), 6)
+        self.assertTrue(any(line.endswith('-Windows-AMD64-Setup.exe') for line in checksums))
         self.assertTrue(gh.published)
 
     def test_missing_platform_never_creates_a_tag_or_release(self):

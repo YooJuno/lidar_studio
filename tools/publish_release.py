@@ -47,7 +47,7 @@ def package_files(directory, version):
     expected = {
         'Ubuntu22.04-x86_64-standalone.deb',
         'Ubuntu24.04-x86_64-standalone.deb', 'Ubuntu24.04-x86_64-jazzy.deb',
-        'Windows-AMD64.zip', 'Darwin-arm64.dmg',
+        'Windows-AMD64-Setup.exe', 'Windows-AMD64.zip', 'Darwin-arm64.dmg',
     }
     expected = {f'lidar_studio-{version}-{name}' for name in expected}
     seen = {p.name for p in files if p.stat().st_size}
@@ -93,7 +93,8 @@ def publish(directory, repo, sha, version, tag, run_url, gh=None):
         '- **macOS requires Apple Silicon and macOS 15 or later.** Intel Macs are not supported by the ARM64 package.\n'
         '- macOS bundles are ad-hoc signed and **not Apple-notarized**; Gatekeeper can block downloaded apps. '
         f'[First-launch instructions](https://github.com/{repo}/blob/{sha}/docs/guide.md#macos-first-launch).\n\n'
-        '- On **Windows x64**, extract the ZIP and run `lidar_studio.exe`. On **macOS**, open the DMG and copy the app to Applications.\n\n'
+        '- On **Windows x64**, run `Setup.exe` to install LiDAR Studio, or extract the portable ZIP and run `lidar_studio.exe`. '
+        'On **macOS**, open the DMG and copy the app to Applications.\n\n'
         'You can verify each download with `SHA256SUMS`.\n'
     )
     if release is None:
