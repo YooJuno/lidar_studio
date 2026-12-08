@@ -193,11 +193,15 @@ def main():
                                        cwd=private, env=env, stdout=log, stderr=subprocess.STDOUT)
             window = wait_for_canvas(process, dataset_log)
             scan = capture(x, window, out/'06_stored_elevation.png')
+            # Samples adds a workspace bar above the 1600 x 960 canvas.
+            # The fitted ring center is midway between y=116 and y=790.
+            sample_center_y = (116 + 790) // 2
             check('npy_points_keep_stored_elevation_on_cli_open',
                   sum(abs(r-45)<=5 and abs(g-121)<=5 and abs(b-145)<=5
-                      for r,g,b in scan.crop((890, 429, 1050, 433)).getdata()) > 60)
+                      for r,g,b in scan.crop((890, sample_center_y-2, 1050, sample_center_y+2)).getdata()) > 60)
             check('stored_dataset_coordinates_ignore_sensor_yaw',
-                  any(color_close(pixel,(90,89,151)) for pixel in scan.crop((966,429,971,433)).getdata()))
+                  any(color_close(pixel,(90,89,151))
+                      for pixel in scan.crop((966, sample_center_y-2, 971, sample_center_y+2)).getdata()))
             process.terminate();process.wait(timeout=5);process=None;window=None
         check('original_profiles_unchanged',settings_inventory(repo)==before);result['status']='passed'
     except Exception as error:
