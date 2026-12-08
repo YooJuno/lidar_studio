@@ -1,17 +1,18 @@
 #include "lidar_viewer/mapping_ui.hpp"
+#include "local_driving_ui.hpp"
+#include "mapping_canvas.hpp"
 
 #include "lidar_viewer/background_worker.hpp"
 #include "lidar_viewer/file_dialog.hpp"
 #include "lidar_viewer/lio_mapping.hpp"
 #include "lidar_viewer/occupancy_grid.hpp"
 #include "lidar_viewer/platform.hpp"
+#include "lidar_viewer/rendering.hpp"
 #include "lidar_viewer/traversability.hpp"
 #include "lidar_viewer/ui_icons.hpp"
 #include "lidar_viewer/ui_theme.hpp"
 #include "../frame_processing.hpp"
 
-#include <GL/glew.h>
-#include <GLFW/glfw3.h>
 #include <imgui.h>
 
 #include <algorithm>
@@ -30,79 +31,22 @@ namespace
 {
 namespace m = mapping;
 namespace t = traversability;
-constexpr std::size_t kPreviewPoints = 16000;
+namespace l = local_driving;
+using mapping_ui::AnchorColor;
+using mapping_ui::Dot;
+using mapping_ui::DrawGrid;
+using mapping_ui::DrawGridLegend;
+using mapping_ui::DrawMap;
+using mapping_ui::DrawPair;
+using mapping_ui::FitGrid;
+using mapping_ui::FitPair;
+using mapping_ui::MapView;
+using mapping_ui::MethodColor;
+using mapping_ui::RevisitColor;
+using mapping_ui::RouteColor;
+using mapping_ui::Trace;
 constexpr float kDefaultGridResolutionM = .10f;
-enum class ResultView {Map, Grid, Route, Elevation};
-
-void Trace(const char * name)
-{
-  if (!std::getenv("LIDAR_VIEWER_UI_TRACE") || ImGui::GetFrameCount() % 2 || !ImGui::IsItemVisible()) return;
-  const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-  std::cout << "UI mapping_" << name << ' ' << a.x << ' ' << a.y << ' ' << b.x << ' ' << b.y << std::endl;
-}
-
-ImVec4 MethodColor(m::Method method)
-{
-  const auto & palette = ui::LabelColors();
-  if (method==m::Method::ContinuousIcp) return ui::Tone({.71f,.89f,.43f,1},{.32f,.49f,.09f,1});
-  if (method==m::Method::KinematicIcp) return ui::Tone({.92f,.89f,.56f,1},{.58f,.47f,.08f,1});
-  return palette[static_cast<std::size_t>(method)];
-}
-
-ImVec4 AnchorColor() {return ui::Tone({.33f,.82f,.97f,1}, {.01f,.38f,.60f,1});}
-ImVec4 RevisitColor() {return ui::Tone({1,.70f,.33f,1}, {.67f,.26f,.02f,1});}
-
-float Dot(const Vec3 & a, const Vec3 & b) {return a.x*b.x + a.y*b.y + a.z*b.z;}
-
-Vec3 Cross(const Vec3 & a, const Vec3 & b)
-{
-  return {a.y*b.z-a.z*b.y, a.z*b.x-a.x*b.z, a.x*b.y-a.y*b.x};
-}
-
-struct MapView
-{
-  Vec3 center{};
-  float fitted_width{1}, fitted_height{1}, zoom{1}, yaw{-.45f}, pitch{.95f};
-  bool top{false};
-  Vec3 east{1,0,0}, north{0,1,0}, vertical{0,0,1};
-
-  std::pair<Vec3, Vec3> Axes() const
-  {
-    if (top) return {east, north};
-    return {east*std::cos(yaw) + north*std::sin(yaw),
-      (north*std::cos(yaw) - east*std::sin(yaw))*std::sin(pitch) + vertical*std::cos(pitch)};
-  }
-
-  void SetVertical(const Vec3 & up)
-  {
-    vertical = up;
-    const auto reference = std::abs(up.x) < .9f ? Vec3{1,0,0} : Vec3{0,1,0};
-    east = reference - up*Dot(up, reference);
-    east = east*(1.f/std::sqrt(Dot(east,east)));
-    north = Cross(up,east);
-  }
-
-  void Fit(const std::vector<Vec3> & map)
-  {
-    if (map.empty()) return;
-    const auto [right, up] = Axes();
-    float min_x = Dot(map.front(), right), max_x = min_x;
-    float min_y = Dot(map.front(), up), max_y = min_y;
-    Vec3 minimum = map.front(), maximum = map.front();
-    for (const auto & p : map) {
-      const float x = Dot(p, right), y = Dot(p, up);
-      min_x = std::min(min_x, x); max_x = std::max(max_x, x);
-      min_y = std::min(min_y, y); max_y = std::max(max_y, y);
-      minimum = {std::min(minimum.x, p.x), std::min(minimum.y, p.y), std::min(minimum.z, p.z)};
-      maximum = {std::max(maximum.x, p.x), std::max(maximum.y, p.y), std::max(maximum.z, p.z)};
-    }
-    center = (minimum + maximum) * .5f;
-    center = center + right*((min_x + max_x)*.5f - Dot(center, right)) + up*((min_y + max_y)*.5f - Dot(center, up));
-    fitted_width = std::max(1.f, max_x - min_x);
-    fitted_height = std::max(1.f, max_y - min_y);
-    zoom = 1;
-  }
-};
+enum class ResultView {Map, Grid, Route, LocalDriving, Elevation};
 
 struct Summary
 {
@@ -180,285 +124,6 @@ struct ScanPlayback
   }
 };
 
-struct Projection
-{
-  ImVec2 min, max;
-  Vec3 center, right, up;
-  float pixels;
-
-  ImVec2 Point(const Vec3 & point) const
-  {
-    const auto local = point - center;
-    return {(min.x + max.x)*.5f + Dot(local, right)*pixels,
-      (min.y + max.y)*.5f - Dot(local, up)*pixels};
-  }
-};
-
-void Zoom(MapView & view, float steps)
-{
-  view.zoom = std::clamp(view.zoom * std::pow(1.16f, steps), .15f, 60.f);
-}
-
-void Navigate(MapView & view, float pixels, const Vec3 & right, const Vec3 & up, bool left_pan = false)
-{
-  const auto & input = ImGui::GetIO();
-  if (ImGui::IsItemHovered() && input.MouseWheel) Zoom(view,input.MouseWheel);
-  if (!view.top && ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
-    view.yaw += .009f * input.MouseDelta.x;
-    view.pitch = std::clamp(view.pitch + .007f * input.MouseDelta.y, .08f, kPi * .5f);
-  }
-  if (ImGui::IsItemActive() && (ImGui::IsMouseDragging(ImGuiMouseButton_Right) ||
-    (left_pan && ImGui::IsMouseDragging(ImGuiMouseButton_Left)))) {
-    view.center = view.center - right * (input.MouseDelta.x / pixels) + up * (input.MouseDelta.y / pixels);
-  }
-}
-
-void FitGrid(MapView & view, const m::OccupancyGrid & grid)
-{
-  view.fitted_width = grid.width*grid.resolution_m;
-  view.fitted_height = grid.height*grid.resolution_m;
-  view.center = {view.fitted_width*.5f, view.fitted_height*.5f, 0};
-  view.zoom = 1;
-}
-
-void DrawGrid(MapView & view, GLuint texture, float scale)
-{
-  const auto available = ImGui::GetContentRegionAvail();
-  const ImVec2 size{std::max(1.f, available.x), std::max(180*scale, available.y-4*scale)};
-  ImGui::InvisibleButton("##Occupancy grid", size, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
-  Trace("grid_canvas");
-  const auto min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
-  const auto [right, up] = view.Axes();
-  const float fit = .92f*std::min(size.x/view.fitted_width, size.y/view.fitted_height);
-  Navigate(view, fit*view.zoom, right, up, true);
-  const Projection projection{min, max, view.center, right, up, fit*view.zoom};
-  auto * draw = ImGui::GetWindowDrawList();
-  draw->AddRectFilled(min,max,ImGui::GetColorU32(ui::CanvasBackground()),5*scale);
-  draw->PushClipRect(min,max,true);
-  draw->AddImage(static_cast<ImTextureID>(texture), projection.Point({0,view.fitted_height,0}),
-    projection.Point({view.fitted_width,0,0}));
-  draw->PopClipRect();
-  draw->AddRect(min,max,ImGui::GetColorU32(ImGuiCol_Border),5*scale);
-}
-
-void DrawGridLegend(float scale)
-{
-  const auto item = [scale](m::Occupancy cell, const char * label) {
-    const float size = 11*scale;
-    const auto start = ImGui::GetCursorScreenPos();
-    const float offset = (ImGui::GetTextLineHeight()-size)*.5f;
-    const ImVec2 a{start.x,start.y+offset}, b{a.x+size,a.y+size};
-    const auto pixel = static_cast<int>(cell);
-    auto * draw = ImGui::GetWindowDrawList();
-    draw->AddRectFilled(a,b,IM_COL32(pixel,pixel,pixel,255),2*scale);
-    draw->AddRect(a,b,ImGui::GetColorU32(ImGuiCol_Border),2*scale);
-    ImGui::Dummy({size,ImGui::GetTextLineHeight()});
-    ImGui::SameLine(0,5*scale);
-    ImGui::TextUnformatted(label);
-  };
-  item(m::Occupancy::Free,"Free");
-  ImGui::SameLine(0,14*scale);
-  item(m::Occupancy::Occupied,"Occupied");
-  ImGui::SameLine(0,14*scale);
-  item(m::Occupancy::Unknown,"Unknown");
-}
-
-void DrawPoints(ImDrawList & draw, const Projection & projection, const std::vector<Vec3> & points,
-  ImU32 color, float size)
-{
-  const auto step = std::max<std::size_t>(1, (points.size() + kPreviewPoints - 1) / kPreviewPoints);
-  for (std::size_t i = 0; i < points.size(); i += step) {
-    const auto p = projection.Point(points[i]);
-    if (p.x >= projection.min.x && p.x < projection.max.x && p.y >= projection.min.y && p.y < projection.max.y) {
-      draw.AddRectFilled(p, {p.x + size, p.y + size}, color);
-    }
-  }
-}
-
-ImVec4 RouteColor(t::Status status)
-{
-  if (status == t::Status::Clear) return ui::SuccessColor();
-  if (status == t::Status::Unknown) return ui::Tone({.69f,.72f,.79f,1}, {.39f,.44f,.51f,1});
-  return ui::ErrorColor();
-}
-
-void DrawRoute(ImDrawList & draw, const Projection & projection, const t::Result & route, int inspect, float scale)
-{
-  const t::Sample * current = nullptr;
-  for (const auto & sample : route.samples) {
-    if (!sample.body) continue;
-    draw.AddCircleFilled(projection.Point(sample.center), 3.3f*scale, ImGui::GetColorU32(RouteColor(sample.status)), 12);
-    if (sample.frame+1 == static_cast<std::size_t>(inspect)) current = &sample;
-  }
-  if (!current) return;
-  const auto tint = RouteColor(current->status);
-  const auto color = ImGui::GetColorU32(tint);
-  const auto & box = *current->body;
-  for (unsigned i = 0; i < box.size(); ++i) {
-    for (unsigned edge : {1u,2u,4u}) {
-      if ((i&edge) == 0) draw.AddLine(projection.Point(box[i]), projection.Point(box[i|edge]), color, 2*scale);
-    }
-  }
-  const auto front = (box[1]+box[3])*.5f;
-  draw.AddLine(projection.Point(current->center), projection.Point(front), color, 2*scale);
-  if (current->collision) {
-    const auto p = projection.Point(*current->collision);
-    draw.AddCircle(p, 8*scale, color, 16, 2*scale);
-    draw.AddCircleFilled(p, 2*scale, color, 12);
-  }
-}
-
-void DrawScanOverlay(ImDrawList & draw, const Projection & projection, const m::ScanOverlay & scan, float scale)
-{
-  const auto cyan = ImGui::GetColorU32(ui::Tone({.35f,.88f,1,.95f}, {.05f,.43f,.57f,.95f}));
-  DrawPoints(draw, projection, scan.points, cyan, 2.f*scale);
-  const auto p = projection.Point(scan.origin);
-  const auto & palette = ui::LabelColors();
-  for (std::size_t axis = 0; axis < scan.axis_ends.size(); ++axis) {
-    draw.AddLine(p, projection.Point(scan.axis_ends[axis]), ImGui::GetColorU32(palette[axis]), 2.2f*scale);
-  }
-  draw.AddCircleFilled(p, 3.5f*scale, cyan, 12);
-  draw.AddText({p.x+8*scale,p.y-16*scale}, cyan, "LiDAR");
-}
-
-void DrawMap(MapView & view, const m::MethodResult & selected, const m::MethodResult & original,
-  const std::vector<m::MethodResult> & comparisons, const std::vector<Vec3> & points, bool compare,
-  int anchor, int revisit, int & inspect, float scale, const t::Result * route = nullptr,
-  const m::ScanOverlay * scan_overlay = nullptr)
-{
-  const auto available = ImGui::GetContentRegionAvail();
-  const ImVec2 size{std::max(1.f, available.x), std::clamp(available.y - (route ? 100 : 72)*scale, 185*scale, 560*scale)};
-  const bool pressed = ImGui::InvisibleButton("##Mapping preview", size,
-    ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
-  Trace("canvas");
-  const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-  const auto axes = view.Axes();
-  const float fit = .86f * std::min(size.x / view.fitted_width, size.y / view.fitted_height);
-  Navigate(view, fit * view.zoom, axes.first, axes.second);
-  const auto [right, up] = view.Axes();
-  const Projection projection{a, b, view.center, right, up, fit * view.zoom};
-  auto * draw = ImGui::GetWindowDrawList();
-  draw->AddRectFilled(a, b, ImGui::GetColorU32(ui::CanvasBackground()), 5*scale);
-  draw->PushClipRect(a, b, true);
-  const auto point_color = ImGui::GetColorU32(ui::Tone({.61f,.70f,.79f,.6f}, {.15f,.29f,.39f,.56f}));
-  DrawPoints(*draw, projection, points, point_color, 1.3f*scale);
-
-  const auto drag = ImGui::GetMouseDragDelta();
-  if (pressed && ImGui::IsMouseReleased(ImGuiMouseButton_Left) && drag.x == 0 && drag.y == 0) {
-    const auto mouse = ImGui::GetMousePos();
-    float nearest = 12*scale * 12*scale;
-    const auto candidate = [&](const Vec3 & position, std::size_t frame) {
-      const auto point = projection.Point(position);
-      const float dx = mouse.x - point.x, dy = mouse.y - point.y;
-      if (dx*dx + dy*dy < nearest) {
-        nearest = dx*dx + dy*dy;
-        inspect = static_cast<int>(frame+1);
-      }
-    };
-    if (route) {
-      for (const auto & sample : route->samples) if (sample.body) candidate(sample.center, sample.frame);
-    } else {
-      for (const auto & scan : selected.scans) if (scan.pose) candidate(scan.pose->position, scan.frame);
-    }
-  }
-
-  const auto path = [&](const m::MethodResult & result, ImU32 color, float thickness) {
-    std::optional<ImVec2> last;
-    for (const auto & scan : result.scans) {
-      if (!scan.pose) {
-        last.reset();
-        continue;
-      }
-      const auto point = projection.Point(scan.pose->position);
-      if (last) draw->AddLine(*last, point, color, thickness);
-      last = point;
-    }
-  };
-  if (compare) {
-    for (const auto & method : comparisons) {
-      if (method.method != selected.method) path(method, ImGui::GetColorU32(MethodColor(method.method)), 1.4f*scale);
-    }
-  }
-  if (selected.loop_corrected && !route) {
-    path(original, ImGui::GetColorU32(ui::Tone({.70f,.74f,.80f,.72f}, {.24f,.30f,.37f,.72f})), 1.7f*scale);
-  }
-  if (route) {
-    DrawRoute(*draw, projection, *route, inspect, scale);
-  } else {
-    path(selected, ImGui::GetColorU32(MethodColor(selected.method)), 2.6f*scale);
-    for (const auto & scan : selected.scans) {
-      const int number = static_cast<int>(scan.frame + 1);
-      if (!scan.pose || (number != inspect && number != anchor && number != revisit)) continue;
-      const auto point = projection.Point(scan.pose->position);
-      const auto marker_color = number == anchor ? AnchorColor() : number == revisit ? RevisitColor() :
-        ui::Tone({1,1,1,1}, {.18f,.22f,.28f,1});
-      const auto marker = ImGui::GetColorU32(marker_color);
-      draw->AddCircle(point, 5*scale, marker, 12, 1.4f*scale);
-      if (number == anchor || number == revisit) {
-        draw->AddText({point.x + 8*scale, point.y - 11*scale}, marker, number == anchor ? "A" : "B");
-      }
-    }
-  }
-  if (scan_overlay) DrawScanOverlay(*draw, projection, *scan_overlay, scale);
-  draw->PopClipRect();
-  draw->AddRect(a, b, ImGui::GetColorU32(ImGuiCol_Border), 5*scale);
-}
-
-void FitPair(MapView & view, const m::LoopPreview & preview)
-{
-  std::vector<Vec3> bounds;
-  bounds.reserve(preview.anchor.size() + preview.original_revisit.size() + preview.aligned_revisit.size());
-  for (const auto * cloud : {&preview.anchor, &preview.original_revisit, &preview.aligned_revisit}) {
-    bounds.insert(bounds.end(), cloud->begin(), cloud->end());
-  }
-  view.Fit(bounds);
-}
-
-void DrawPair(MapView & view, const m::LoopPreview & preview, float scale)
-{
-  const auto available = ImGui::GetContentRegionAvail();
-  const ImVec2 size{std::max(1.f, available.x), std::clamp(available.y, 175*scale, 560*scale)};
-  ImGui::InvisibleButton("##Loop comparison", size, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
-  Trace("pair");
-  const auto min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
-  const float middle = (min.x + max.x)*.5f;
-  const float header = 2*ImGui::GetTextLineHeightWithSpacing() + 14*scale;
-  const float fit = .90f * std::min(size.x*.5f / view.fitted_width, (size.y - header) / view.fitted_height);
-  const auto axes = view.Axes();
-  Navigate(view, fit * view.zoom, axes.first, axes.second);
-  const auto updated_axes = view.Axes();
-  auto * draw = ImGui::GetWindowDrawList();
-  auto anchor_color = AnchorColor(), revisit_color = RevisitColor();
-  anchor_color.w = .82f;
-  revisit_color.w = .74f;
-  const auto anchor_fill = ImGui::GetColorU32(anchor_color), revisit_fill = ImGui::GetColorU32(revisit_color);
-  const auto panel = [&](float x0, float x1, const char * title, const std::vector<Vec3> & revisit,
-    const m::MatchQuality & quality) {
-    const ImVec2 a{x0, min.y}, b{x1, max.y};
-    draw->AddRectFilled(a, b, ImGui::GetColorU32(ui::CanvasBackground()), 5*scale);
-    const Projection projection{{a.x, a.y + header}, b, view.center,
-      updated_axes.first, updated_axes.second, fit * view.zoom};
-    draw->PushClipRect(projection.min, projection.max, true);
-    DrawPoints(*draw, projection, preview.anchor, anchor_fill, 1.6f*scale);
-    DrawPoints(*draw, projection, revisit, revisit_fill, 1.6f*scale);
-    draw->PopClipRect();
-    draw->PushClipRect(a, b, true);
-    const ImVec2 title_point{a.x + 10*scale, a.y + 8*scale};
-    draw->AddText(title_point, ImGui::GetColorU32(ImGuiCol_Text), title);
-    char metrics[80];
-    if (quality.inlier_rmse_m) {
-      std::snprintf(metrics, sizeof(metrics), "Overlap %.0f%% | RMSE %.2f m", 100.f*quality.overlap, *quality.inlier_rmse_m);
-    } else {
-      std::snprintf(metrics, sizeof(metrics), "Overlap %.0f%% | RMSE --", 100.f*quality.overlap);
-    }
-    draw->AddText({title_point.x, title_point.y + ImGui::GetTextLineHeightWithSpacing()},
-      ImGui::GetColorU32(ImGuiCol_TextDisabled), metrics);
-    draw->PopClipRect();
-    draw->AddRect(a, b, ImGui::GetColorU32(ImGuiCol_Border), 5*scale);
-  };
-  panel(min.x, middle - 3*scale, "Before", preview.original_revisit, preview.before);
-  panel(middle + 3*scale, max.x, "GICP preview", preview.aligned_revisit, preview.after);
-}
 }  // namespace
 
 struct MappingWorkspace::Impl
@@ -505,7 +170,7 @@ struct MappingWorkspace::Impl
   MapView grid_view;
   float grid_resolution_m{kDefaultGridResolutionM};
   bool grid_local_ground{false}, grid_robot_footprint{true};
-  GLuint grid_texture{};
+  std::unique_ptr<rendering::Texture2D> grid_texture;
   std::shared_ptr<const m::OccupancyGrid> grid;
   m::GridOptions built_grid_options;
   std::future<std::optional<GridBuild>> grid_job;
@@ -523,6 +188,12 @@ struct MappingWorkspace::Impl
   std::shared_ptr<const m::MethodResult> route_source;
   std::optional<t::Result> route_result;
   std::future<std::optional<t::Result>> route_job;
+  l::Options local_options;
+  ScanPlayback local_playback;
+  std::optional<std::size_t> local_requested;
+  std::optional<l::Snapshot> local_snapshot;
+  std::unique_ptr<rendering::Texture2D> local_texture;
+  std::future<std::optional<l::Snapshot>> local_job;
   std::vector<Summary> stats;
   std::shared_ptr<const Recording> recording, pending_recording;
   std::shared_ptr<const m::Result> result;
@@ -549,12 +220,12 @@ struct MappingWorkspace::Impl
   ~Impl()
   {
     if (progress) progress->cancel.store(true);
-    if (grid_texture && glfwGetCurrentContext()) glDeleteTextures(1,&grid_texture);
   }
 
   bool Processing() const
   {
-    return run.valid() || preview_job.valid() || apply_job.valid() || route_job.valid() || grid_job.valid();
+    return run.valid() || preview_job.valid() || apply_job.valid() || route_job.valid() ||
+      grid_job.valid() || local_job.valid();
   }
   bool Busy() const {return Processing() || export_job.valid() || picker.Active();}
 
@@ -579,6 +250,15 @@ struct MappingWorkspace::Impl
     route_result.reset();
     route_source.reset();
     route_playback.playing = false;
+    ClearLocalDriving();
+  }
+
+  void ClearLocalDriving()
+  {
+    if (local_job.valid()) progress->cancel.store(true);
+    local_requested.reset();
+    local_snapshot.reset();
+    local_playback.playing = false;
   }
 
   const PlaybackScan * CurrentPlaybackScan(const m::ScanResult & scan)
@@ -784,6 +464,21 @@ struct MappingWorkspace::Impl
     });
   }
 
+  void StartLocalDriving(const m::ScanResult & scan, std::size_t position)
+  {
+    local_requested = scan.frame;
+    local_snapshot.reset();
+    progress = std::make_shared<m::Progress>();
+    job_total = std::min<std::size_t>(local_options.recent_scans,position+1)*(local_options.local_ground ? 2 : 1);
+    error.clear();
+    message.clear();
+    const std::shared_ptr<const m::MethodResult> odometry(result,&Original());
+    local_job = worker.Submit([recording = recording, odometry, frame = scan.frame, robot = robot,
+      mount = route_mount_m, up = obstacle_layer.up, options = local_options, progress = progress] {
+      return l::EvaluateScan(recording->frames,recording->first,*odometry,frame,robot,mount,up,options,*progress);
+    });
+  }
+
   m::GridOptions GridSettings() const
   {
     m::GridOptions options{obstacle_layer,grid_resolution_m,std::nullopt};
@@ -826,19 +521,9 @@ struct MappingWorkspace::Impl
     built_grid_options = outcome.options;
     saved_grid_folder.clear();
     FitGrid(grid_view,*grid);
-    if (!grid_texture) glGenTextures(1,&grid_texture);
-    GLint previous_texture, previous_alignment;
-    glGetIntegerv(GL_TEXTURE_BINDING_2D,&previous_texture);
-    glGetIntegerv(GL_UNPACK_ALIGNMENT,&previous_alignment);
-    glBindTexture(GL_TEXTURE_2D,grid_texture);
-    glPixelStorei(GL_UNPACK_ALIGNMENT,1);
-    glTexImage2D(GL_TEXTURE_2D,0,GL_R8,grid->width,grid->height,0,GL_RED,GL_UNSIGNED_BYTE,grid->cells.data());
-    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
-    const GLint grayscale[] = {GL_RED,GL_RED,GL_RED,GL_ONE};
-    glTexParameteriv(GL_TEXTURE_2D,GL_TEXTURE_SWIZZLE_RGBA,grayscale);
-    glPixelStorei(GL_UNPACK_ALIGNMENT,previous_alignment);
-    glBindTexture(GL_TEXTURE_2D,static_cast<GLuint>(previous_texture));
+    if (!grid_texture) grid_texture=rendering::CreateOpenGlTexture();
+    grid_texture->UploadGrayscale(grid->width,grid->height,
+      reinterpret_cast<const std::uint8_t *>(grid->cells.data()),grid->cells.size());
   }
 
   void SaveGrid()
@@ -950,6 +635,16 @@ struct MappingWorkspace::Impl
           message = "2D map generation cancelled.";
         }
       }
+      if (local_job.valid() && local_job.wait_for(now) == ready) {
+        auto snapshot = local_job.get();
+        if (snapshot && local_requested == snapshot->frame) {
+          if (!local_texture) local_texture = rendering::CreateOpenGlTexture();
+          const auto & grid = snapshot->grid;
+          local_texture->UploadGrayscale(grid.width,grid.height,
+            reinterpret_cast<const std::uint8_t *>(grid.cells.data()),grid.cells.size());
+          local_snapshot = std::move(snapshot);
+        }
+      }
       if (const auto file=wheel_picker.Poll()) {
         if (!file->error.empty()) error=file->error;
         else if (!file->path.empty()) wheel.csv=file->path;
@@ -981,7 +676,7 @@ struct MappingWorkspace::Impl
     }
   }
 
-  void RouteControls()
+  void RouteControls(bool local_driving = false)
   {
     ImGui::SeparatorText("Robot profile");
     ImGui::BeginDisabled(Busy());
@@ -999,10 +694,12 @@ struct MappingWorkspace::Impl
     changed |= number("##RouteSlope", robot.max_slope_deg, 0.f, 50.f);
     ImGui::TextDisabled("Maximum step (m)");
     changed |= number("##RouteStep", robot.max_step_m, 0.f, 1.f);
-    ImGui::TextDisabled("Probe ahead (m)");
-    changed |= number("##RouteLookahead", robot.lookahead_m, 0.f, 8.f);
-    Trace("route_lookahead");
-    ImGui::SetItemTooltip("Check a pose straight ahead from each recorded position. Zero checks the recorded position.");
+    if (!local_driving) {
+      ImGui::TextDisabled("Probe ahead (m)");
+      changed |= number("##RouteLookahead", robot.lookahead_m, 0.f, 8.f);
+      Trace("route_lookahead");
+      ImGui::SetItemTooltip("Check a pose straight ahead from each recorded position. Zero checks the recorded position.");
+    }
     if (ImGui::CollapsingHeader("Body clearance and sensor offsets")) {
       ImGui::TextDisabled("Chassis clearance (m)");
       changed |= number("##ChassisClearance", robot.clearance_m, 0.f, std::max(0.f,robot.height_m-.02f));
@@ -1014,7 +711,7 @@ struct MappingWorkspace::Impl
       changed |= number("##RouteSensorYaw", robot.lidar_yaw_deg, -180.f, 180.f);
     }
     robot.clearance_m = std::min(robot.clearance_m, std::max(0.f, robot.height_m-.02f));
-    if (Correction()) {
+    if (!local_driving && Correction()) {
       if (ImGui::Checkbox("Use corrected trajectory", &show_corrected)) {
         changed = true;
         grid.reset();
@@ -1022,10 +719,14 @@ struct MappingWorkspace::Impl
     }
     if (changed) ClearRoute();
     ImGui::Spacing();
-    ImGui::PushStyleColor(ImGuiCol_Button, ui::SelectionColor());
-    if (ImGui::Button("Analyze route", {-1,0})) StartRoute();
-    Trace("analyze_route");
-    ImGui::PopStyleColor();
+    if (local_driving) {
+      if (local_driving_ui::DrawSettings(local_options)) ClearLocalDriving();
+    } else {
+      ImGui::PushStyleColor(ImGuiCol_Button, ui::SelectionColor());
+      if (ImGui::Button("Analyze route", {-1,0})) StartRoute();
+      Trace("analyze_route");
+      ImGui::PopStyleColor();
+    }
     ImGui::EndDisabled();
   }
 
@@ -1294,7 +995,10 @@ struct MappingWorkspace::Impl
       ImGui::TextDisabled("%s %zu / %zu scans", grid_job.valid() ? "Projected" : route_job.valid() ? "Checked" :
         apply_job.valid() ? "Rebuilding" : "Processed", done, job_total);
       ImGui::BeginDisabled(progress->cancel.load());
-      if (ImGui::Button(progress->cancel.load() ? "Stopping..." : "Stop")) progress->cancel.store(true);
+      if (ImGui::Button(progress->cancel.load() ? "Stopping..." : "Stop")) {
+        progress->cancel.store(true);
+        local_playback.playing = false;
+      }
       ImGui::EndDisabled();
     }
     if (previous) {
@@ -1311,6 +1015,8 @@ struct MappingWorkspace::Impl
     if (editing_grid) return;
     if (result && !Original().map.empty() && result_view == ResultView::Route) {
       RouteControls();
+    } else if (result && !Original().map.empty() && result_view == ResultView::LocalDriving) {
+      RouteControls(true);
     } else if (result && !Original().map.empty() && result_view==ResultView::Map) {
       ImGui::SeparatorText("Manual loop closure");
       ImGui::BeginDisabled(Busy());
@@ -1533,10 +1239,10 @@ struct MappingWorkspace::Impl
     ImGui::Spacing();
     ImGui::TextDisabled("%s",grid->terrain ?
       (grid->terrain->footprint_radius_m > 0 ? "Local ground with robot footprint" : "Local ground") : "Starting floor");
-    if (ImGui::Button("-##GridZoomOut",{28*scale,0})) Zoom(grid_view,-1);
+    if (ImGui::Button("-##GridZoomOut",{28*scale,0})) grid_view.Zoom(-1);
     ImGui::SetItemTooltip("Zoom out");
     ImGui::SameLine();
-    if (ImGui::Button("+##GridZoomIn",{28*scale,0})) Zoom(grid_view,1);
+    if (ImGui::Button("+##GridZoomIn",{28*scale,0})) grid_view.Zoom(1);
     ImGui::SetItemTooltip("Zoom in");
     ImGui::SameLine();
     if (ImGui::Button("Fit map")) FitGrid(grid_view,*grid);
@@ -1550,7 +1256,7 @@ struct MappingWorkspace::Impl
     ImGui::AlignTextToFramePadding();
     ImGui::TextDisabled("%s",extent);
     DrawGridLegend(scale);
-    DrawGrid(grid_view,grid_texture,scale);
+    DrawGrid(grid_view,grid_texture ? grid_texture->UiHandle() : 0,scale);
   }
 
   void SetResultView(ResultView next)
@@ -1559,6 +1265,35 @@ struct MappingWorkspace::Impl
     result_view = next;
     route_playback.playing = false;
     lidar_playback.playing = false;
+    local_playback.playing = false;
+  }
+
+  void LocalDrivingResults(float scale)
+  {
+    const auto & scans = Original().scans;
+    const int begin = static_cast<int>(scans.front().frame+1), end = static_cast<int>(scans.back().frame+1);
+    inspect = std::clamp(inspect,begin,end);
+    local_playback.DrawButton(inspect,begin,end,"local_play","local_pause");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(160*scale);
+    if (ImGui::SliderInt("Scan##LocalDriving",&inspect,begin,end)) local_playback.playing = false;
+    Trace("local_driving_scan");
+    const auto match = [&](int input_scan) {return local_snapshot && local_snapshot->frame+1 == static_cast<std::size_t>(input_scan);};
+    if (!Busy() && (match(inspect) || !scans[static_cast<std::size_t>(inspect-begin)].pose))
+      local_playback.Advance(scans,inspect,begin,end);
+    const auto position = static_cast<std::size_t>(inspect-begin);
+    const auto & scan = scans[position];
+    if (local_job.valid() && local_requested != scan.frame) progress->cancel.store(true);
+    if (!Busy() && scan.pose && local_requested != scan.frame) StartLocalDriving(scan,position);
+    if (match(inspect) && local_texture) {
+      local_driving_ui::DrawSnapshot(*local_snapshot,local_texture->UiHandle(),scale);
+    } else if (local_job.valid()) {
+      ImGui::TextDisabled("Building local observations...");
+    } else if (!scan.pose) {
+      ImGui::TextDisabled("No registered pose for this scan.");
+    } else if (ImGui::SmallButton("Re-evaluate scan") && !Busy()) {
+      StartLocalDriving(scan,position);
+    }
   }
 
   void Results(float scale)
@@ -1639,6 +1374,13 @@ struct MappingWorkspace::Impl
       if (route_tab) {
         SetResultView(ResultView::Route);
         RouteResults(scale);
+        ImGui::EndTabItem();
+      }
+      const bool local_tab = ImGui::BeginTabItem("Local driving");
+      Trace("local_driving_view");
+      if (local_tab) {
+        SetResultView(ResultView::LocalDriving);
+        LocalDrivingResults(scale);
         ImGui::EndTabItem();
       }
       const bool has_lio=std::any_of(result->methods.begin(),result->methods.end(),
@@ -1814,6 +1556,7 @@ void MappingWorkspace::Draw(bool open, const UiLayout & layout, const std::vecto
   if (!open) {
     impl_->lidar_playback.playing = false;
     impl_->route_playback.playing = false;
+    impl_->local_playback.playing = false;
     return;
   }
   impl_->SetInput(input);

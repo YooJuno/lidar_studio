@@ -41,11 +41,11 @@
 #include "lidar_viewer/training_ui.hpp"
 #include "lidar_viewer/benchmark_ui.hpp"
 #include "lidar_viewer/mapping_ui.hpp"
-#include "render/panorama_render_cache.hpp"
+#include "lidar_viewer/rendering.hpp"
 #include "camera.hpp"
 #include "frame_processing.hpp"
-#include "render/gl_programs.hpp"
 #include "render/panorama_palette.hpp"
+#include "render/scene_overlays.hpp"
 
 #include <algorithm>
 #include <array>
@@ -81,7 +81,9 @@ namespace
 {
 namespace ui=lidar_viewer::ui;
 namespace frames = lidar_viewer::frame_processing;
-using lidar_viewer::rendering::kPanoramaRangeColors;
+using lidar_viewer::rendering::DetectionClassColors;
+using lidar_viewer::rendering::DetectionOverlay;
+using lidar_viewer::rendering::ObjectBoxCorners;
 using lidar_viewer::viewer::CameraState;
 using lidar_viewer::viewer::Cross;
 using lidar_viewer::viewer::LookAt;
@@ -137,42 +139,11 @@ constexpr std::pair<LidarModel, const char *> kDirectModels[] = {
 
 bool IsPcapCapture(const fs::path & path) {return !lidar_viewer::FindLidarPcap(path).empty();}
 
-struct Color
-{
-  float r;
-  float g;
-  float b;
-  float a;
-};
+using Color = lidar_viewer::rendering::Color;
+using GridGeometry = lidar_viewer::rendering::LineGeometry;
+using ClusterBoxGeometry = lidar_viewer::rendering::BoxGeometry;
 
-
-struct GridRenderer
-{
-  GLuint program{0};
-  GLuint vao{0};
-  GLuint vbo{0};
-  GLint mvp_loc{-1};
-  GLint color_loc{-1};
-  std::vector<Vec3> vertices;
-  bool dirty{true};
-};
-
-struct ClusterBoxRenderer
-{
-  GLuint vao{0};
-  GLuint fill_vbo{0};
-  GLuint line_vbo{0};
-  struct Batch
-  {
-    Color fill_color{};
-    Color line_color{};
-    std::vector<Vec3> fill_vertices;
-    std::vector<Vec3> line_vertices;
-    std::size_t fill_first{0},line_first{0};
-  };
-  std::vector<Batch> batches;
-  bool dirty{true};
-};
+Color SceneColor(ImVec4 color) {return {color.x,color.y,color.z,color.w};}
 
 struct GridSettings
 {
@@ -336,8 +307,7 @@ struct ViewerState
   bool alignment_initialized{false};
   float global_ground_offset{0.0f};
   CameraState camera;
-  GLuint vao{0};
-  GLuint vbo{0},label_vbo{0};
+  std::unique_ptr<lidar_viewer::rendering::SceneRenderer> renderer;
   std::uint64_t point_upload_revision{0};
   bool frame_dirty{false};
   bool fit_view_requested{false};
@@ -386,8 +356,9 @@ struct ViewerState
   std::string transient_status;
   double transient_status_until{0.0};
   std::uint64_t ground_sequence{static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count())};
-  GridRenderer grid;
-  ClusterBoxRenderer cluster_boxes;
+  GridGeometry grid;
+  bool grid_rebuild{true};
+  ClusterBoxGeometry cluster_boxes;
   lidar_viewer::RoiSettings roi;
   // Persist existing roi_* boxes as ground exclusions. Display cropping owns
   // an independent collection and never changes an algorithm's input.
@@ -461,13 +432,7 @@ struct ViewerState
   } roi_gesture;
   std::size_t selected_roi{0};
   lidar_viewer::RoiCoordinateFrame roi_frame;
-  struct RoiRenderer {
-    GLuint vao{0}, vbo{0};
-    std::vector<Vec3> vertices;
-    bool dirty{true};
-  } roi_renderer;
-  GLuint axes_vao{0}, axes_vbo{0};
-  float axes_length{-1};
+  lidar_viewer::rendering::LineGeometry roi_geometry;
   GridSettings grid_settings;
   CalibrationSettings calibration;
   lidar_viewer::algorithms::PipelineConfig algorithm_config;
@@ -658,20 +623,9 @@ void SetProjectionMode(ViewerState & state, CameraState::ProjectionMode mode)
 
 void UploadFrame(ViewerState & state)
 {
-  const auto & frame = state.DisplayedFrame();
-  glBindVertexArray(state.vao);
-  glBindBuffer(GL_ARRAY_BUFFER, state.vbo);
-  glBufferData(
-    GL_ARRAY_BUFFER,
-    static_cast<GLsizeiptr>(frame.points.size() * sizeof(KittiPoint)),
-    frame.points.data(),
-    GL_STATIC_DRAW);
+  const auto & frame=state.DisplayedFrame();
   const auto labels=frame.annotations;
-  if(labels && labels->point_labels.size()==frame.points.size() && !labels->point_labels.empty()) {
-    glBindBuffer(GL_ARRAY_BUFFER,state.label_vbo);
-    glBufferData(GL_ARRAY_BUFFER,static_cast<GLsizeiptr>(labels->point_labels.size()*sizeof(std::int32_t)),labels->point_labels.data(),GL_STATIC_DRAW);
-    glEnableVertexAttribArray(2);glVertexAttribIPointer(2,1,GL_INT,sizeof(std::int32_t),nullptr);
-  } else {glDisableVertexAttribArray(2);glVertexAttribI1i(2,-1);}
+  state.renderer->UploadPoints(frame.points,labels ? &labels->point_labels : nullptr);
   ++state.point_upload_revision;
 }
 
@@ -694,18 +648,6 @@ void AppendBoxFace(
   vertices.push_back(a);
   vertices.push_back(c);
   vertices.push_back(d);
-}
-
-std::array<Vec3, 8> ObjectBoxCorners(const lidar_viewer::algorithms::BoundingBox3D & bounds,
-  const lidar_viewer::algorithms::OrientedBox3D & oriented)
-{
-  const auto corner=[&](float x,float y,float z) {
-    return oriented.valid ? oriented.center+oriented.axis_x*(x*oriented.half_length)+oriented.axis_y*(y*oriented.half_width)+
-      Vec3{0,0,(z<0 ? oriented.min_z : oriented.max_z)-oriented.center.z} :
-      Vec3{x<0 ? bounds.min.x : bounds.max.x,y<0 ? bounds.min.y : bounds.max.y,z<0 ? bounds.min.z : bounds.max.z};
-  };
-  return {corner(-1,-1,-1), corner(1,-1,-1), corner(-1,1,-1), corner(1,1,-1),
-    corner(-1,-1,1), corner(1,-1,1), corner(-1,1,1), corner(1,1,1)};
 }
 
 void AppendClusterBox(
@@ -735,43 +677,6 @@ void AppendClusterBox(
   AppendBoxLine(line_vertices, p100, p101);
   AppendBoxLine(line_vertices, p110, p111);
   AppendBoxLine(line_vertices, p010, p011);
-}
-
-std::pair<Color, Color> DetectionClassColors(int class_id)
-{
-  if(ui::IsLight()) {
-    switch(class_id) {
-      case lidar_viewer::algorithms::DetectionClassCar:
-        return {{.04f,.38f,.62f,.08f},{.02f,.35f,.55f,1}};
-      case lidar_viewer::algorithms::DetectionClassBus:
-        return {{.64f,.36f,.04f,.08f},{.55f,.29f,.03f,1}};
-      case lidar_viewer::algorithms::DetectionClassTruck:
-        return {{.76f,.23f,.14f,.08f},{.68f,.16f,.09f,1}};
-      case lidar_viewer::algorithms::DetectionClassPerson:
-        return {{.06f,.48f,.23f,.08f},{.04f,.39f,.17f,1}};
-      case lidar_viewer::algorithms::DetectionClassCyclist:
-        return {{.58f,.45f,.03f,.08f},{.46f,.34f,.01f,1}};
-      case lidar_viewer::algorithms::DetectionClassTree:
-        return {{.08f,.42f,.14f,.08f},{.05f,.34f,.10f,1}};
-      default:return {{.59f,.20f,.55f,.08f},{.51f,.12f,.47f,1}};
-    }
-  }
-  switch (class_id) {
-    case lidar_viewer::algorithms::DetectionClassCar:
-      return {{0.12f, 0.72f, 1.00f, 0.14f}, {0.12f, 0.84f, 1.00f, 0.92f}};
-    case lidar_viewer::algorithms::DetectionClassBus:
-      return {{1.00f, 0.52f, 0.08f, 0.16f}, {1.00f, 0.66f, 0.14f, 0.94f}};
-    case lidar_viewer::algorithms::DetectionClassTruck:
-      return {{0.84f, 0.24f, 0.18f, 0.16f}, {0.96f, 0.34f, 0.28f, 0.94f}};
-    case lidar_viewer::algorithms::DetectionClassPerson:
-      return {{0.28f, 0.92f, 0.46f, 0.16f}, {0.38f, 1.00f, 0.54f, 0.94f}};
-    case lidar_viewer::algorithms::DetectionClassCyclist:
-      return {{0.98f, 0.90f, 0.20f, 0.16f}, {1.00f, 0.96f, 0.32f, 0.94f}};
-    case lidar_viewer::algorithms::DetectionClassTree:
-      return {{0.16f, 0.58f, 0.22f, 0.16f}, {0.24f, 0.78f, 0.30f, 0.94f}};
-    default:
-      return {{0.86f, 0.30f, 0.82f, 0.14f}, {0.94f, 0.42f, 0.90f, 0.92f}};
-  }
 }
 
 void RebuildClusterBoxes(ViewerState & state)
@@ -806,7 +711,7 @@ void RebuildClusterBoxes(ViewerState & state)
       auto batch_it = std::find_if(
         state.cluster_boxes.batches.begin(),
         state.cluster_boxes.batches.end(),
-        [&](const ClusterBoxRenderer::Batch & batch) {
+        [&](const ClusterBoxGeometry::Batch & batch) {
           return
             batch.line_color.r == line_color.r &&
             batch.line_color.g == line_color.g &&
@@ -1210,7 +1115,7 @@ std::size_t NextGroupFrame(const ViewerState::FileGroup & group, std::size_t ind
 
 void RebuildRoiGeometry(ViewerState & state)
 {
-  auto & vertices=state.roi_renderer.vertices;
+  auto & vertices=state.roi_geometry.vertices;
   vertices.clear(); vertices.reserve(EditedRoi(state).boxes.size()*24);
   for (const auto & box : EditedRoi(state).boxes) {
     auto corners=lidar_viewer::RoiCorners(box);
@@ -1219,7 +1124,7 @@ void RebuildRoiGeometry(ViewerState & state)
       vertices.push_back(corners[i]); vertices.push_back(corners[i|bit]);
     }
   }
-  state.roi_renderer.dirty=true;
+  state.roi_geometry.dirty=true;
 }
 
 void StoreDisplayResult(ViewerState & state, frames::DisplayFrame result)
@@ -1431,14 +1336,8 @@ void RebuildGrid(ViewerState & state)
     state.grid.vertices.push_back({offset,  extent, z});
   }
 
-  glBindVertexArray(state.grid.vao);
-  glBindBuffer(GL_ARRAY_BUFFER, state.grid.vbo);
-  glBufferData(
-    GL_ARRAY_BUFFER,
-    static_cast<GLsizeiptr>(state.grid.vertices.size() * sizeof(Vec3)),
-    state.grid.vertices.data(),
-    GL_STATIC_DRAW);
-  state.grid.dirty = false;
+  state.grid.dirty=true;
+  state.grid_rebuild=false;
 }
 
 constexpr std::size_t kMaxCachedFrames = 3;
@@ -1750,7 +1649,7 @@ void MarkGridDirty(ViewerState & state)
   state.grid_settings.spacing = std::clamp(state.grid_settings.spacing, 0.1f, 50.0f);
   state.grid_settings.thickness = std::clamp(state.grid_settings.thickness, 1.0f, 6.0f);
   state.grid_settings.count = std::clamp(state.grid_settings.count, 2, 100);
-  state.grid.dirty = true;
+  state.grid_rebuild = true;
 }
 
 void SetTransientStatus(ViewerState & state, const std::string & message)
@@ -2165,7 +2064,7 @@ void ClearDeletedExampleInput(ViewerState & state,const fs::path & directory)
     state.ground_average.Reset();state.object_average.Reset();state.clustering_average.Reset();
     state.clusters.clear();state.detections.clear();state.detector_input.reset();
     InvalidateDetectorFrame(state);
-    ResetTracking(state, /*new_sequence=*/true);RebuildClusterBoxes(state);state.roi_renderer.vertices.clear();state.roi_renderer.dirty=true;
+    ResetTracking(state, /*new_sequence=*/true);RebuildClusterBoxes(state);state.roi_geometry.vertices.clear();state.roi_geometry.dirty=true;
     state.status_points=0;state.status_ground=0;
     state.status_ground_average_ms=-1;state.status_object_average_ms=-1;state.status_processing_ms=0;state.status_roi_ms=0;
     state.processing_ms=0;state.roi_ms=0;state.input_fps_estimate.reset();state.current_bag_source.reset();
@@ -2344,7 +2243,7 @@ void CompleteBagLoad(ViewerState & state)
         state.camera.yaw=-.8f;state.camera.pitch=.55f;
       }
       state.grid_settings = staged.grid_settings;
-      state.grid.dirty = true;
+      state.grid_rebuild = true;
       state.color_mode = staged.color_mode;
       state.height_color_min = staged.height_color_min;
       state.height_color_max = staged.height_color_max;
@@ -2509,7 +2408,7 @@ void ConnectLive(ViewerState & state)
   state.clusters.clear();state.detections.clear();state.detector_input.reset();
   InvalidateDetectorFrame(state);
   RebuildClusterBoxes(state);
-  state.roi_renderer.vertices.clear(); state.roi_renderer.dirty = true;
+  state.roi_geometry.vertices.clear(); state.roi_geometry.dirty = true;
   state.global_ground_offset = 0; state.alignment_initialized = true;
   state.current_index = 0; state.current_file_group = 0; state.seek_draft = 0;
   state.is_playing = false; state.timeline_dragging = false; state.ground_removed_count = 0; state.visible_obstacles = 0;
@@ -5730,145 +5629,10 @@ void BuildPlaybackTransport(ViewerState & state, const ViewerState::FileGroup * 
   }
 }
 
-float PanoramaGridStep(float degrees_per_tick)
-{
-  for (const float step : {.5f, 1.f, 2.f, 5.f, 10.f, 15.f, 30.f, 45.f, 90.f}) {
-    if (step >= degrees_per_tick) return step;
-  }
-  return 90.f;
-}
-
-void DrawPanoramaDetections(ImDrawList & draw, const ViewerState & state);
-
 float PanoramaYaw(const ViewerState & state)
 {
   if (state.review_window || state.dataset_profile == "dataset" || state.DisplayedFrame().annotations) return 0;
   return state.calibration.yaw_deg;
-}
-
-lidar_viewer::UiRect PanoramaPaneRect(lidar_viewer::UiRect canvas, const lidar_viewer::PanoramaSector & sector)
-{
-  canvas.w *= .5f;
-  canvas.h *= .5f;
-  if (sector.right) canvas.x += canvas.w;
-  if (sector.lower) canvas.y += canvas.h;
-  return canvas;
-}
-
-void DrawPanoramaSectors(ImDrawList & draw, const ViewerState & state)
-{
-  const auto & canvas = state.ui_layout.viewport;
-  const float scale = state.ui_layout.scale;
-  const auto & panorama = state.camera.panorama;
-  const ImU32 grid = ImGui::ColorConvertFloat4ToU32(ui::GridColor());
-  const ImU32 border = ImGui::GetColorU32(ImGuiCol_Border);
-  const ImU32 text = ImGui::GetColorU32(ImGuiCol_Text);
-  const ImU32 background = ImGui::ColorConvertFloat4ToU32(ui::OverlayBackground());
-  draw.AddLine({canvas.x+canvas.w*.5f,canvas.y}, {canvas.x+canvas.w*.5f,canvas.y+canvas.h}, border);
-  draw.AddLine({canvas.x,canvas.y+canvas.h*.5f}, {canvas.x+canvas.w,canvas.y+canvas.h*.5f}, border);
-  for (const auto & sector : lidar_viewer::kPanoramaSectors) {
-    const auto pane = PanoramaPaneRect(canvas,sector);
-    const float right = pane.x+pane.w, bottom = pane.y+pane.h;
-    const float title_y = pane.y+(!sector.lower && canvas.w>300*scale ? 55.f : 8.f)*scale;
-    const auto size = ImGui::CalcTextSize(sector.name);
-    draw.PushClipRect({pane.x,pane.y}, {right,bottom}, true);
-    if (state.grid_settings.enabled && title_y + size.y + 8*scale < bottom) {
-      const float center = pane.x+pane.w*.5f;
-      draw.AddLine({center,title_y+size.y+8*scale}, {center,bottom}, grid);
-      const float y = pane.y+pane.h*(.5f+panorama.elevation_deg/panorama.vertical_fov);
-      if (y > title_y+size.y+8*scale && y < bottom-8*scale)
-        draw.AddLine({pane.x,y}, {right,y}, grid);
-    }
-    draw.AddRectFilled({pane.x+7*scale,title_y}, {pane.x+size.x+19*scale,title_y+size.y+6*scale},
-      background, 4*scale);
-    draw.AddText({pane.x+13*scale,title_y+3*scale}, text, sector.name);
-    draw.PopClipRect();
-  }
-}
-
-void DrawPanoramaOverlay(ImDrawList & draw, const ViewerState & state)
-{
-  const auto & view = state.ui_layout.viewport;
-  const float scale = state.ui_layout.scale;
-  const auto & panorama = state.camera.panorama;
-  if (panorama.four_views) DrawPanoramaSectors(draw,state);
-  if (view.w <= 300 * scale || view.h <= 150 * scale) {
-    DrawPanoramaDetections(draw,state);
-    return;
-  }
-  const float right = view.x + view.w;
-  const float bottom = view.y + view.h;
-  const ImU32 text_color = ImGui::GetColorU32(ImGuiCol_Text);
-  const ImU32 background = ImGui::ColorConvertFloat4ToU32(ui::OverlayBackground());
-  draw.PushClipRect({view.x, view.y}, {right, bottom}, true);
-
-  if (state.grid_settings.enabled && !panorama.four_views) {
-    const ImU32 grid = ImGui::ColorConvertFloat4ToU32(ui::GridColor());
-    const float axis_y = bottom - 25 * scale;
-    draw.AddRectFilled({view.x, axis_y}, {right, bottom}, background);
-    const float half_width = panorama.horizontal_fov * .5f;
-    const float hstep = PanoramaGridStep(panorama.horizontal_fov * 86 * scale / view.w);
-    float last_label_end = view.x;
-    for (float angle = std::ceil((panorama.center_deg - half_width) / hstep) * hstep;
-         angle < panorama.center_deg + half_width; angle += hstep) {
-      const float x = view.x + view.w * (.5f + (angle - panorama.center_deg) / panorama.horizontal_fov);
-      draw.AddLine({x, view.y + 54 * scale}, {x, axis_y + 3 * scale}, grid);
-      const float azimuth = -lidar_viewer::WrapDegrees(angle);
-      char label[32];
-      if (azimuth == 0) std::snprintf(label, sizeof(label), "Front");
-      else if (azimuth == 90) std::snprintf(label, sizeof(label), "Left");
-      else if (azimuth == -90) std::snprintf(label, sizeof(label), "Right");
-      else if (std::abs(azimuth) == 180) std::snprintf(label, sizeof(label), "Rear");
-      else std::snprintf(label, sizeof(label), "%+.3g°", azimuth);
-      const float width = ImGui::CalcTextSize(label).x;
-      const float label_x = std::clamp(x - width * .5f, view.x + 6 * scale, right - width - 6 * scale);
-      if (label_x < last_label_end) continue;
-      draw.AddText({label_x, axis_y + 5 * scale}, text_color, label);
-      last_label_end = label_x + width + 8 * scale;
-    }
-    const float half_height = panorama.vertical_fov * .5f;
-    const float vstep = PanoramaGridStep(panorama.vertical_fov * 52 * scale / view.h);
-    for (float angle = std::ceil((panorama.elevation_deg - half_height) / vstep) * vstep;
-         angle < panorama.elevation_deg + half_height; angle += vstep) {
-      const float y = view.y + view.h * (.5f - (angle - panorama.elevation_deg) / panorama.vertical_fov);
-      if (y < view.y + 64 * scale || y > axis_y - 18 * scale) continue;
-      char label[32];
-      std::snprintf(label, sizeof(label), "%+.3g°", angle == 0 ? 0.f : angle);
-      const auto size = ImGui::CalcTextSize(label);
-      const float label_right = view.x + size.x + 12 * scale;
-      draw.AddLine({label_right, y}, {right, y}, grid);
-      draw.AddRectFilled({view.x + 2 * scale, y - size.y * .5f - 2 * scale},
-        {label_right, y + size.y * .5f + 2 * scale}, background, 3 * scale);
-      draw.AddText({view.x + 6 * scale, y - size.y * .5f}, text_color, label);
-    }
-  }
-
-  DrawPanoramaDetections(draw,state);
-
-  if (panorama.color_mode == 0) {
-    const float x = right - 198 * scale;
-    const float y = view.w >= 475 * scale ? view.y + 12 * scale : bottom - 77 * scale;
-    const float width = 180 * scale;
-    draw.AddRectFilled({x - 7 * scale, y - 4 * scale}, {x + width + 7 * scale, y + 45 * scale},
-      background, 4 * scale);
-    draw.AddText({x, y}, text_color, "Distance (m)");
-    const float step = width / (IM_ARRAYSIZE(kPanoramaRangeColors) - 1);
-    for (int i = 0; i < IM_ARRAYSIZE(kPanoramaRangeColors) - 1; ++i) {
-      const auto low = kPanoramaRangeColors[i], high = kPanoramaRangeColors[i + 1];
-      draw.AddRectFilledMultiColor({x + i * step, y + 16 * scale}, {x + (i + 1) * step, y + 22 * scale},
-        low, high, high, low);
-    }
-    for (const float fraction : {0.f, .25f, .5f, .75f, 1.f}) {
-      // Distance uses a square-root scale in the point shader.
-      char label[16];
-      std::snprintf(label,sizeof(label),"%.3g",panorama.range_max*fraction*fraction);
-      const float at = x + fraction*width;
-      const float text_width = ImGui::CalcTextSize(label).x;
-      draw.AddLine({at,y+22*scale},{at,y+26*scale},text_color);
-      draw.AddText({std::clamp(at-text_width*.5f,x,x+width-text_width),y+27*scale},text_color,label);
-    }
-  }
-  draw.PopClipRect();
 }
 
 bool BuildObjectMethodPicker(ViewerState & state, float scale)
@@ -7000,7 +6764,13 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
     draw->AddText({center - size.x*.5f, y}, muted, hint);
   }
   const bool panorama = state.camera.projection_mode == CameraState::ProjectionMode::Panorama;
-  if (panorama && has_input) DrawPanoramaOverlay(*draw, state);
+  if (panorama && has_input) {
+    const DetectionOverlay objects{state.detections, state.visible_tracks, state.tracking_params};
+    const bool show_objects = !state.review_window && !state.DisplayedFrame().annotations &&
+      state.algorithm_config.detection.enabled && state.ground_view != ViewerState::GroundView::Ground;
+    lidar_viewer::rendering::DrawPanoramaOverlay(*draw, {view, s, state.camera.panorama,
+      state.grid_settings.enabled, PanoramaYaw(state), state.roi_frame, show_objects ? &objects : nullptr});
+  }
   const auto handles=RoiHandlePoints(state);
   if (!handles.empty() && !state.loading_bag_source) {
     draw->PushClipRect({view.x,view.y},{view.x+view.w,view.y+view.h},true);
@@ -7167,342 +6937,36 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
   }
 }
 
-void RenderRoiBoxes(ViewerState & state, const Mat4 & mvp)
+void RenderRoiBoxes(ViewerState & state,const Mat4 & mvp)
 {
-  auto & renderer = state.roi_renderer;
-  if (!EditedRoi(state).show_boxes || renderer.vertices.empty()) return;
-  glUseProgram(state.grid.program);
-  glUniformMatrix4fv(state.grid.mvp_loc, 1, GL_FALSE, mvp.m.data());
-  glBindVertexArray(renderer.vao);
-  if (renderer.dirty) {
-    glBindBuffer(GL_ARRAY_BUFFER, renderer.vbo);
-    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(renderer.vertices.size() * sizeof(Vec3)),
-      renderer.vertices.data(), GL_DYNAMIC_DRAW);
-    renderer.dirty = false;
+  if (!EditedRoi(state).show_boxes || state.roi_geometry.vertices.empty()) return;
+  std::vector<lidar_viewer::rendering::ColoredRange> ranges;
+  const auto & boxes=EditedRoi(state).boxes;
+  for (std::size_t i=0;i<std::min(boxes.size(),state.roi_geometry.vertices.size()/24);++i) {
+    if (!boxes[i].enabled) continue;
+    const auto & c=lidar_viewer::RoiBoxColor(boxes[i]);
+    ranges.push_back({i*24,24,{c.r,c.g,c.b,i==SelectedRoi(state) ? 1.f : .85f}});
   }
-  glDepthMask(GL_FALSE);
-  glEnable(GL_BLEND);
-  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-  glLineWidth(2.f);
-  for (std::size_t i = 0; i < std::min(EditedRoi(state).boxes.size(), renderer.vertices.size() / 24); ++i) {
-    if(!EditedRoi(state).boxes[i].enabled) continue;
-    const auto & color=lidar_viewer::RoiBoxColor(EditedRoi(state).boxes[i]);
-    glUniform4f(state.grid.color_loc,color.r,color.g,color.b,i==SelectedRoi(state) ? 1.f : .85f);
-    glDrawArrays(GL_LINES, static_cast<GLint>(i * 24), 24);
-  }
-  glLineWidth(1.f);
-  glDepthMask(GL_TRUE);
-  glDisable(GL_BLEND);
-  glBindVertexArray(0);
+  state.renderer->DrawLines(state.roi_geometry,mvp.m,ranges);
 }
 
-void RenderGrid(const ViewerState & state, const Mat4 & mvp)
+void RenderGrid(ViewerState & state,const Mat4 & mvp)
 {
-  if (!state.grid_settings.enabled || state.grid.vertices.empty()) {
-    return;
-  }
-
-  glUseProgram(state.grid.program);
-  glUniformMatrix4fv(state.grid.mvp_loc, 1, GL_FALSE, mvp.m.data());
-  const auto color=ui::GridColor();
-  glUniform4fv(state.grid.color_loc,1,&color.x);
-  glBindVertexArray(state.grid.vao);
-  glEnable(GL_DEPTH_TEST);
-  glDepthMask(GL_FALSE);
-  glEnable(GL_BLEND);
-  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-  glLineWidth(state.grid_settings.thickness);
-  glDrawArrays(GL_LINES, 0, static_cast<GLsizei>(state.grid.vertices.size()));
-  glLineWidth(1.0f);
-  glDisable(GL_BLEND);
-  glDepthMask(GL_TRUE);
-}
-
-void UploadClusterBoxes(ViewerState & state)
-{
-  std::vector<Vec3> fills,lines;
-  for (auto & batch:state.cluster_boxes.batches) {
-    batch.fill_first=fills.size();batch.line_first=lines.size();
-    fills.insert(fills.end(),batch.fill_vertices.begin(),batch.fill_vertices.end());
-    lines.insert(lines.end(),batch.line_vertices.begin(),batch.line_vertices.end());
-  }
-  glBindBuffer(GL_ARRAY_BUFFER,state.cluster_boxes.fill_vbo);
-  glBufferData(GL_ARRAY_BUFFER,static_cast<GLsizeiptr>(fills.size()*sizeof(Vec3)),fills.data(),GL_DYNAMIC_DRAW);
-  glBindBuffer(GL_ARRAY_BUFFER,state.cluster_boxes.line_vbo);
-  glBufferData(GL_ARRAY_BUFFER,static_cast<GLsizeiptr>(lines.size()*sizeof(Vec3)),lines.data(),GL_DYNAMIC_DRAW);
-  state.cluster_boxes.dirty=false;
+  if (state.grid_settings.enabled)
+    state.renderer->DrawGrid(state.grid,mvp.m,SceneColor(ui::GridColor()),state.grid_settings.thickness);
 }
 
 void RenderClusterBoxes(ViewerState & state,const Mat4 & mvp)
 {
   if (state.ground_view==ViewerState::GroundView::Ground ||
-      (!state.algorithm_config.clustering.enabled && !state.algorithm_config.detection.enabled) || state.cluster_boxes.batches.empty()) return;
-  if (state.cluster_boxes.dirty) UploadClusterBoxes(state);
-  glUseProgram(state.grid.program);glUniformMatrix4fv(state.grid.mvp_loc,1,GL_FALSE,mvp.m.data());
-  glBindVertexArray(state.cluster_boxes.vao);glEnable(GL_DEPTH_TEST);glEnable(GL_BLEND);
-  glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
-  for (const auto & batch:state.cluster_boxes.batches) {
-    if (!batch.fill_vertices.empty()) {
-      glDepthMask(GL_FALSE);glBindBuffer(GL_ARRAY_BUFFER,state.cluster_boxes.fill_vbo);
-      glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(Vec3),reinterpret_cast<void *>(0));
-      glUniform4f(state.grid.color_loc,batch.fill_color.r,batch.fill_color.g,batch.fill_color.b,batch.fill_color.a);
-      glDrawArrays(GL_TRIANGLES,static_cast<GLint>(batch.fill_first),static_cast<GLsizei>(batch.fill_vertices.size()));
-    }
-    if (!batch.line_vertices.empty()) {
-      glBindBuffer(GL_ARRAY_BUFFER,state.cluster_boxes.line_vbo);
-      glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(Vec3),reinterpret_cast<void *>(0));
-      glUniform4f(state.grid.color_loc,batch.line_color.r,batch.line_color.g,batch.line_color.b,batch.line_color.a);
-      glLineWidth(2.f);glDrawArrays(GL_LINES,static_cast<GLint>(batch.line_first),static_cast<GLsizei>(batch.line_vertices.size()));
-    }
-  }
-  glDepthMask(GL_TRUE);glLineWidth(1.f);glDisable(GL_BLEND);
+      (!state.algorithm_config.clustering.enabled && !state.algorithm_config.detection.enabled)) return;
+  state.renderer->DrawBoxes(state.cluster_boxes,mvp.m);
 }
 
-void RenderDatasetBoxes(const ViewerState & state,const Mat4 & mvp)
-{
-  const auto labels=state.DisplayedFrame().annotations;if(!labels || !state.dataset_show_boxes) return;
-  const auto & v=state.ui_layout.viewport;auto * draw=ImGui::GetBackgroundDrawList();
-  draw->PushClipRect({v.x,v.y},{v.x+v.w,v.y+v.h},true);
-  for(const auto & annotation:labels->boxes) {
-    lidar_viewer::RoiBox box{annotation.class_name,true,annotation.center,annotation.size,annotation.yaw_deg};
-    const auto corners=lidar_viewer::RoiCorners(box);std::array<std::optional<ImVec2>,8> screen;
-    float top=v.y+v.h,left=v.x+v.w,right=v.x;
-    for(std::size_t i=0;i<corners.size();++i) {
-      const auto p=corners[i];const auto & m=mvp.m;const float w=m[3]*p.x+m[7]*p.y+m[11]*p.z+m[15];if(w<=0) continue;
-      const float z=(m[2]*p.x+m[6]*p.y+m[10]*p.z+m[14])/w;if(z < -1 || z>1) continue;
-      screen[i]=ImVec2{v.x+((m[0]*p.x+m[4]*p.y+m[8]*p.z+m[12])/w+1)*v.w*.5f,
-        v.y+(1-(m[1]*p.x+m[5]*p.y+m[9]*p.z+m[13])/w)*v.h*.5f};
-      top=std::min(top,screen[i]->y);left=std::min(left,screen[i]->x);right=std::max(right,screen[i]->x);
-    }
-    const ImU32 color=ImGui::ColorConvertFloat4ToU32(ui::InfoColor());
-    for(unsigned i=0;i<8;++i) for(unsigned bit:{1u,2u,4u}) if(!(i&bit) && screen[i] && screen[i|bit]) draw->AddLine(*screen[i],*screen[i|bit],color,1.5f);
-    if(left<=right) draw->AddText({std::max(v.x+4,(left+right-ImGui::CalcTextSize(box.name.c_str()).x)*.5f),std::max(v.y+4,top-20)},color,box.name.c_str());
-  }
-  draw->PopClipRect();
-}
-
-void DrawDetectionBadge(ImDrawList & draw, const ViewerState & state,
-  const lidar_viewer::algorithms::Detection & detection, const lidar_viewer::ObjectTrack * track,
-  const lidar_viewer::UiRect & canvas, const ImVec4 & bounds, std::vector<ImVec4> & labels)
-{
-  char text[160];
-  const char * name = lidar_viewer::algorithms::DetectionClassName(detection.class_id);
-  if (track) {
-    const auto id = static_cast<unsigned long long>(track->id);
-    if (track->predicted) std::snprintf(text,sizeof(text),"%s #%llu est.",name,id);
-    else std::snprintf(text,sizeof(text),"%s #%llu %.2f%s",name,id,detection.confidence,
-      track->low_confidence_update ? " weak" : track->confirmed ? "" : " new");
-    if (state.tracking_params.show_speed && track->confirmed) {
-      const auto length = std::strlen(text);
-      std::snprintf(text+length,sizeof(text)-length," | %.1f m/s",std::hypot(track->velocity.x,track->velocity.y));
-    }
-  } else std::snprintf(text,sizeof(text),"%s %.2f",name,detection.confidence);
-  const auto size = ImGui::CalcTextSize(text);
-  const float scale = state.ui_layout.scale, pad_x = 7*scale, pad_y = 4*scale, gap = 6*scale;
-  if (size.x+2*pad_x>canvas.w) return;
-  const float above = bounds.y-size.y-pad_y-gap;
-  const ImVec2 a{std::clamp((bounds.x+bounds.z-size.x)*.5f,canvas.x+pad_x,canvas.x+canvas.w-size.x-pad_x),
-    above>=canvas.y+pad_y ? above : bounds.w+pad_y+gap};
-  const ImVec4 rectangle{a.x-pad_x,a.y-pad_y,a.x+size.x+pad_x,a.y+size.y+pad_y};
-  if (rectangle.x<canvas.x || rectangle.z>canvas.x+canvas.w ||
-      rectangle.y<canvas.y || rectangle.w>canvas.y+canvas.h) return;
-  if (std::any_of(labels.begin(),labels.end(),[&](const ImVec4 & other) {
-      return rectangle.x<other.z+3 && rectangle.z>other.x-3 && rectangle.y<other.w+3 && rectangle.w>other.y-3;
-    })) return;
-  labels.push_back(rectangle);
-  const auto color = DetectionClassColors(detection.class_id).second;
-  const ImVec2 badge_min{rectangle.x,rectangle.y}, badge_max{rectangle.z,rectangle.w};
-  const auto accent = ImGui::ColorConvertFloat4ToU32({color.r,color.g,color.b,1});
-  draw.AddRectFilled(badge_min,badge_max,ImGui::ColorConvertFloat4ToU32(ui::DetectionLabelBackground()),3*scale);
-  draw.AddRect(badge_min,badge_max,accent,3*scale,0,scale);
-  draw.AddRectFilled({rectangle.x,rectangle.y+3*scale},{rectangle.x+3*scale,rectangle.w-3*scale},accent);
-  draw.AddText(a,ImGui::ColorConvertFloat4ToU32(ui::DetectionLabelText()),text);
-}
-
-void DrawPanoramaDetections(ImDrawList & draw, const ViewerState & state)
-{
-  if (state.review_window || state.DisplayedFrame().annotations || state.detections.empty() ||
-      !state.algorithm_config.detection.enabled || state.ground_view==ViewerState::GroundView::Ground) return;
-  const auto & canvas = state.ui_layout.viewport;
-  if (canvas.w<=0 || canvas.h<=0) return;
-  const float scale = state.ui_layout.scale;
-  const float yaw = PanoramaYaw(state);
-  const auto & panorama = state.camera.panorama;
-  const auto & sectors = lidar_viewer::kPanoramaSectors;
-  const auto pane_count = panorama.four_views ? sectors.size() : 1;
-  std::array<lidar_viewer::UiRect, 4> panes;
-  std::array<lidar_viewer::PanoramaView, 4> projections;
-  std::array<std::vector<ImVec4>, 4> labels;
-  for (std::size_t i = 0; i < pane_count; ++i) {
-    auto view = panorama;
-    panes[i] = canvas;
-    if (panorama.four_views) {
-      view.center_deg = sectors[i].bearing_deg;
-      view.horizontal_fov = lidar_viewer::kPanoramaSectorFovDeg;
-      panes[i] = PanoramaPaneRect(canvas,sectors[i]);
-    }
-    projections[i] = lidar_viewer::PanoramaSensorView(view,yaw);
-  }
-  for (std::size_t index=0;index<state.detections.size();++index) {
-    const auto & detection = state.detections[index];
-    const auto * track = index<state.visible_tracks.size() && state.visible_tracks[index].id ?
-      &state.visible_tracks[index] : nullptr;
-    auto corners = ObjectBoxCorners(detection.bounds,detection.oriented_bounds);
-    const auto center = (corners.front()+corners.back())*.5f;
-    // Measure in sensor coordinates once and project into the yaw-aligned panes.
-    for (auto & corner:corners) corner=state.roi_frame.InverseTransform(corner);
-    const auto angles = lidar_viewer::MeasurePanoramaBox(corners,state.roi_frame.InverseTransform(center));
-    if (!angles) continue;
-    auto color = DetectionClassColors(detection.class_id).second;
-    if (track && track->predicted) color.a *= .75f;
-    const auto accent = ImGui::ColorConvertFloat4ToU32({color.r,color.g,color.b,color.a});
-    for (std::size_t pane_index = 0; pane_index < pane_count; ++pane_index) {
-      const auto projection = lidar_viewer::ProjectPanoramaBox(projections[pane_index],*angles);
-      if (!projection.count) continue;
-      const auto & pane = panes[pane_index];
-      const auto screen = [&pane](float x, float y) {
-        return ImVec2{pane.x+x*pane.w,pane.y+y*pane.h};
-      };
-      draw.PushClipRect(screen(0,0),screen(1,1),true);
-      float widest = 0;
-      ImVec4 label_bounds{};
-      for (std::size_t i=0;i<projection.count;++i) {
-        const auto & rect = projection.rects[i];
-        const auto a = screen(rect.left,rect.top), b = screen(rect.right,rect.bottom);
-        draw.AddRect(a,b,IM_COL32(0,0,0,150),0,0,3*scale);
-        draw.AddRect(a,b,accent,0,0,1.5f*scale);
-        const auto visible_min = screen(std::max(0.f,rect.left),std::max(0.f,rect.top));
-        const auto visible_max = screen(std::min(1.f,rect.right),std::min(1.f,rect.bottom));
-        if (visible_max.x-visible_min.x>widest) {
-          widest = visible_max.x-visible_min.x;
-          label_bounds = {visible_min.x,visible_min.y,visible_max.x,visible_max.y};
-        }
-      }
-      if (widest>0) DrawDetectionBadge(draw,state,detection,track,pane,label_bounds,labels[pane_index]);
-      draw.PopClipRect();
-    }
-  }
-}
-
-std::optional<ImVec4> VisibleDetectionBounds(const lidar_viewer::algorithms::Detection & detection,
-  const Mat4 & mvp, const lidar_viewer::UiRect & canvas)
-{
-  using ClipPoint = std::array<double,4>;
-  constexpr unsigned plane_count=6;
-  const auto distance=[](const ClipPoint & point, unsigned plane) {
-    return point[3]+(plane%2==0 ? point[plane/2] : -point[plane/2]);
-  };
-  const auto corners=ObjectBoxCorners(detection.bounds,detection.oriented_bounds);
-  std::array<ClipPoint,8> clip;
-  std::array<unsigned,8> outside{};
-  unsigned outside_every_corner=(1u<<plane_count)-1;
-  unsigned outside_any_corner=0;
-  for (std::size_t i=0;i<corners.size();++i) {
-    const auto & m=mvp.m;
-    const double x=corners[i].x,y=corners[i].y,z=corners[i].z;
-    for (std::size_t row=0;row<4;++row) {
-      clip[i][row]=m[row]*x+m[row+4]*y+m[row+8]*z+m[row+12];
-      if (!std::isfinite(clip[i][row])) return std::nullopt;
-    }
-    for (unsigned plane=0;plane<plane_count;++plane)
-      if (distance(clip[i],plane)<0) outside[i]|=1u<<plane;
-    outside_every_corner&=outside[i];
-    outside_any_corner|=outside[i];
-  }
-  if (outside_every_corner) return std::nullopt;
-
-  ImVec4 bounds{canvas.x+canvas.w,canvas.y+canvas.h,canvas.x,canvas.y};
-  const auto include=[&](const ClipPoint & a, const ClipPoint & b, double t) {
-    const double w=a[3]+t*(b[3]-a[3]);
-    if (w<=1e-5) return;
-    const auto x=static_cast<float>(std::clamp((a[0]+t*(b[0]-a[0]))/w,-1.,1.));
-    const auto y=static_cast<float>(std::clamp((a[1]+t*(b[1]-a[1]))/w,-1.,1.));
-    const float px=canvas.x+(x+1)*.5f*canvas.w,py=canvas.y+(1-y)*.5f*canvas.h;
-    bounds.x=std::min(bounds.x,px);bounds.z=std::max(bounds.z,px);
-    bounds.y=std::min(bounds.y,py);bounds.w=std::max(bounds.w,py);
-  };
-  for (std::size_t i=0;i<clip.size();++i)
-    if (!outside[i]) include(clip[i],clip[i],0);
-
-  // Project only the visible part of each box edge. This also finds edges
-  // that cross the view when neither endpoint is on-screen.
-  if (outside_any_corner) {
-    for (unsigned i=0;i<clip.size();++i) for (unsigned axis:{1u,2u,4u}) {
-      if (i&axis) continue;
-      const unsigned j=i|axis;
-      const unsigned planes=outside[i]|outside[j];
-      if (!planes || (outside[i]&outside[j])) continue;
-      double begin=0,end=1;
-      for (unsigned plane=0;plane<plane_count;++plane) {
-        const unsigned bit=1u<<plane;
-        if (!(planes&bit)) continue;
-        const double a=distance(clip[i],plane),b=distance(clip[j],plane);
-        const double t=a/(a-b);
-        if (outside[i]&bit) begin=std::max(begin,t);
-        else end=std::min(end,t);
-      }
-      if (begin>end) continue;
-      if (outside[i]) include(clip[i],clip[j],begin);
-      if (outside[j]) include(clip[i],clip[j],end);
-    }
-  }
-  if (bounds.x>=bounds.z || bounds.y>=bounds.w) return std::nullopt;
-  return bounds;
-}
-
-void RenderDetectionLabels(const ViewerState & state,const Mat4 & mvp)
-{
-  if (!state.algorithm_config.detection.enabled || state.ground_view==ViewerState::GroundView::Ground) return;
-  const auto & canvas=state.ui_layout.viewport;
-  if (canvas.w<=0 || canvas.h<=0) return;
-  // Scene labels belong below dialogs and panels, even when their 3D anchor
-  // projects behind an open About/settings window.
-  auto * draw=ImGui::GetBackgroundDrawList();
-  draw->PushClipRect({canvas.x,canvas.y},{canvas.x+canvas.w,canvas.y+canvas.h},true);
-  std::vector<ImVec4> labels;
-  for (std::size_t index=0;index<state.detections.size();++index) {
-    const auto & detection=state.detections[index];
-    const auto * track=index<state.visible_tracks.size() && state.visible_tracks[index].id ? &state.visible_tracks[index] : nullptr;
-    if (track && state.tracking_params.show_trails && track->trail.size()>1) {
-      std::optional<ImVec2> previous;
-      for (const auto & point:track->trail) {
-        const auto & matrix=mvp.m;
-        const float w=matrix[3]*point.x+matrix[7]*point.y+matrix[11]*point.z+matrix[15];
-        const float depth=(matrix[2]*point.x+matrix[6]*point.y+matrix[10]*point.z+matrix[14])/std::max(w,1e-8f);
-        if (w<=1e-5f || depth < -1 || depth>1) {previous.reset();continue;}
-        const ImVec2 p{canvas.x+((matrix[0]*point.x+matrix[4]*point.y+matrix[8]*point.z+matrix[12])/w+1)*.5f*canvas.w,
-          canvas.y+(1-(matrix[1]*point.x+matrix[5]*point.y+matrix[9]*point.z+matrix[13])/w)*.5f*canvas.h};
-        if (!std::isfinite(p.x) || !std::isfinite(p.y) || std::abs(p.x)>1e6f || std::abs(p.y)>1e6f) {previous.reset();continue;}
-        if (previous) {const auto color=DetectionClassColors(detection.class_id).second;
-          draw->AddLine(*previous,p,ImGui::ColorConvertFloat4ToU32({color.r,color.g,color.b,.65f}),1.5f);}
-        previous=p;
-      }
-    }
-    if (const auto bounds=VisibleDetectionBounds(detection,mvp,canvas))
-      DrawDetectionBadge(*draw,state,detection,track,canvas,*bounds,labels);
-  }
-  draw->PopClipRect();
-}
-
-void RenderAxes(ViewerState & state, const Mat4 & mvp)
+void RenderAxes(ViewerState & state,const Mat4 & mvp)
 {
   const float length=std::max(8.f,std::min(state.DisplayedFrame().radius*.45f,30.f));
-  glUseProgram(state.grid.program);
-  glUniformMatrix4fv(state.grid.mvp_loc,1,GL_FALSE,mvp.m.data());
-  glBindVertexArray(state.axes_vao);
-  if (length!=state.axes_length) {
-    const std::array<Vec3,6> vertices{{{0,0,0},{length,0,0},{0,0,0},{0,length,0},{0,0,0},{0,0,length}}};
-    glBindBuffer(GL_ARRAY_BUFFER,state.axes_vbo);
-    glBufferData(GL_ARRAY_BUFFER,sizeof(vertices),vertices.data(),GL_STATIC_DRAW);
-    state.axes_length=length;
-  }
-  glEnable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);glDisable(GL_BLEND);glLineWidth(3.f);
-  const std::array<Color,3> colors{{{.94f,.29f,.26f,1},{.21f,.82f,.46f,1},{.3f,.62f,.98f,1}}};
-  for (std::size_t i=0;i<colors.size();++i) {
-    const auto c=colors[i];glUniform4f(state.grid.color_loc,c.r,c.g,c.b,c.a);
-    glDrawArrays(GL_LINES,static_cast<GLint>(i*2),2);
-  }
-  glLineWidth(1.f);glBindVertexArray(0);
+  state.renderer->DrawAxes(length,mvp.m);
 }
 
 }  // namespace
@@ -7516,23 +6980,13 @@ std::unique_ptr<ViewerState> CreatePointReview(ViewerState & studio)
   r.algorithm_config.detection.enabled=false;r.algorithm_config.clustering.enabled=false;
   r.ground_removal_enabled=false;r.imu_level_enabled=false;r.dataset_tab_requested=true;r.async_geometry=true;
   r.font_raster_scale=studio.font_raster_scale;
-  r.grid.program=studio.grid.program;r.grid.mvp_loc=studio.grid.mvp_loc;r.grid.color_loc=studio.grid.color_loc;
-  glGenVertexArrays(1,&r.vao);glGenBuffers(1,&r.vbo);glGenBuffers(1,&r.label_vbo);
-  glBindVertexArray(r.vao);glBindBuffer(GL_ARRAY_BUFFER,r.vbo);
-  glEnableVertexAttribArray(0);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(KittiPoint),nullptr);
-  glEnableVertexAttribArray(1);glVertexAttribPointer(1,1,GL_FLOAT,GL_FALSE,sizeof(KittiPoint),reinterpret_cast<void *>(offsetof(KittiPoint,intensity)));
-  glGenVertexArrays(1,&r.grid.vao);glGenBuffers(1,&r.grid.vbo);glBindVertexArray(r.grid.vao);glBindBuffer(GL_ARRAY_BUFFER,r.grid.vbo);
-  glEnableVertexAttribArray(0);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(Vec3),nullptr);
-  glGenVertexArrays(1,&r.axes_vao);glGenBuffers(1,&r.axes_vbo);glBindVertexArray(r.axes_vao);glBindBuffer(GL_ARRAY_BUFFER,r.axes_vbo);
-  glEnableVertexAttribArray(0);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(Vec3),nullptr);
+  r.renderer=lidar_viewer::rendering::CreateOpenGlRenderer();
   RebuildGrid(r);return review;
 }
 void DestroyPointReview(ViewerState & r)
 {
   if(r.input_load) r.input_load->Cancel();
-  glDeleteBuffers(1,&r.vbo);glDeleteBuffers(1,&r.label_vbo);glDeleteVertexArrays(1,&r.vao);
-  glDeleteBuffers(1,&r.grid.vbo);glDeleteVertexArrays(1,&r.grid.vao);
-  glDeleteBuffers(1,&r.axes_vbo);glDeleteVertexArrays(1,&r.axes_vao);
+  r.renderer.reset();
 }
 void TickBackgroundInput(ViewerState & input,GLFWwindow * window, bool advance_playback)
 {
@@ -7889,45 +7343,7 @@ int RunViewer(int argc, char ** argv)
     glfwGetCursorPos(window,&state.camera.last_x,&state.camera.last_y);
     const ImGuiStyle base_ui_style = ImGui::GetStyle();
 
-    glGenVertexArrays(1, &state.vao);
-    glGenBuffers(1, &state.vbo);glGenBuffers(1,&state.label_vbo);
-
-    glBindVertexArray(state.vao);
-    glBindBuffer(GL_ARRAY_BUFFER, state.vbo);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(KittiPoint), reinterpret_cast<void *>(0));
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, sizeof(KittiPoint), reinterpret_cast<void *>(offsetof(KittiPoint, intensity)));
-
-
-    state.grid.program = lidar_viewer::rendering::CreateGridProgram();
-    state.grid.mvp_loc = glGetUniformLocation(state.grid.program, "u_mvp");
-    state.grid.color_loc = glGetUniformLocation(state.grid.program, "u_color");
-    glGenVertexArrays(1, &state.grid.vao);
-    glGenBuffers(1, &state.grid.vbo);
-    glBindVertexArray(state.grid.vao);
-    glBindBuffer(GL_ARRAY_BUFFER, state.grid.vbo);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vec3), reinterpret_cast<void *>(0));
-
-    glGenVertexArrays(1, &state.cluster_boxes.vao);
-    glGenBuffers(1, &state.cluster_boxes.fill_vbo);
-    glGenBuffers(1, &state.cluster_boxes.line_vbo);
-    glBindVertexArray(state.cluster_boxes.vao);
-    glBindBuffer(GL_ARRAY_BUFFER, state.cluster_boxes.fill_vbo);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vec3), reinterpret_cast<void *>(0));
-
-    glGenVertexArrays(1, &state.roi_renderer.vao);
-    glGenBuffers(1, &state.roi_renderer.vbo);
-    glBindVertexArray(state.roi_renderer.vao);
-    glBindBuffer(GL_ARRAY_BUFFER, state.roi_renderer.vbo);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vec3), reinterpret_cast<void *>(0));
-
-    glGenVertexArrays(1,&state.axes_vao);glGenBuffers(1,&state.axes_vbo);
-    glBindVertexArray(state.axes_vao);glBindBuffer(GL_ARRAY_BUFFER,state.axes_vbo);
-    glEnableVertexAttribArray(0);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(Vec3),reinterpret_cast<void *>(0));
+    state.renderer=lidar_viewer::rendering::CreateOpenGlRenderer();
 
     UploadFrame(state);
     if (!state.camera.has_saved_view ||
@@ -7936,32 +7352,6 @@ int RunViewer(int argc, char ** argv)
       ResetCameraToFrame(state);
     }
     RebuildGrid(state);
-
-    const GLuint program = lidar_viewer::rendering::CreatePointProgram();
-    const GLint mvp_loc = glGetUniformLocation(program, "u_mvp");
-    const GLint point_size_loc = glGetUniformLocation(program, "u_point_size");
-    const GLint color_mode_loc = glGetUniformLocation(program, "u_color_mode");
-    const GLint first_ground_loc = glGetUniformLocation(program, "u_first_ground");
-    const GLint min_height_loc = glGetUniformLocation(program, "u_min_height");
-    const GLint max_height_loc = glGetUniformLocation(program, "u_max_height");
-    const GLint panorama_loc=glGetUniformLocation(program,"u_panorama");
-    const GLint panorama_view_loc=glGetUniformLocation(program,"u_panorama_view");
-    const GLint panorama_four_views_loc=glGetUniformLocation(program,"u_panorama_four_views");
-    const GLint panorama_yaw_loc=glGetUniformLocation(program,"u_panorama_yaw");
-    const GLint panorama_split_loc=glGetUniformLocation(program,"u_panorama_split");
-    const GLint sensor_rotation_loc=glGetUniformLocation(program,"u_sensor_rotation");
-    const GLint sensor_translation_loc=glGetUniformLocation(program,"u_sensor_translation");
-    const GLint range_max_loc=glGetUniformLocation(program,"u_range_max");
-    const GLint label_colors_loc=glGetUniformLocation(program,"u_label_colors[0]");
-    const GLint unlabeled_color_loc=glGetUniformLocation(program,"u_unlabeled_color");
-    const GLint background_color_loc=glGetUniformLocation(program,"u_background_color");
-    const GLint plain_color_loc=glGetUniformLocation(program,"u_plain_color");
-
-    glEnable(GL_PROGRAM_POINT_SIZE);
-    glEnable(GL_DEPTH_TEST);
-    lidar_viewer::PanoramaRenderCache panorama_cache;
-    const auto initial_background=ui::CanvasBackground();
-    glClearColor(initial_background.x,initial_background.y,initial_background.z,initial_background.w);
 
     state.fps_measurement_started_at = glfwGetTime();
     state.playback_measurement_started_at = state.fps_measurement_started_at;
@@ -8060,108 +7450,69 @@ int RunViewer(int argc, char ** argv)
       }
       TraceReviewCamera(state);
 
-      glViewport(0, 0, fb_width, fb_height);
-      glDisable(GL_SCISSOR_TEST);
-      const auto app_background=ui::AppBackground();
-      glClearColor(app_background.x,app_background.y,app_background.z,app_background.w);
-      glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+      state.renderer->BeginFrame(fb_width,fb_height,SceneColor(ui::AppBackground()));
       if (canvas_visible) {
-        const auto & canvas = state.ui_layout.viewport;
-        const float sx = static_cast<float>(fb_width) / static_cast<float>(window_width);
-        const float sy = static_cast<float>(fb_height) / static_cast<float>(window_height);
-        const int canvas_x = static_cast<int>(std::lround(canvas.x * sx));
-        const int canvas_y = fb_height - static_cast<int>(std::lround((canvas.y + canvas.h) * sy));
-        const int canvas_w = std::max(1, static_cast<int>(std::lround(canvas.w * sx)));
-        const int canvas_h = std::max(1, static_cast<int>(std::lround(canvas.h * sy)));
-        glViewport(canvas_x, canvas_y, canvas_w, canvas_h);
-        glEnable(GL_SCISSOR_TEST);
-        glScissor(canvas_x, canvas_y, canvas_w, canvas_h);
-        const auto & display = state.DisplayedFrame();
-        const auto visible = VisiblePoints(state);
+        const auto & canvas=state.ui_layout.viewport;
+        const float sx=static_cast<float>(fb_width)/window_width;
+        const float sy=static_cast<float>(fb_height)/window_height;
+        lidar_viewer::rendering::PointDraw draw;
+        draw.viewport={static_cast<int>(std::lround(canvas.x*sx)),
+          fb_height-static_cast<int>(std::lround((canvas.y+canvas.h)*sy)),
+          std::max(1,static_cast<int>(std::lround(canvas.w*sx))),
+          std::max(1,static_cast<int>(std::lround(canvas.h*sy)))};
+        const auto & display=state.DisplayedFrame();
+        const auto visible=VisiblePoints(state);
         const auto & p=state.camera.panorama;
-        const bool four_views = panorama && p.four_views;
-        const float horizontal_fov = four_views ? lidar_viewer::kPanoramaSectorFovDeg : p.horizontal_fov;
-        const int color_mode = panorama && p.color_mode==0 ? 4 :
-          state.dataset_show_labels && display.annotations && !display.annotations->point_labels.empty()
-          ? 3 : state.color_mode;
-        const lidar_viewer::PanoramaCanvas bounds{canvas_x, canvas_y, canvas_w, canvas_h};
-        const auto & sensor_translation = state.roi_frame.translation;
-        const float panorama_yaw = panorama ? PanoramaYaw(state) : 0.f;
-        using Paint = lidar_viewer::PanoramaRenderCache::Paint;
-        Paint paint = Paint::Draw;
+        draw.first=visible.first;draw.count=visible.count;
+        draw.upload_revision=state.point_upload_revision;
+        draw.color_mode=panorama && p.color_mode==0 ? 4 :
+          state.dataset_show_labels && display.annotations && !display.annotations->point_labels.empty() ? 3 : state.color_mode;
+        draw.point_size=state.camera.point_size;
+        draw.panorama=panorama;draw.four_views=panorama && p.four_views;
+        draw.light_theme=ui::IsLight();draw.panorama_yaw_deg=panorama ? PanoramaYaw(state) : 0.f;
+        draw.panorama_view={p.center_deg,p.elevation_deg,
+          draw.four_views ? lidar_viewer::kPanoramaSectorFovDeg : p.horizontal_fov,p.vertical_fov};
+        draw.sensor_rotation=state.roi_frame.rotation;
+        const auto & translation=state.roi_frame.translation;
+        draw.sensor_translation={translation.x,translation.y,translation.z};
+        draw.range_max=p.range_max;draw.min_height=state.height_color_min;draw.max_height=state.height_color_max;
+        for (std::size_t i=0;i<draw.label_colors.size();++i) draw.label_colors[i]=SceneColor(ui::LabelColors()[i]);
+        draw.unlabeled_color=SceneColor(ui::UnlabeledPointColor());
+        draw.background_point_color=SceneColor(ui::BackgroundPointColor());
+        draw.plain_point_color=SceneColor(ui::PlainPointColor());
+        draw.canvas_background=SceneColor(ui::CanvasBackground());
+        if (state.ground_removed_count)
+          draw.first_ground=display.points.size()-std::min(display.points.size(),state.ground_removed_count);
+        Mat4 mvp;
         if (!panorama) {
-          panorama_cache.Release();
-        } else if (panorama_cache.CanReuse(bounds, fb_width, fb_height, visible.count)) {
-          paint = panorama_cache.Prepare({bounds, state.vao, state.point_upload_revision,
-            visible.first, visible.count, color_mode, ui::IsLight(), four_views, panorama_yaw,
-            {p.center_deg, p.elevation_deg, horizontal_fov, p.vertical_fov},
-            {state.camera.point_size, color_mode == 4 ? p.range_max : 0,
-             color_mode == 1 ? state.height_color_min : 0, color_mode == 1 ? state.height_color_max : 0},
-            state.roi_frame.rotation, {sensor_translation.x, sensor_translation.y, sensor_translation.z}});
-        } else {
-          panorama_cache.Invalidate();
+          const float aspect=static_cast<float>(draw.viewport.width)/draw.viewport.height;
+          const bool top=state.camera.projection_mode==CameraState::ProjectionMode::View2D;
+          const Vec3 eye=top ? Vec3{state.camera.target.x,state.camera.target.y,
+            state.camera.target.z+std::max(state.camera.distance,10.f)} : CameraPosition(state.camera);
+          const float half_height=lidar_viewer::TopViewHalfHeight(state.camera.distance);
+          const Mat4 projection=top ?
+            Orthographic(-half_height*aspect,half_height*aspect,-half_height,half_height,.1f,10000.f) :
+            Perspective(45.f*kPi/180.f,aspect,.1f,10000.f);
+          const Vec3 up=top ? lidar_viewer::TopViewUp(state.camera.yaw) : Vec3{0,0,1};
+          mvp=Multiply(projection,LookAt(eye,state.camera.target,up));draw.mvp=mvp.m;
         }
-
-        if (paint == Paint::Reuse) {
-          panorama_cache.Present(bounds);
-        } else {
-          const auto canvas_background=ui::CanvasBackground();
-          glClearColor(canvas_background.x,canvas_background.y,canvas_background.z,canvas_background.w);
-          glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-          glUseProgram(program);
-          glUniform1f(point_size_loc, state.camera.point_size);
-          glUniform1i(panorama_loc,panorama);
-          Mat4 mvp;
-          if (panorama) {
-            glUniform4f(panorama_view_loc,p.center_deg,p.elevation_deg,horizontal_fov,p.vertical_fov);
-            glUniform1i(panorama_four_views_loc,four_views);
-            glUniform1f(panorama_yaw_loc,panorama_yaw);
-            if (four_views) glUniform2f(panorama_split_loc,canvas_x+canvas_w*.5f,canvas_y+canvas_h*.5f);
-            glUniformMatrix3fv(sensor_rotation_loc,1,GL_TRUE,state.roi_frame.rotation.data());
-            glUniform3f(sensor_translation_loc,sensor_translation.x,sensor_translation.y,sensor_translation.z);
-            glUniform1f(range_max_loc,p.range_max);
-          } else {
-            const float aspect = static_cast<float>(canvas_w) / static_cast<float>(canvas_h);
-            const bool top = state.camera.projection_mode == CameraState::ProjectionMode::View2D;
-            const Vec3 eye = top
-              ? Vec3{state.camera.target.x, state.camera.target.y,
-                state.camera.target.z + std::max(state.camera.distance, 10.0f)}
-              : CameraPosition(state.camera);
-            const float half_height = lidar_viewer::TopViewHalfHeight(state.camera.distance);
-            const Mat4 projection = top
-              ? Orthographic(-half_height * aspect, half_height * aspect, -half_height, half_height, 0.1f, 10000.0f)
-              : Perspective(45.0f * kPi / 180.0f, aspect, 0.1f, 10000.0f);
-            const Vec3 up = top ? lidar_viewer::TopViewUp(state.camera.yaw) : Vec3{0.0f, 0.0f, 1.0f};
-            mvp = Multiply(projection, LookAt(eye, state.camera.target, up));
-            glUniformMatrix4fv(mvp_loc, 1, GL_FALSE, mvp.m.data());
+        const bool fresh=state.renderer->DrawPoints(draw);
+        if (fresh && !panorama) {
+          if (state.grid_rebuild) RebuildGrid(state);
+          RenderGrid(state,mvp);
+          if (!state.review_window && !display.annotations) {
+            RenderClusterBoxes(state,mvp);
+            if (state.algorithm_config.detection.enabled && state.ground_view != ViewerState::GroundView::Ground)
+              lidar_viewer::rendering::DrawDetectionLabels(*ImGui::GetBackgroundDrawList(), state.ui_layout.viewport,
+                state.ui_layout.scale, mvp.m, {state.detections, state.visible_tracks, state.tracking_params});
+            RenderRoiBoxes(state,mvp);
           }
-          glUniform4fv(label_colors_loc,8,&ui::LabelColors()[0].x);
-          const auto unlabeled_color=ui::UnlabeledPointColor(),background_color=ui::BackgroundPointColor(),plain_color=ui::PlainPointColor();
-          glUniform4fv(unlabeled_color_loc,1,&unlabeled_color.x);
-          glUniform4fv(background_color_loc,1,&background_color.x);
-          glUniform4fv(plain_color_loc,1,&plain_color.x);
-          glUniform1i(color_mode_loc,color_mode);
-          const auto first_ground=display.points.size()-std::min(display.points.size(),state.ground_removed_count);
-          glUniform1i(first_ground_loc,state.ground_removed_count ? static_cast<GLint>(first_ground) : -1);
-          glUniform1f(min_height_loc,state.height_color_min);
-          glUniform1f(max_height_loc,state.height_color_max);
-          glBindVertexArray(state.vao);
-          const auto first_point = static_cast<GLint>(visible.first);
-          const auto point_count = static_cast<GLsizei>(visible.count);
-          if (four_views) glDrawArraysInstanced(GL_POINTS,first_point,point_count,2);
-          else glDrawArrays(GL_POINTS,first_point,point_count);
-          if (!panorama) {
-            if (state.grid.dirty) RebuildGrid(state);
-            RenderGrid(state, mvp);
-            if(!state.review_window && !display.annotations) RenderClusterBoxes(state, mvp);
-            if(!state.review_window && !display.annotations) RenderDetectionLabels(state,mvp);
-            if(!state.review_window && !display.annotations) RenderRoiBoxes(state, mvp);
-            RenderDatasetBoxes(state,mvp);
-            RenderAxes(state, mvp);
-          }
+          if (display.annotations && state.dataset_show_boxes)
+            lidar_viewer::rendering::DrawDatasetBoxes(*ImGui::GetBackgroundDrawList(), state.ui_layout.viewport,
+              mvp.m, *display.annotations);
+          RenderAxes(state,mvp);
         }
-        glDisable(GL_SCISSOR_TEST);
-        if (paint == Paint::Capture) panorama_cache.Capture(bounds);
+        state.renderer->EndScene();
       }
       ImGui::Render();
       ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
@@ -8205,19 +7556,7 @@ int RunViewer(int argc, char ** argv)
     ReleaseTerraSeg(state);
     if (state.export_progress) state.export_progress->cancel.store(true);
     state.live.Disconnect();
-    panorama_cache.Release();
-    glDeleteProgram(program);
-    glDeleteProgram(state.grid.program);
-    glDeleteBuffers(1, &state.vbo);glDeleteBuffers(1,&state.label_vbo);
-    glDeleteBuffers(1, &state.grid.vbo);
-    glDeleteBuffers(1, &state.cluster_boxes.fill_vbo);
-    glDeleteBuffers(1, &state.cluster_boxes.line_vbo);
-    glDeleteBuffers(1, &state.roi_renderer.vbo);
-    glDeleteBuffers(1,&state.axes_vbo);glDeleteVertexArrays(1,&state.axes_vao);
-    glDeleteVertexArrays(1, &state.vao);
-    glDeleteVertexArrays(1, &state.grid.vao);
-    glDeleteVertexArrays(1, &state.cluster_boxes.vao);
-    glDeleteVertexArrays(1, &state.roi_renderer.vao);
+    state.renderer.reset();
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();

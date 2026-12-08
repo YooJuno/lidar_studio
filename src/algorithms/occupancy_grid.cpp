@@ -1,4 +1,5 @@
 #include "lidar_viewer/occupancy_grid.hpp"
+#include "lidar_viewer/roi.hpp"
 
 #include <Eigen/Geometry>
 
@@ -15,7 +16,7 @@ namespace lidar_viewer::mapping
 namespace
 {
 constexpr double kRayRangeM = 25;
-constexpr std::size_t kRaysPerScan = 8192;
+constexpr std::size_t kMaxRaysPerScan = 65536;
 constexpr int kMaxSide = 4096;
 constexpr std::size_t kMaxCells = 4 * 1024 * 1024;
 constexpr double kGroundPatchM = .35;
@@ -117,7 +118,7 @@ struct GridBuilder
     });
   }
 
-  OccupancyGrid Finish(std::size_t unreadable)
+  OccupancyGrid Finish(std::size_t unreadable, bool allow_unobserved)
   {
     int left = width, bottom = height, right = -1, top = -1;
     for (int y = 0; y < height; ++y) {
@@ -129,7 +130,10 @@ struct GridBuilder
         top = std::max(top,y);
       }
     }
-    if (right < left) throw std::runtime_error("No LiDAR rays intersect the selected height band.");
+    if (right < left) {
+      if (!allow_unobserved) throw std::runtime_error("No LiDAR rays intersect the selected height band.");
+      left = 0; bottom = 0; right = width-1; top = height-1;
+    }
     // Keep a small unobserved border around the evidence.
     left = std::max(0,left-2); right = std::min(width-1,right+2);
     bottom = std::max(0,bottom-2); top = std::min(height-1,top+2);
@@ -143,15 +147,22 @@ struct GridBuilder
   }
 };
 
+struct RaySampling
+{
+  std::size_t limit;
+  const PreparedRoi * sensor_roi;
+};
+
 template<class Visit>
 void SampleRays(const FrameData & frame, const Eigen::Matrix3d & rotation, std::size_t sequence,
-  const Progress & progress, Visit visit)
+  const Progress & progress, const RaySampling & sampling, Visit visit)
 {
-  const auto count = std::min(frame.points.size(), kRaysPerScan);
+  const auto count = std::min(frame.points.size(),sampling.limit);
   for (std::size_t i = 0; i < count; ++i) {
     if (i % 512 == 0 && progress.cancel.load()) return;
     const auto first = i*frame.points.size()/count, last = (i+1)*frame.points.size()/count;
     const auto & raw = frame.points[first+(i*2654435761u+sequence*2246822519u)%(last-first)];
+    if (sampling.sensor_roi && !sampling.sensor_roi->Contains({raw.x,raw.y,raw.z})) continue;
     const Point local(raw.x,raw.y,raw.z);
     const double distance = local.norm();
     if (!std::isfinite(distance) || distance < .10) continue;
@@ -161,11 +172,12 @@ void SampleRays(const FrameData & frame, const Eigen::Matrix3d & rotation, std::
 }
 
 void Integrate(GridBuilder & grid, const FrameData & frame, const Point & sensor, const Eigen::Matrix3d & rotation,
-  double floor, const ObstacleHeightRange & heights, std::size_t sequence, const Progress & progress)
+  double floor, const ObstacleHeightRange & heights, std::size_t sequence, const Progress & progress,
+  const RaySampling & sampling)
 {
   const double low = floor+heights.minimum_m, high = floor+heights.maximum_m;
   const double to_low = low-sensor.z(), to_high = high-sensor.z();
-  SampleRays(frame,rotation,sequence,progress,[&](const Point & ray, double ray_end) {
+  SampleRays(frame,rotation,sequence,progress,sampling,[&](const Point & ray, double ray_end) {
     const bool hit = ray_end == 1. && sensor.z()+ray.z() >= low && sensor.z()+ray.z() <= high;
     double begin = 0, end = ray_end;
     if (std::abs(ray.z()) < 1e-10) {
@@ -327,10 +339,10 @@ struct TerrainField
 
 void IntegrateTerrain(GridBuilder & grid, const TerrainField & terrain, const FrameData & frame,
   const Point & sensor, const Eigen::Matrix3d & rotation, const ObstacleHeightRange & heights,
-  std::size_t sequence, const Progress & progress)
+  std::size_t sequence, const Progress & progress, const RaySampling & sampling)
 {
   const float low = std::max(heights.minimum_m,kTerrainNoiseM);
-  SampleRays(frame,rotation,sequence,progress,[&](const Point & ray, double ray_end) {
+  SampleRays(frame,rotation,sequence,progress,sampling,[&](const Point & ray, double ray_end) {
     const Point start = sensor-grid.lower, direction = ray_end*ray;
     grid.WalkRay(sensor,sensor+direction,[&](int index, double entry, double exit, bool terminal) {
       const auto & patch = terrain.At(index,grid.width);
@@ -387,9 +399,11 @@ bool ExpandFootprint(OccupancyGrid & grid, float radius, const Progress & progre
 }  // namespace
 
 std::optional<OccupancyGrid> BuildOccupancyGrid(const std::vector<FrameHandle> & frames,
-  std::size_t first_frame, const MethodResult & map, const GridOptions & options, Progress & progress)
+  std::size_t first_frame, const MethodResult & map, const GridOptions & options, Progress & progress,
+  const PreparedRoi * sensor_roi)
 {
   const auto & heights = options.heights;
+  const RaySampling sampling{std::clamp<std::size_t>(options.rays_per_scan,1,kMaxRaysPerScan),sensor_roi};
   const double resolution = options.resolution_m;
   Point up = Vector(heights.up);
   if (!heights.range.Valid() || heights.range.minimum_m == heights.range.maximum_m ||
@@ -461,21 +475,22 @@ std::optional<OccupancyGrid> BuildOccupancyGrid(const std::vector<FrameHandle> &
   if (options.terrain) {
     terrain.emplace(grid);
     read_scans(0,[&](const FrameData & frame, const Point & sensor, const Eigen::Matrix3d & rotation, std::size_t index) {
-      SampleRays(frame,rotation,index,progress,[&](const Point & ray, double end) {
+      SampleRays(frame,rotation,index,progress,sampling,[&](const Point & ray, double end) {
         if (end == 1.) terrain->Observe(grid,sensor+ray,sensor,heights.mount_height_m);
       });
     });
     if (progress.cancel.load()) return std::nullopt;
     terrain->ConnectGround(*options.terrain,progress);
     if (progress.cancel.load()) return std::nullopt;
-    if (std::none_of(terrain->patches.begin(),terrain->patches.end(),[](const auto & patch) {return patch.connected;})) {
+    if (!options.allow_unobserved &&
+        std::none_of(terrain->patches.begin(),terrain->patches.end(),[](const auto & patch) {return patch.connected;})) {
       throw std::runtime_error("No measured ground near the registered poses. Check LiDAR mount height.");
     }
   }
   const auto unreadable = read_scans(terrain ? map.scans.size() : 0,
     [&](const FrameData & frame, const Point & sensor, const Eigen::Matrix3d & rotation, std::size_t index) {
-    if (terrain) IntegrateTerrain(grid,*terrain,frame,sensor,rotation,heights.range,index,progress);
-    else Integrate(grid,frame,sensor,rotation,*floor,heights.range,index,progress);
+      if (terrain) IntegrateTerrain(grid,*terrain,frame,sensor,rotation,heights.range,index,progress,sampling);
+      else Integrate(grid,frame,sensor,rotation,*floor,heights.range,index,progress,sampling);
     grid.FinishScan();
   });
   if (progress.cancel.load()) return std::nullopt;
@@ -485,7 +500,7 @@ std::optional<OccupancyGrid> BuildOccupancyGrid(const std::vector<FrameHandle> &
       if (terrain->At(index,grid.width).blocked) grid.evidence[index] = 12;
     }
   }
-  auto result = grid.Finish(unreadable);
+  auto result = grid.Finish(unreadable,options.allow_unobserved);
   result.terrain = options.terrain;
   if (terrain && !ExpandFootprint(result,options.terrain->footprint_radius_m,progress)) return std::nullopt;
   if (progress.cancel.load()) return std::nullopt;

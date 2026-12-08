@@ -1,18 +1,7 @@
 # Compile the pinned feature extractor and registration core.
 find_package(Ceres 2.0 QUIET CONFIG)
 if(TARGET Ceres::ceres)
-  find_package(nanoflann 1.5.5 QUIET CONFIG)
-  if(NOT TARGET nanoflann::nanoflann)
-    FetchContent_Declare(nanoflann
-      URL https://codeload.github.com/jlblancoc/nanoflann/tar.gz/refs/tags/v1.5.5
-      URL_HASH SHA256=fd28045eabaf0e7f12236092f80905a1750e0e6b580bb40eadd64dc4f75d641d
-      SOURCE_SUBDIR lidar-studio-unused)
-    FetchContent_MakeAvailable(nanoflann)
-    add_library(lidar_studio_nanoflann INTERFACE)
-    add_library(nanoflann::nanoflann ALIAS lidar_studio_nanoflann)
-    target_include_directories(lidar_studio_nanoflann SYSTEM INTERFACE "${nanoflann_SOURCE_DIR}/include")
-    configure_file("${nanoflann_SOURCE_DIR}/COPYING" "${CMAKE_CURRENT_BINARY_DIR}/licenses/Nanoflann-BSD.txt" COPYONLY)
-  endif()
+  find_package(nanoflann REQUIRED CONFIG)
   if(APPLE AND IS_DIRECTORY "${Ceres_DIR}")
     file(REAL_PATH "${Ceres_DIR}" ceres_dir)
     foreach(notice LICENSE LICENSE.txt COPYING)
@@ -32,10 +21,10 @@ if(TARGET Ceres::ceres)
   set(loam_overlay "${CMAKE_CURRENT_BINARY_DIR}/loam_overlay")
   lidar_apply_vendor_patch("${loam_source}" "${loam_overlay}"
     "${CMAKE_CURRENT_LIST_DIR}/patches/loam-build-and-quaternion.patch"
-    src/geometry.cpp include/loam/registration-inl.h)
+    src/geometry.cpp src/kdtree.cpp include/loam/registration-inl.h)
   add_library(lidar_studio_loam_core STATIC
     "${loam_source}/src/features.cpp" "${loam_overlay}/src/geometry.cpp"
-    "${loam_source}/src/kdtree.cpp" "${loam_source}/src/registration.cpp")
+    "${loam_overlay}/src/kdtree.cpp" "${loam_source}/src/registration.cpp")
   target_include_directories(lidar_studio_loam_core SYSTEM PUBLIC
     "${loam_overlay}/include" "${loam_source}/include")
   target_link_libraries(lidar_studio_loam_core PUBLIC Eigen3::Eigen Ceres::ceres nanoflann::nanoflann)

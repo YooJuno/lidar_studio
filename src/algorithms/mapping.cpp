@@ -10,12 +10,10 @@
 #include <pcl/search/kdtree.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <deque>
-#include <fstream>
-#include <iomanip>
-#include <locale>
 #include <stdexcept>
 #include <type_traits>
 #include <unordered_set>
@@ -350,55 +348,6 @@ std::vector<Vec3> PreviewPoints(const Cloud & cloud)
   return points;
 }
 
-std::ofstream OpenOutput(const fs::path & path)
-{
-  std::ofstream out;
-  out.exceptions(std::ios::failbit | std::ios::badbit);
-  out.imbue(std::locale::classic());
-  out.open(path, std::ios::binary);
-  return out;
-}
-
-void WriteMap(const fs::path & path, const std::vector<Vec3> & map)
-{
-  auto out = OpenOutput(path);
-  out << "VERSION .7\nFIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 1 1 1\nWIDTH " << map.size()
-      << "\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\nPOINTS " << map.size() << "\nDATA binary\n";
-  for (const auto & point : map) {
-    const float xyz[3]{point.x, point.y, point.z};
-    out.write(reinterpret_cast<const char *>(xyz), sizeof(xyz));
-  }
-  out.close();
-}
-
-void WriteTrajectory(const fs::path & path, const std::vector<ScanResult> & scans)
-{
-  auto out = OpenOutput(path);
-  out << "frame,timestamp_ns,status,x_m,y_m,z_m,qx,qy,qz,qw,overlap,inlier_rmse_m,registration_ms,elevator_displacement_m\n";
-  out << std::setprecision(9);
-  for (const auto & scan : scans) {
-    out << scan.frame + 1 << ',';
-    if (scan.timestamp_ns) out << *scan.timestamp_ns;
-    out << ',' << StatusName(scan.status);
-    if (scan.pose) {
-      const auto & pose = *scan.pose;
-      out << ',' << pose.position.x << ',' << pose.position.y << ',' << pose.position.z;
-      for (float q : pose.orientation_xyzw) out << ',' << q;
-    } else {
-      out << ",,,,,,,";
-    }
-    out << ',';
-    if (scan.overlap) out << *scan.overlap;
-    out << ',';
-    if (scan.inlier_rmse_m) out << *scan.inlier_rmse_m;
-    out << ',';
-    if (scan.registration_ms) out << *scan.registration_ms;
-    out << ',';
-    if (scan.elevator_displacement_m) out << *scan.elevator_displacement_m;
-    out << '\n';
-  }
-  out.close();
-}
 }  // namespace
 
 const char * MethodName(Method method)
@@ -458,6 +407,18 @@ Result Run(const std::vector<FrameHandle> & frames, std::size_t first_frame,
   engines.reserve(methods.size());
   for (Method method : methods) engines.emplace_back(method, options);
 
+  // Each solver owns its search tree and map. Leave cores available for any
+  // threads inside PCL and share one immutable prepared scan across the solvers.
+  constexpr std::size_t max_workers = 2;
+  std::array<std::optional<BackgroundWorker>, max_workers> workers;
+  const std::size_t budget = std::thread::hardware_concurrency() / 4;
+  const auto worker_limit = std::min({engines.size() - 1, workers.size(), budget});
+  std::size_t worker_count = 0;
+  for (; worker_count < worker_limit; ++worker_count) {
+    try {workers[worker_count].emplace();}
+    catch (const std::system_error &) {break;}
+  }
+
   Result result;
   progress.completed.store(0);
   for (std::size_t index = 0; index < frames.size(); ++index) {
@@ -478,7 +439,14 @@ Result Run(const std::vector<FrameHandle> & frames, std::size_t first_frame,
       row.timestamp_ns = frame->acquisition_timestamp_ns ? frame->acquisition_timestamp_ns : frame->timestamp_ns;
       scan = PrepareScan(*frame, options);
     }
-    for (auto & engine : engines) engine.Process(scan, row);
+    std::array<std::future<void>, max_workers> pending;
+    for (std::size_t i = 0; i < worker_count; ++i) {
+      auto * engine = &engines[i + 1];
+      pending[i] = workers[i]->Submit([engine, scan, row] {engine->Process(scan, row);});
+    }
+    engines.front().Process(scan, row);
+    for (std::size_t i = worker_count + 1; i < engines.size(); ++i) engines[i].Process(scan, row);
+    for (std::size_t i = 0; i < worker_count; ++i) pending[i].get();
     if (frame && engines.front().result.scans.back().status == Status::Seed) result.origin_imu = frame->imu;
     progress.completed.store(index + 1);
   }
@@ -665,36 +633,4 @@ std::optional<MethodResult> ApplyLoop(const std::vector<FrameHandle> & frames, s
   return result;
 }
 
-fs::path Export(const MethodResult & result, const fs::path & parent, const std::optional<ObstacleLayer> & obstacles)
-{
-  if (result.map.empty()) throw std::runtime_error("The selected run has no map to export");
-  if (!fs::is_directory(parent)) throw std::runtime_error("Choose an existing output folder");
-  for (unsigned i = 1; ; ++i) {
-    const auto directory = parent / (std::string("Mapping-") + MethodName(result.method) +
-      (result.loop_corrected ? "-loop-" : "-") + std::to_string(i));
-    if (!fs::create_directory(directory)) continue;
-    const auto map_file = directory / "map.pcd";
-    const auto pose_file = directory / "trajectory.csv";
-    const auto obstacle_file = directory / "obstacles.pcd";
-    try {
-      WriteMap(map_file, result.map);
-      WriteTrajectory(pose_file, result.scans);
-      if (obstacles) {
-        std::vector<Vec3> points;
-        for (const auto & point : result.map) {
-          if (obstacles->Contains(point)) points.push_back(point);
-        }
-        if (!points.empty()) WriteMap(obstacle_file, points);
-      }
-    } catch (...) {
-      std::error_code ignored;
-      fs::remove(map_file, ignored);
-      fs::remove(pose_file, ignored);
-      fs::remove(obstacle_file, ignored);
-      fs::remove(directory, ignored);
-      throw;
-    }
-    return directory;
-  }
-}
 }  // namespace lidar_viewer::mapping

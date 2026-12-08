@@ -125,6 +125,13 @@ public:
     Invalidate();
     if (framebuffer_) glDeleteFramebuffers(1, &framebuffer_);
     if (color_buffer_) glDeleteRenderbuffers(1, &color_buffer_);
+    Abandon();
+  }
+
+  // The destroyed context has already released its driver resources.
+  void Abandon()
+  {
+    Invalidate();
     framebuffer_ = color_buffer_ = 0;
     width_ = height_ = 0;
   }
