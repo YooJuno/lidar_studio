@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Install the optional LiDAR detector models in user storage."""
 import argparse
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
@@ -47,10 +48,16 @@ def main():
     def report(message,received=0,total=0):
         print(message,flush=True)
         if args.progress_file:
-            args.progress_file.parent.mkdir(parents=True,exist_ok=True)
             temporary=args.progress_file.with_suffix('.tmp')
-            temporary.write_text(json.dumps(dict(message=message,bytes=received,total_bytes=total)),encoding='utf-8')
-            temporary.replace(args.progress_file)
+            try:
+                args.progress_file.parent.mkdir(parents=True,exist_ok=True)
+                temporary.write_text(json.dumps(dict(message=message,bytes=received,total_bytes=total)),encoding='utf-8')
+                temporary.replace(args.progress_file)
+            except OSError:
+                # A Windows reader can briefly block replacement. Keep installing
+                # and let the next update publish a fresh snapshot.
+                with suppress(OSError):
+                    temporary.unlink(missing_ok=True)
     if args.cuda and (sys.platform=='darwin' or platform.machine().lower() not in ('x86_64','amd64')):
         parser.error('CUDA runtime requires Linux or Windows x64')
     config,data=directories()

@@ -83,6 +83,30 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(self.run.call_count,2)
         self.assertIn('short_range_model_dir=/custom/short\nprovider=auto\n',config.read_text())
 
+    def test_app_installs_each_default_model_while_progress_file_is_locked(self):
+        old_progress='{"message": "Previous progress", "bytes": 0, "total_bytes": 0}'
+        self.progress.write_text(old_progress,encoding='utf-8')
+        replace=Path.replace
+
+        def replace_unless_progress_locked(source,target):
+            if target==self.progress:
+                raise PermissionError('Progress file is open without delete sharing')
+            return replace(source,target)
+
+        config=self.config/'detector.cfg'
+        with patch.object(Path,'replace',replace_unless_progress_locked), \
+                patch.object(setup.urllib.request,'urlopen',side_effect=self.response) as download:
+            for model in setup.DEFAULT_MODELS:
+                with self.subTest(model=model), patch.object(sys,'argv',[*sys.argv,'--model',model]):
+                    setup.main()
+                    self.assertEqual(self.run.call_args.args[0][-1],model)
+                    self.assertTrue((self.data/(model+'-model')/'model.onnx').is_file())
+                    self.assertIn(f'{setup.MODEL_CONFIG_KEYS[model]}={self.data/(model+"-model")}\n',
+                        config.read_text(encoding='utf-8'))
+            self.assertEqual(download.call_count,2)
+        self.assertEqual(self.progress.read_text(encoding='utf-8'),old_progress)
+        self.assertFalse(self.progress.with_suffix('.tmp').exists())
+
     def test_base_keeps_legacy_sibling_weights_and_custom_python_imports(self):
         python=self.root/'manual-python'
         python.touch()
