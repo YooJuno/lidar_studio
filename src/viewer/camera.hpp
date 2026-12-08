@@ -4,9 +4,11 @@
 #include "lidar_viewer/panorama.hpp"
 
 #include <array>
+#include <utility>
 
 namespace lidar_viewer::viewer
 {
+inline constexpr float kOrbitSensitivity = .0045f;
 struct CameraState
 {
   enum class ProjectionMode
@@ -53,6 +55,9 @@ Mat4 Perspective(float fov_y_rad, float aspect, float z_near, float z_far);
 Mat4 Orthographic(float left, float right, float bottom, float top, float z_near, float z_far);
 Mat4 LookAt(const Vec3 & eye, const Vec3 & center, const Vec3 & up);
 Vec3 CameraPosition(const CameraState & camera);
+std::pair<Vec3,Vec3> OrbitAxes(float yaw, float pitch);
+void OrbitCamera(float & yaw, float & pitch, float dx, float dy);
+Vec3 PanCamera(Vec3 target, const Vec3 & right, const Vec3 & up, float dx, float dy, float metres_per_pixel);
 void StoreCurrentProjectionView(CameraState & camera);
 void ResetCameraToFrame(CameraState & camera, const FrameData & frame, const FrameData & raw, float ground_offset);
 void SetProjectionMode(CameraState & camera, CameraState::ProjectionMode mode,

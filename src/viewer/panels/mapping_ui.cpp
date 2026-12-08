@@ -562,6 +562,10 @@ struct MappingWorkspace::Impl
     constexpr auto now = std::chrono::seconds(0);
     try {
       if (run.valid() && run.wait_for(now) == ready) {
+        if (growing_map) {
+          view.yaw = growing_map_view.yaw;
+          view.pitch = growing_map_view.pitch;
+        }
         growing_map.reset();
         auto outcome = run.get();
         auto input = std::move(pending_recording);
@@ -1334,7 +1338,8 @@ struct MappingWorkspace::Impl
     if (fit_growing_map && (latest!=growing_map || fit_changed)) growing_map_view.Fit(latest->map.map);
     growing_map = latest;
     int inspect_preview = static_cast<int>(latest->frame+1);
-    DrawMap(growing_map_view,latest->map,latest->map,{},latest->map.map,false,0,0,inspect_preview,scale);
+    if (DrawMap(growing_map_view,latest->map,latest->map,{},latest->map.map,false,0,0,inspect_preview,scale))
+      fit_growing_map = false;
     Trace("growing_map");
   }
 

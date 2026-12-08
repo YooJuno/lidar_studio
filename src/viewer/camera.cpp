@@ -105,14 +105,33 @@ Mat4 LookAt(const Vec3 & eye, const Vec3 & center, const Vec3 & up)
   return out;
 }
 
+static Vec3 OrbitDirection(float yaw, float pitch)
+{
+  const float cp = std::cos(pitch);
+  return {cp*std::sin(yaw),cp*std::cos(yaw),std::sin(pitch)};
+}
+
 Vec3 CameraPosition(const CameraState & camera)
 {
-  const float cp = std::cos(camera.pitch);
-  return {
-    camera.target.x + camera.distance * cp * std::sin(camera.yaw),
-    camera.target.y + camera.distance * cp * std::cos(camera.yaw),
-    camera.target.z + camera.distance * std::sin(camera.pitch)
-  };
+  return camera.target + OrbitDirection(camera.yaw,camera.pitch)*camera.distance;
+}
+
+std::pair<Vec3,Vec3> OrbitAxes(float yaw, float pitch)
+{
+  const auto forward = OrbitDirection(yaw,pitch)*-1.f;
+  const auto right = Normalize(Cross(forward,{0,0,1}));
+  return {right,Normalize(Cross(right,forward))};
+}
+
+void OrbitCamera(float & yaw, float & pitch, float dx, float dy)
+{
+  yaw += dx*kOrbitSensitivity;
+  pitch = std::clamp(pitch+dy*kOrbitSensitivity,-1.5f,1.5f);
+}
+
+Vec3 PanCamera(Vec3 target, const Vec3 & right, const Vec3 & up, float dx, float dy, float metres_per_pixel)
+{
+  return target - right*(dx*metres_per_pixel) + up*(dy*metres_per_pixel);
 }
 
 void StoreCurrentProjectionView(CameraState & camera)

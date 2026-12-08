@@ -1,5 +1,6 @@
 #include "mapping_canvas.hpp"
 
+#include "lidar_viewer/camera_2d.hpp"
 #include "lidar_viewer/occupancy_grid.hpp"
 #include "lidar_viewer/traversability.hpp"
 #include "lidar_viewer/ui_theme.hpp"
@@ -45,9 +46,10 @@ float Dot(const Vec3 & a, const Vec3 & b) {return a.x*b.x + a.y*b.y + a.z*b.z;}
 
 std::pair<Vec3, Vec3> MapView::Axes() const
 {
-  if (top) return {east, north};
-  return {east*std::cos(yaw) + north*std::sin(yaw),
-    (north*std::cos(yaw) - east*std::sin(yaw))*std::sin(pitch) + vertical*std::cos(pitch)};
+  const auto [right,up] = top ? std::make_pair(Vec3{std::cos(top_yaw),std::sin(top_yaw),0},TopViewUp(top_yaw))
+    : viewer::OrbitAxes(yaw,pitch);
+  const auto to_map = [&](const Vec3 & axis) {return east*axis.x+north*axis.y+vertical*axis.z;};
+  return {to_map(right),to_map(up)};
 }
 
 void MapView::SetVertical(const Vec3 & up)
@@ -82,7 +84,7 @@ void MapView::Fit(const std::vector<Vec3> & map)
 
 void MapView::Zoom(float steps)
 {
-  zoom = std::clamp(zoom * std::pow(1.16f, steps), .15f, 60.f);
+  zoom = std::clamp(zoom * std::pow(1.f/.9f, steps), .15f, 60.f);
 }
 
 namespace
@@ -103,18 +105,25 @@ struct Projection
   }
 };
 
-void Navigate(MapView & view, float pixels, const Vec3 & right, const Vec3 & up, bool left_pan = false)
+bool Navigate(MapView & view, float pixels)
 {
   const auto & input = ImGui::GetIO();
-  if (ImGui::IsItemHovered() && input.MouseWheel) view.Zoom(input.MouseWheel);
-  if (!view.top && ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
-    view.yaw += .009f * input.MouseDelta.x;
-    view.pitch = std::clamp(view.pitch + .007f * input.MouseDelta.y, .08f, kPi * .5f);
+  const bool zooming = ImGui::IsItemHovered() && input.MouseWheel != 0;
+  if (zooming) view.Zoom(input.MouseWheel);
+  if (!ImGui::IsItemActive() || (input.MouseDelta.x == 0 && input.MouseDelta.y == 0)) return zooming;
+  const auto orbit_button = view.top ? ImGuiMouseButton_Right : ImGuiMouseButton_Left;
+  const auto pan_button = view.top ? ImGuiMouseButton_Left : ImGuiMouseButton_Right;
+  if (ImGui::IsMouseDragging(orbit_button)) {
+    if (view.top) view.top_yaw = RotateTopView(view.top_yaw,input.MouseDelta.x*viewer::kOrbitSensitivity);
+    else viewer::OrbitCamera(view.yaw,view.pitch,input.MouseDelta.x,input.MouseDelta.y);
+    return true;
   }
-  if (ImGui::IsItemActive() && (ImGui::IsMouseDragging(ImGuiMouseButton_Right) ||
-    (left_pan && ImGui::IsMouseDragging(ImGuiMouseButton_Left)))) {
-    view.center = view.center - right * (input.MouseDelta.x / pixels) + up * (input.MouseDelta.y / pixels);
+  if (ImGui::IsMouseDragging(pan_button)) {
+    const auto [right,up] = view.Axes();
+    view.center = viewer::PanCamera(view.center,right,up,input.MouseDelta.x,input.MouseDelta.y,1.f/pixels);
+    return true;
   }
+  return zooming;
 }
 
 void DrawPoints(ImDrawList & draw, const Projection & projection, const std::vector<Vec3> & points,
@@ -175,6 +184,7 @@ void FitGrid(MapView & view, const m::OccupancyGrid & grid)
   view.fitted_height = grid.height*grid.resolution_m;
   view.center = {view.fitted_width*.5f, view.fitted_height*.5f, 0};
   view.zoom = 1;
+  view.top_yaw = 0;
 }
 
 void DrawGrid(MapView & view, std::uintptr_t texture, float scale)
@@ -184,15 +194,16 @@ void DrawGrid(MapView & view, std::uintptr_t texture, float scale)
   ImGui::InvisibleButton("##Occupancy grid", size, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
   Trace("grid_canvas");
   const auto min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
-  const auto [right, up] = view.Axes();
   const float fit = .92f*std::min(size.x/view.fitted_width, size.y/view.fitted_height);
-  Navigate(view, fit*view.zoom, right, up, true);
+  Navigate(view, fit*view.zoom);
+  const auto [right,up] = view.Axes();
   const Projection projection{min, max, view.center, right, up, fit*view.zoom};
   auto * draw = ImGui::GetWindowDrawList();
   draw->AddRectFilled(min,max,ImGui::GetColorU32(ui::CanvasBackground()),5*scale);
   draw->PushClipRect(min,max,true);
-  draw->AddImage(static_cast<ImTextureID>(texture), projection.Point({0,view.fitted_height,0}),
-    projection.Point({view.fitted_width,0,0}));
+  draw->AddImageQuad(static_cast<ImTextureID>(texture),projection.Point({0,view.fitted_height,0}),
+    projection.Point({view.fitted_width,view.fitted_height,0}),projection.Point({view.fitted_width,0,0}),
+    projection.Point({0,0,0}));
   draw->PopClipRect();
   draw->AddRect(min,max,ImGui::GetColorU32(ImGuiCol_Border),5*scale);
 }
@@ -219,7 +230,7 @@ void DrawGridLegend(float scale)
   item(m::Occupancy::Unknown,"Unknown");
 }
 
-void DrawMap(MapView & view, const m::MethodResult & selected, const m::MethodResult & original,
+bool DrawMap(MapView & view, const m::MethodResult & selected, const m::MethodResult & original,
   const std::vector<m::MethodResult> & comparisons, const std::vector<Vec3> & points, bool compare,
   int anchor, int revisit, int & inspect, float scale, const t::Result * route,
   const m::ScanOverlay * scan_overlay)
@@ -230,9 +241,8 @@ void DrawMap(MapView & view, const m::MethodResult & selected, const m::MethodRe
     ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
   Trace("canvas");
   const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-  const auto axes = view.Axes();
   const float fit = .86f * std::min(size.x / view.fitted_width, size.y / view.fitted_height);
-  Navigate(view, fit * view.zoom, axes.first, axes.second);
+  const bool navigated = Navigate(view,fit*view.zoom);
   const auto [right, up] = view.Axes();
   const Projection projection{a, b, view.center, right, up, fit * view.zoom};
   auto * draw = ImGui::GetWindowDrawList();
@@ -300,6 +310,7 @@ void DrawMap(MapView & view, const m::MethodResult & selected, const m::MethodRe
   if (scan_overlay) DrawScanOverlay(*draw, projection, *scan_overlay, scale);
   draw->PopClipRect();
   draw->AddRect(a, b, ImGui::GetColorU32(ImGuiCol_Border), 5*scale);
+  return navigated;
 }
 
 void FitPair(MapView & view, const m::LoopPreview & preview)
@@ -322,8 +333,7 @@ void DrawPair(MapView & view, const m::LoopPreview & preview, float scale)
   const float middle = (min.x + max.x)*.5f;
   const float header = 2*ImGui::GetTextLineHeightWithSpacing() + 14*scale;
   const float fit = .90f * std::min(size.x*.5f / view.fitted_width, (size.y - header) / view.fitted_height);
-  const auto axes = view.Axes();
-  Navigate(view, fit * view.zoom, axes.first, axes.second);
+  Navigate(view,fit*view.zoom);
   const auto updated_axes = view.Axes();
   auto * draw = ImGui::GetWindowDrawList();
   auto anchor_color = AnchorColor(), revisit_color = RevisitColor();

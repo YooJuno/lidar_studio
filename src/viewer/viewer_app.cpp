@@ -94,7 +94,6 @@ using lidar_viewer::viewer::Orthographic;
 using lidar_viewer::viewer::Perspective;
 constexpr int kWindowWidth = 1600;
 constexpr int kWindowHeight = 960;
-constexpr float kOrbitSensitivity = 0.0045f;
 constexpr float kPanBaseScale = 0.002f;
 constexpr const char * kSettingsFileName = "lidar_viewer_settings.cfg";
 constexpr const char * kProfilesDir = "config/profiles";
@@ -3358,19 +3357,17 @@ void CursorCallback(GLFWwindow * window, double x, double y)
       state->camera.target = lidar_viewer::PanTopView(
         state->camera.target, state->camera.yaw, static_cast<float>(dx), static_cast<float>(dy), scale);
     } else {
-      state->camera.yaw += static_cast<float>(dx) * kOrbitSensitivity;
-      state->camera.pitch = std::clamp(state->camera.pitch + static_cast<float>(dy) * kOrbitSensitivity, -1.5f, 1.5f);
+      lidar_viewer::viewer::OrbitCamera(state->camera.yaw,state->camera.pitch,static_cast<float>(dx),static_cast<float>(dy));
     }
   }
   if (state->camera.dragging_right) {
     if (state->camera.projection_mode == CameraState::ProjectionMode::View2D) {
-      state->camera.yaw = lidar_viewer::RotateTopView(state->camera.yaw, static_cast<float>(dx) * kOrbitSensitivity);
+      state->camera.yaw = lidar_viewer::RotateTopView(state->camera.yaw,
+        static_cast<float>(dx)*lidar_viewer::viewer::kOrbitSensitivity);
     } else {
-      const Vec3 forward = Normalize(state->camera.target - CameraPosition(state->camera));
-      const Vec3 right = Normalize(Cross(forward, {0., 0., 1.}));
-      const Vec3 up = Normalize(Cross(right, forward));
-      state->camera.target = state->camera.target - right * static_cast<float>(dx) * scale +
-        up * static_cast<float>(dy) * scale;
+      const auto [right,up] = lidar_viewer::viewer::OrbitAxes(state->camera.yaw,state->camera.pitch);
+      state->camera.target = lidar_viewer::viewer::PanCamera(state->camera.target,right,up,
+        static_cast<float>(dx),static_cast<float>(dy),scale);
     }
   }
 }
