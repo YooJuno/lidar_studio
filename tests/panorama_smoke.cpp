@@ -135,10 +135,53 @@ void TestFourViewZoom()
     "Four-view zoom changed the continuous panorama's horizontal bookmark");
 }
 
+void TestDirectionalFit()
+{
+  std::vector<KittiPoint> scan;
+  for (int bearing=-63; bearing<=65; ++bearing) {
+    const float azimuth = -bearing*kPi/180;
+    scan.push_back({20*std::cos(azimuth),20*std::sin(azimuth),0,.5f});
+  }
+  PanoramaView view;
+  view.initialized = true;
+  view.four_views = true;
+  view.vertical_fov = 72;
+  constexpr float alignment_yaw = 90.57f;
+  UpdatePanoramaCoverage(view,scan,0,alignment_yaw,false);
+  Check(view.coverage && view.coverage->IsDirectional() && view.coverage_aware && !view.four_views,
+    "A legacy four-view profile kept its layout for a narrow scan");
+  Check(std::abs(view.center_deg+90) < 2 && view.HorizontalFov() >= 128 && view.HorizontalFov() <= 136,
+    "The partial panorama did not fit the measured arc at the aligned heading");
+  Check(Near(view.vertical_fov,6),"The old vertical zoom kept a narrow scan in a thin strip");
+
+  const auto & sectors = kPanoramaSectors;
+  Check(PanoramaSectorOverlapsCoverage(view,sectors[0],alignment_yaw) &&
+    PanoramaSectorOverlapsCoverage(view,sectors[2],alignment_yaw) &&
+    PanoramaSectorOverlapsCoverage(view,sectors[3],alignment_yaw) &&
+    !PanoramaSectorOverlapsCoverage(view,sectors[1],alignment_yaw),
+    "The four-view coverage flags do not match the aligned scan");
+  view.four_views = true;
+  view.coverage.reset();
+  UpdatePanoramaCoverage(view,scan,0,alignment_yaw,false);
+  Check(view.four_views,"A saved explicit choice of four views was overwritten");
+
+  // Center a directional scan behind the sensor, across -180/180.
+  for (auto & point : scan) {point.x = -point.x;point.y = -point.y;}
+  view.four_views = false;
+  FitPanorama(view,scan);
+  Check(std::abs(std::abs(view.center_deg)-180) < 2 && view.HorizontalFov() <= 136,
+    "Fitting across the rear seam treated the scan as circular");
+  for (const auto & point : scan) {
+    Check(std::abs(WrapDegrees(SensorAngles({point.x,point.y,point.z})->bearing-view.center_deg)) <
+      view.HorizontalFov()*.5f,"Fit clipped a point at the rear seam");
+  }
+}
+
 int main()
 {
   TestBoxProjection();
   TestFourViewZoom();
+  TestDirectionalFit();
   Check(Near(SensorAngles({10,0,0})->bearing,0));
   Check(Near(SensorAngles({0,10,0})->bearing,-90));
   Check(Near(SensorAngles({0,-10,0})->bearing,90));
@@ -153,7 +196,11 @@ int main()
   std::vector<KittiPoint> scan;
   for(float elevation:{-25.f,-11.7f,-4.5f,3.f}) {
     const float a=elevation*kPi/180;
-    scan.push_back({20*std::cos(a),0,20*std::sin(a)-2.3f,.5f});
+    for (int bearing=0; bearing<360; bearing+=30) {
+      const float azimuth = bearing*kPi/180;
+      scan.push_back({20*std::cos(a)*std::cos(azimuth),20*std::cos(a)*std::sin(azimuth),
+        20*std::sin(a)-2.3f,.5f});
+    }
   }
   PanoramaView view;FitPanorama(view,scan,2.3f);
   Check(view.initialized && Near(view.horizontal_fov,360));

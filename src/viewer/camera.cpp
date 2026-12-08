@@ -148,11 +148,8 @@ void StoreCurrentProjectionView(CameraState & camera)
   bookmark.valid = true;
 }
 
-void ResetCameraToFrame(CameraState & camera, const FrameData & frame, const FrameData & raw, float ground_offset)
+void ResetCameraToFrame(CameraState & camera, const FrameData & frame)
 {
-  if(camera.projection_mode==CameraState::ProjectionMode::Panorama) {
-    lidar_viewer::FitPanorama(camera.panorama,raw.points,ground_offset);return;
-  }
   camera.target = frame.center;
   if (camera.projection_mode == CameraState::ProjectionMode::View2D) {
     camera.target.z = 0.0f;
@@ -167,8 +164,7 @@ void ResetCameraToFrame(CameraState & camera, const FrameData & frame, const Fra
   StoreCurrentProjectionView(camera);
 }
 
-void SetProjectionMode(CameraState & camera, CameraState::ProjectionMode mode,
-  const FrameData & frame, const FrameData & raw, float ground_offset)
+void SetProjectionMode(CameraState & camera, CameraState::ProjectionMode mode)
 {
   if (camera.projection_mode == mode) {
     return;
@@ -176,10 +172,7 @@ void SetProjectionMode(CameraState & camera, CameraState::ProjectionMode mode,
 
   StoreCurrentProjectionView(camera);
   camera.projection_mode = mode;
-  if(mode==CameraState::ProjectionMode::Panorama) {
-    if(!camera.panorama.initialized) ResetCameraToFrame(camera, frame, raw, ground_offset);
-    return;
-  }
+  if(mode==CameraState::ProjectionMode::Panorama) return;
   const auto & bookmark =
     (mode == CameraState::ProjectionMode::View2D)
     ? camera.saved_2d_view

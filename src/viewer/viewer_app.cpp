@@ -585,9 +585,25 @@ const char * GroundViewKey(ViewerState::GroundView mode)
     mode==ViewerState::GroundView::Obstacles ? "obstacles" : "all";
 }
 
+float PanoramaYaw(const ViewerState & state)
+{
+  if (state.review_window || state.dataset_profile == "dataset" || state.DisplayedFrame().annotations) return 0;
+  return state.calibration.yaw_deg;
+}
+
+void PreparePanorama(ViewerState & state)
+{
+  lidar_viewer::UpdatePanoramaCoverage(state.camera.panorama, state.base_frame.points,
+    state.global_ground_offset, PanoramaYaw(state), false);
+}
+
 void ResetCameraToFrame(ViewerState & state)
 {
-  lidar_viewer::viewer::ResetCameraToFrame(state.camera, state.DisplayedFrame(), state.base_frame, state.global_ground_offset);
+  if (state.camera.projection_mode == CameraState::ProjectionMode::Panorama) {
+    lidar_viewer::FitPanorama(state.camera.panorama, state.base_frame.points, state.global_ground_offset, PanoramaYaw(state));
+  } else {
+    lidar_viewer::viewer::ResetCameraToFrame(state.camera, state.DisplayedFrame());
+  }
 }
 
 void FitDatasetSample(ViewerState & state)
@@ -617,7 +633,8 @@ void TraceReviewCamera(const ViewerState & state)
 
 void SetProjectionMode(ViewerState & state, CameraState::ProjectionMode mode)
 {
-  lidar_viewer::viewer::SetProjectionMode(state.camera, mode, state.DisplayedFrame(), state.base_frame, state.global_ground_offset);
+  lidar_viewer::viewer::SetProjectionMode(state.camera, mode);
+  if (mode == CameraState::ProjectionMode::Panorama) PreparePanorama(state);
 }
 
 void UploadFrame(ViewerState & state)
@@ -2257,6 +2274,7 @@ void CompleteBagLoad(ViewerState & state)
     }
     state.current_bag_source = selected;
     state.loaded_source_path = state.bag_sources[selected].path;
+    state.camera.panorama.coverage.reset();
     state.global_ground_offset = ground_offset;
     state.alignment_initialized = true;
     state.dataset_profile = profile;
@@ -2399,6 +2417,7 @@ void ConnectLive(ViewerState & state)
   state.loaded_source_path.clear();state.frame_load_error.clear();
   ResetTracking(state, /*new_sequence=*/true);
   state.base_frame = {}; state.display_frame = {}; state.processed_frame={}; state.processed_obstacles=0;
+  state.camera.panorama.coverage.reset();
   state.roi_gesture.active=false;state.roi_pending=false;state.display_roi_pending=false;
   state.roi_tool=ViewerState::RoiTool::Navigate;
   state.exclusion_removed_count=0;
@@ -2621,6 +2640,7 @@ void SaveSettings(ViewerState & state)
     <<"panorama_sector_horizontal_fov="<<panorama.sector_horizontal_fov<<'\n'
     <<"panorama_range_max="<<panorama.range_max<<'\n'<<"panorama_color_mode="<<panorama.color_mode<<'\n'
     <<"panorama_four_views="<<panorama.four_views<<'\n'
+    <<"panorama_coverage_aware="<<panorama.coverage_aware<<'\n'
     <<"panorama_valid="<<panorama.initialized<<'\n';
   out << "camera_target_x=" << camera_snapshot.target.x << '\n';
   out << "camera_target_y=" << camera_snapshot.target.y << '\n';
@@ -2805,6 +2825,7 @@ void LoadSettingsFile(ViewerState & state, const fs::path & path)
       } else if(key=="panorama_range_max") {state.camera.panorama.range_max=std::clamp(ParseFiniteFloat(value),.1f,1000.f);
       } else if(key=="panorama_color_mode") {state.camera.panorama.color_mode=std::clamp(ParseStrictInt(value),0,1);
       } else if(key=="panorama_four_views") {state.camera.panorama.four_views=ParseStrictInt(value)!=0;
+      } else if(key=="panorama_coverage_aware") {state.camera.panorama.coverage_aware=ParseStrictInt(value)!=0;
       } else if(key=="panorama_valid") {state.camera.panorama.initialized=ParseStrictInt(value)!=0;
       } else if (key == "camera_target_x") {
         state.camera.target.x = ParseFiniteFloat(value);
@@ -5630,12 +5651,6 @@ void BuildPlaybackTransport(ViewerState & state, const ViewerState::FileGroup * 
   }
 }
 
-float PanoramaYaw(const ViewerState & state)
-{
-  if (state.review_window || state.dataset_profile == "dataset" || state.DisplayedFrame().annotations) return 0;
-  return state.calibration.yaw_deg;
-}
-
 bool BuildObjectMethodPicker(ViewerState & state, float scale)
 {
   using lidar_viewer::DetectorModelInstallation;
@@ -6743,9 +6758,12 @@ void BuildViewerInterface(ViewerState & state, GLFWwindow *)
     if (mode_button("Panorama",panorama,86,"camera_Panorama")) {SelectRoiTool(state,ViewerState::RoiTool::Navigate);SetProjectionMode(state,CameraState::ProjectionMode::Panorama);}
     if (panorama) {
       ImGui::SameLine(0,12*s);
-      auto & four_views=state.camera.panorama.four_views;
-      if (mode_button("4 views",four_views,67,"panorama_four_views")) four_views=!four_views;
-      Tip("Split the panorama into Front, Rear, Left and Right. Click again for one view.");
+      auto & camera=state.camera.panorama;
+      if (mode_button("4 views",camera.four_views,67,"panorama_four_views")) {
+        camera.four_views = !camera.four_views;
+        camera.coverage_aware = true;
+      }
+      Tip("Show fixed Front, Rear, Left and Right headings. Click again for the single panorama.");
     }
     ImGui::End();ImGui::PopStyleVar(3);
   }
@@ -7350,6 +7368,8 @@ int RunViewer(int argc, char ** argv)
         (state.camera.projection_mode == CameraState::ProjectionMode::Panorama &&
          !state.camera.panorama.initialized)) {
       ResetCameraToFrame(state);
+    } else if (state.camera.projection_mode == CameraState::ProjectionMode::Panorama) {
+      PreparePanorama(state);
     }
     RebuildGrid(state);
 
@@ -7442,11 +7462,12 @@ int RunViewer(int argc, char ** argv)
         state.frame_dirty = false;
       }
       const bool panorama=state.camera.projection_mode==CameraState::ProjectionMode::Panorama;
-      if(panorama && uploaded_frame && !state.camera.panorama.initialized) ResetCameraToFrame(state);
       const bool dataset_frame=!state.frames.empty() && state.frames.front().dataset_sample;
       if(canvas_visible && (state.fit_view_requested || (dataset_frame && state.dataset_fit_pending))) {
         if(dataset_frame) FitDatasetSample(state);else ResetCameraToFrame(state);
         state.fit_view_requested=false;state.dataset_fit_pending=false;
+      } else if (panorama && uploaded_frame) {
+        PreparePanorama(state);
       }
       TraceReviewCamera(state);
 

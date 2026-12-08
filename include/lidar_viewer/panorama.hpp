@@ -15,6 +15,15 @@ namespace lidar_viewer
 inline constexpr float kDefaultPanoramaSectorFovDeg = 100.f;
 inline constexpr float kMaxPanoramaSectorFovDeg = 180.f;
 
+struct PanoramaCoverage
+{
+  float bearing_deg{0}, horizontal_fov{360};
+  float lowest_elevation{0}, highest_elevation{0};
+
+  // Keep the circular panorama when the missing arc is smaller than a quadrant.
+  bool IsDirectional() const {return horizontal_fov <= 270.f;}
+};
+
 // Spherical range view: front in the middle, +Y to the left.
 // Uses measured elevation, never an invented laser/ring ID. No sensor model
 // or uniform vertical channel spacing is assumed.
@@ -26,6 +35,8 @@ struct PanoramaView
   int color_mode{0}; // Distance / existing point colors.
   bool initialized{false};
   bool four_views{false};
+  bool coverage_aware{false};
+  std::optional<PanoramaCoverage> coverage;
 
   float HorizontalFov() const {return four_views ? sector_horizontal_fov : horizontal_fov;}
 };
@@ -155,8 +166,12 @@ inline void ClampPanorama(PanoramaView & view)
   const float limit=90-view.vertical_fov*.5f;
   view.elevation_deg=std::clamp(view.elevation_deg,-limit,limit);
 }
-inline void FitPanorama(PanoramaView & view,const std::vector<KittiPoint> & points,float ground_offset=0)
+inline std::optional<PanoramaCoverage> MeasurePanoramaCoverage(
+  const std::vector<KittiPoint> & points, float ground_offset)
 {
+  constexpr int bin_count = 180;
+  constexpr float bin_width = 360.f / bin_count;
+  std::array<bool, bin_count> occupied{};
   double lowest=1,highest=-1;
   constexpr double min_range=.05f,max_range=std::numeric_limits<float>::max();
   for(const auto & p:points) {
@@ -167,15 +182,71 @@ inline void FitPanorama(PanoramaView & view,const std::vector<KittiPoint> & poin
     const double sine=z/std::sqrt(squared_range);
     lowest=std::min(lowest,sine);
     highest=std::max(highest,sine);
+    if (x != 0 || y != 0) {
+      const double bearing = -std::atan2(y,x)*180/kPi;
+      const auto bin = static_cast<int>((bearing+180)/bin_width);
+      occupied[std::clamp(bin,0,bin_count-1)] = true;
+    }
   }
-  if(lowest>highest) return;
-  const float low=static_cast<float>(std::asin(std::clamp(lowest,-1.,1.))*180/kPi);
-  const float high=static_cast<float>(std::asin(std::clamp(highest,-1.,1.))*180/kPi);
-  if (view.four_views) view.sector_horizontal_fov=kDefaultPanoramaSectorFovDeg;
-  else {view.center_deg=0;view.horizontal_fov=360;}
-  view.elevation_deg=(low+high)*.5f;
-  view.vertical_fov=std::clamp(high-low+4.f,6.f,180.f);
-  view.initialized=true;ClampPanorama(view);
+  if(lowest>highest) return {};
+  PanoramaCoverage coverage{0,360,
+    static_cast<float>(std::asin(std::clamp(lowest,-1.,1.))*180/kPi),
+    static_cast<float>(std::asin(std::clamp(highest,-1.,1.))*180/kPi)};
+
+  // The complement of the largest empty arc contains the entire scan, even
+  // when the recorded bearings cross the rear seam.
+  int first = -1, previous = -1, widest_gap = 0, start = 0;
+  for (int i = 0; i < bin_count; ++i) {
+    if (!occupied[i]) continue;
+    if (first == -1) first = i;
+    else if (i-previous > widest_gap) {widest_gap = i-previous; start = i;}
+    previous = i;
+  }
+  if (first != -1) {
+    const int wrapped_gap = first+bin_count-previous;
+    if (wrapped_gap > widest_gap) {widest_gap = wrapped_gap; start = first;}
+    coverage.horizontal_fov = (bin_count-widest_gap+1)*bin_width;
+    coverage.bearing_deg = WrapDegrees(start*bin_width-180+coverage.horizontal_fov*.5f);
+  }
+  return coverage;
+}
+
+inline void UpdatePanoramaCoverage(PanoramaView & view, const std::vector<KittiPoint> & points,
+  float ground_offset, float yaw_deg, bool fit)
+{
+  if (view.coverage && !fit) return;
+  const auto coverage = MeasurePanoramaCoverage(points,ground_offset);
+  if (!coverage) return;
+  view.coverage = coverage;
+  // Older profiles could save a full-width view of a narrow recording.
+  const bool directional = coverage->IsDirectional();
+  const bool migrate = directional && !view.coverage_aware;
+  view.coverage_aware = true;
+  if (!fit && view.initialized && !migrate) return;
+  if (migrate) view.four_views = false;
+  if (view.four_views) view.sector_horizontal_fov = kDefaultPanoramaSectorFovDeg;
+  if (!view.four_views || !view.initialized) {
+    view.center_deg = directional ? WrapDegrees(coverage->bearing_deg-yaw_deg) : 0;
+    view.horizontal_fov = directional ? std::max(6.f,coverage->horizontal_fov+4.f) : 360;
+  }
+  view.elevation_deg = (coverage->lowest_elevation+coverage->highest_elevation)*.5f;
+  view.vertical_fov = std::clamp(coverage->highest_elevation-coverage->lowest_elevation+4.f,6.f,180.f);
+  view.initialized = true;
+  ClampPanorama(view);
+}
+
+inline void FitPanorama(PanoramaView & view, const std::vector<KittiPoint> & points,
+  float ground_offset=0, float yaw_deg=0)
+{
+  UpdatePanoramaCoverage(view, points, ground_offset, yaw_deg, true);
+}
+
+inline bool PanoramaSectorOverlapsCoverage(const PanoramaView & view,
+  const PanoramaSector & sector, float yaw_deg)
+{
+  if (!view.coverage || !view.coverage->IsDirectional()) return true;
+  const float delta = WrapDegrees(view.coverage->bearing_deg-yaw_deg-sector.bearing_deg);
+  return std::abs(delta) <= (view.coverage->horizontal_fov+view.sector_horizontal_fov)*.5f;
 }
 inline void PanPanorama(PanoramaView & view,float dx_fraction,float dy_fraction)
 {

@@ -107,6 +107,17 @@ void DrawPanoramaSectors(ImDrawList & draw, const PanoramaOverlay & overlay)
     draw.AddRectFilled({pane.x+7*scale,title_y}, {pane.x+size.x+19*scale,title_y+size.y+6*scale},
       background, 4*scale);
     draw.AddText({pane.x+13*scale,title_y+3*scale}, text, sector.name);
+    if (!lidar_viewer::PanoramaSectorOverlapsCoverage(panorama,sector,overlay.yaw_deg)) {
+      const char * message = "Outside fitted scan";
+      const auto message_size = ImGui::CalcTextSize(message);
+      if (pane.w > message_size.x+16*scale && pane.h > 130*scale) {
+        const ImVec2 min{pane.x+(pane.w-message_size.x)*.5f-6*scale,
+          pane.y+(pane.h-message_size.y)*.5f-3*scale};
+        draw.AddRectFilled(min,{min.x+message_size.x+12*scale,min.y+message_size.y+6*scale},
+          background,4*scale);
+        draw.AddText({min.x+6*scale,min.y+3*scale},ImGui::GetColorU32(ImGuiCol_TextDisabled),message);
+      }
+    }
     draw.PopClipRect();
   }
 }

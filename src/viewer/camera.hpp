@@ -59,7 +59,6 @@ std::pair<Vec3,Vec3> OrbitAxes(float yaw, float pitch);
 void OrbitCamera(float & yaw, float & pitch, float dx, float dy);
 Vec3 PanCamera(Vec3 target, const Vec3 & right, const Vec3 & up, float dx, float dy, float metres_per_pixel);
 void StoreCurrentProjectionView(CameraState & camera);
-void ResetCameraToFrame(CameraState & camera, const FrameData & frame, const FrameData & raw, float ground_offset);
-void SetProjectionMode(CameraState & camera, CameraState::ProjectionMode mode,
-  const FrameData & frame, const FrameData & raw, float ground_offset);
+void ResetCameraToFrame(CameraState & camera, const FrameData & frame);
+void SetProjectionMode(CameraState & camera, CameraState::ProjectionMode mode);
 } // namespace lidar_viewer::viewer
