@@ -88,11 +88,18 @@ if(TARGET lidar_viewer_mapping)
     SOURCE_SUBDIR lidar-studio-unused)
   FetchContent_MakeAvailable(kinematic_icp)
   set(kinematic_source "${kinematic_icp_SOURCE_DIR}/cpp/kinematic_icp")
+  include("${CMAKE_CURRENT_LIST_DIR}/ApplyVendorPatch.cmake")
+  set(kinematic_overlay "${CMAKE_CURRENT_BINARY_DIR}/kinematic_icp_overlay")
+  # Compile beside the patched header because the source includes it by filename.
+  lidar_apply_vendor_patch("${kinematic_icp_SOURCE_DIR}/cpp" "${kinematic_overlay}"
+    "${CMAKE_CURRENT_LIST_DIR}/patches/kinematic-icp-cxx17.patch"
+    kinematic_icp/pipeline/KinematicICP.cpp kinematic_icp/pipeline/KinematicICP.hpp)
   add_library(lidar_studio_kinematic_core STATIC
-    "${kinematic_source}/pipeline/KinematicICP.cpp"
+    "${kinematic_overlay}/kinematic_icp/pipeline/KinematicICP.cpp"
     "${kinematic_source}/registration/Registration.cpp"
     "${kinematic_source}/correspondence_threshold/CorrespondenceThreshold.cpp")
-  target_include_directories(lidar_studio_kinematic_core SYSTEM PUBLIC "${kinematic_icp_SOURCE_DIR}/cpp")
+  target_include_directories(lidar_studio_kinematic_core SYSTEM PUBLIC
+    "${kinematic_overlay}" "${kinematic_icp_SOURCE_DIR}/cpp")
   target_link_libraries(lidar_studio_kinematic_core PUBLIC lidar_studio_kiss_core)
   configure_file("${kinematic_icp_SOURCE_DIR}/LICENSE" "${CMAKE_CURRENT_BINARY_DIR}/licenses/Kinematic-ICP-MIT.txt" COPYONLY)
 

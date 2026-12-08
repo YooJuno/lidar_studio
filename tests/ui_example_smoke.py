@@ -27,11 +27,14 @@ def main():
   wait(lambda:x.viewer_window()is not None);window=x.viewer_window();x.focus(window);x.resize(window,1600,960);c=Controls(x,window,log_path)
   c.rect('open_input');time.sleep(.2);cache=out/'data/lidar_viewer/examples/driving-v1'
   check('no_network_or_download_at_startup',not cache.exists()and'Example ready'not in text())
+  c.click('tab_Objects')
+  check('perception_benchmark_is_available_in_objects',bool(c.rect('open_benchmark')))
+  c.click('tab_View')
   c.click('open_input')
   check('open_data_shows_file_actions_and_both_sections',all(c.rect(name) for name in
    ('open_input_file','open_input_folder','open_recordings','open_examples')))
   c.click('open_examples')
-  check('examples_and_perception_benchmark_share_open_data',bool(c.rect('example_sensor') and c.rect('open_benchmark')))
+  check('example_selector_is_available_in_open_data',bool(c.rect('example_sensor')))
   c.click('example_sensor')
   row=c.rect('example_movin');info=c.rect('example_movin_info')
   check('info_has_a_separate_hit_target',row[2]<=info[0] and row[1]<info[3] and info[1]<row[3])

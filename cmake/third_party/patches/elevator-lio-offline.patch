@@ -16,7 +16,16 @@
      /************ 对外接口函数 ************/
 --- a/src/estimator/ESEKF.cpp
 +++ b/src/estimator/ESEKF.cpp
-@@ -353,6 +353,7 @@
+@@ -3,6 +3,8 @@
+ //
+
+ #include "estimator/ESEKF.h"
++
++#include <cstddef>
+
+ #include "support/common_lib.h"
+ #include "support/LIONode.h"
+@@ -353,6 +355,7 @@
  EskfEstimator::~EskfEstimator() = default;
 
 
@@ -24,7 +33,7 @@
  #include <opencv2/opencv.hpp>
  #include <opencv2/highgui.hpp>
  #include <opencv2/imgproc.hpp>
-@@ -515,11 +516,11 @@
+@@ -515,11 +518,11 @@
   * @brief 利用lidar数据进行更新，寻找最近邻点、匹配对应点、迭代 kalman 更新当前状态 state_，迭代过程存储在s_next_v中
   * @param Dedistort_clouds_lidar 去畸变点云，lidar坐标系
   */
@@ -37,7 +46,31 @@
      const int iter_num = std::max(1, lidar_ieskf_max_iterations);
      int point_num = Dedistort_clouds_lidar.points.size();
      if (point_num < 10) {
-@@ -1581,7 +1582,7 @@
+@@ -1225,12 +1228,13 @@
+     const size_t point_num = clouds_lidar.size();
+     const int near_points_num = std::max(1, ikdtree_match_knn);
+     const Eigen::Matrix3d R_wb = state.q.toRotationMatrix();
++    const auto parallel_point_num = static_cast<std::ptrdiff_t>(point_num);
+
+ #ifdef MP_EN
+     omp_set_num_threads(MP_PROC_NUM);
+     #pragma omp parallel for schedule(guided, 16)
+ #endif
+-    for (size_t i = 0; i < point_num; ++i) {
++    for (std::ptrdiff_t i = 0; i < parallel_point_num; ++i) {
+         point_world_cache_[i] = R_wb * point_imu_vec_[i] + state.p;
+     }
+
+@@ -1270,7 +1274,7 @@
+     omp_set_num_threads(MP_PROC_NUM);
+     #pragma omp parallel for schedule(guided, 16)
+ #endif
+-    for (size_t i = 0; i < point_num; ++i) {
++    for (std::ptrdiff_t i = 0; i < parallel_point_num; ++i) {
+         PointType point_world = clouds_lidar.points[i];
+         point_world.x = static_cast<float>(point_world_cache_[i].x());
+         point_world.y = static_cast<float>(point_world_cache_[i].y());
+@@ -1581,7 +1585,7 @@
              const std::string pcd_filename = runtimeLogger().makePrefixedPath(
                      LogFileChannel::IkdTreeSnapshot, "_" + timestamp + ".pcd");
              if (!pcd_filename.empty() && runtimeLogger().shouldLog(LogFileChannel::IkdTreeSnapshot)) {
@@ -46,7 +79,7 @@
                      LOG_WARN(Map, "saved ikdtree snapshot to " << pcd_filename << ", size=" << cloud_ikdtree->size());
                  } else {
                      LOG_ERROR(Map, "failed to save ikdtree snapshot to " << pcd_filename);
-@@ -1633,7 +1634,7 @@
+@@ -1633,7 +1637,7 @@
              const std::string pcd_filename = runtimeLogger().makePrefixedPath(
                      LogFileChannel::IkdTreeSnapshot, "_" + timestamp + ".pcd");
              if (!pcd_filename.empty() && runtimeLogger().shouldLog(LogFileChannel::IkdTreeSnapshot)) {

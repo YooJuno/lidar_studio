@@ -10,7 +10,7 @@ The evaluator reads `samples/LIDAR_TOP`, `sweeps/LIDAR_TOP`, `v1.0-mini` and `li
 
 ## Run a comparison
 
-In Studio, open **Viewer → Open → Perception benchmark… → Run**, choose the extracted nuScenes folder, select methods, and run the comparison. Results open automatically and are saved under `~/LiDAR Studio Benchmarks`. **Run settings** lets you choose a Python executable with NumPy and SciPy, limit the number of keyframes, and set the detection score. The Studio app can install AWML ShortRange and CenterPoint tiny. [Detector setup](guide.md#사람차량-인식--원본-tier-iv-모델)
+In Studio, open **Scans → Objects → Perception benchmark → Run**, choose the extracted nuScenes folder, select methods, and run the comparison. Results open automatically and are saved under `~/LiDAR Studio Benchmarks`. **Run settings** lets you choose a Python executable with NumPy and SciPy, limit the number of keyframes, and set the detection score. The Studio app can install AWML ShortRange and CenterPoint tiny. [Detector setup](guide.md#사람차량-인식--원본-tier-iv-모델)
 
 For a scripted comparison, build the source checkout and use Python 3.10 or later. `--detector` uses the Studio detector installation and its execution provider.
 

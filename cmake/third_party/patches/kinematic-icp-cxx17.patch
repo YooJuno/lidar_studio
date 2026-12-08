@@ -1,0 +1,11 @@
+--- a/kinematic_icp/pipeline/KinematicICP.hpp
++++ b/kinematic_icp/pipeline/KinematicICP.hpp
+@@ -43,7 +43,7 @@
+     double voxel_size = 1.0;
+     unsigned int max_points_per_voxel = 20;
+     // Derived parameter, will be computed from other parts of the configuration
+-    constexpr double map_resolution() const { return voxel_size / std::sqrt(max_points_per_voxel); }
++    double map_resolution() const { return voxel_size / std::sqrt(max_points_per_voxel); }
+     // Correspondence threshold parameters
+     bool use_adaptive_threshold = true;
+     double fixed_threshold = 1.0;  // <-- Ignored if use_adaptive_threshold = true
