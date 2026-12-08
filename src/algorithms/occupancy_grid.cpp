@@ -360,7 +360,7 @@ bool ExpandFootprint(OccupancyGrid & grid, float radius, const Progress & progre
 {
   if (radius <= 0) return true;
   const int extent = static_cast<int>(std::ceil(radius/grid.resolution_m));
-  constexpr unsigned occupied = 1, unknown = 2;
+  static constexpr unsigned occupied = 1, unknown = 2;
   std::vector<unsigned char> rows(grid.cells.size());
   const auto pixel = [&](int x, int y) {return static_cast<std::size_t>(y)*grid.width+x;};
   // Separable square window, conservative for a body at any heading.

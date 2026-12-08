@@ -477,7 +477,7 @@ void FuseTrajectoryMap(MethodResult & estimate, const std::vector<FrameHandle> &
   estimate.map.clear();
   estimate.map_limit_reached=false;
   std::unordered_set<Voxel,VoxelHash> voxels;
-  constexpr std::size_t batch_size=24;
+  static constexpr std::size_t batch_size=24;
   const auto read_batch=[&](std::size_t begin) {
     std::array<Cloud::Ptr,batch_size> scans{};
     const auto count=std::min(batch_size,frames.size()-begin);
