@@ -43,10 +43,10 @@ def main():
         app = Path(env['XDG_CONFIG_HOME']) / 'lidar_viewer/app_settings.cfg'
         return dict(line.split('=', 1) for line in app.read_text().splitlines() if '=' in line)
 
-    def check_workspace_layout(label, scale, panel_width, after):
+    def check_workspace_layout(label, scale, panel_width, base_open_width, after):
         left, _, right, _ = controls.rect('open_input', after=after)
         divider, _, _, _ = controls.rect('inspector_resize', after=after)
-        check(label, abs((right - left) - default_open_width * scale) < 3 and
+        check(label, abs((right - left) - base_open_width * scale) < 3 and
               abs(divider - (panel_width + 18) * scale) < 3)
 
     try:
@@ -70,7 +70,9 @@ def main():
                     offset = len(log_path.read_text())
                     controls.click('open_dataset')
                     controls.rect('dataset_samples', after=offset)
-                    controls.rect('open_input', after=offset)
+                    left, _, right, _ = controls.rect('open_input', after=offset)
+                    # "Open samples" starts wider than the Scan Viewer "Open" button.
+                    default_samples_open_width = right - left
                     controls.click('open_input')
                     controls.rect('dataset_review_path', after=offset)
                     controls.enter('dataset_review_path', path)
@@ -91,7 +93,7 @@ def main():
                     controls.click('open_dataset')
                     controls.rect('dataset_current_0', after=offset)
                     check_workspace_layout('review_immediately_uses_viewer_scale_and_width',
-                                           1.1, panel_width, len(log_path.read_text()))
+                                           1.1, panel_width, default_samples_open_width, len(log_path.read_text()))
 
                     # Editing the width from the other workspace must preserve the shared scale.
                     offset = len(log_path.read_text())
@@ -106,7 +108,8 @@ def main():
                     offset = len(log_path.read_text())
                     controls.click('review_back')
                     controls.rect('tab_Align', after=offset)
-                    check_workspace_layout('viewer_immediately_uses_review_width', 1.1, 450, len(log_path.read_text()))
+                    check_workspace_layout('viewer_immediately_uses_review_width',
+                                           1.1, 450, default_open_width, len(log_path.read_text()))
                 deadline=time.monotonic()+5
                 while True:
                     left,_,right,_=controls.rect('open_input')
@@ -124,7 +127,8 @@ def main():
                 check(f'profile_{index}_does_not_store_app_scale','ui_scale=' not in profile.read_text())
                 prefs = preferences()
                 check(f'profile_{index}_keeps_global_scale',abs(float(prefs['ui_scale'])-1.1)<.001)
-                check_workspace_layout(f'profile_{index}_uses_shared_width', 1.1, 450, len(log_path.read_text()))
+                check_workspace_layout(f'profile_{index}_uses_shared_width',
+                                       1.1, 450, default_open_width, len(log_path.read_text()))
                 process.terminate();process.wait(timeout=5);process=None
         check('original_profiles_unchanged',before==settings_inventory(repo));result['status']='passed'
     except Exception as error:
