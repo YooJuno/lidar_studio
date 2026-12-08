@@ -45,9 +45,20 @@ def main():
         result['checks'][name]=bool(value)
         if not value:raise AssertionError(name)
     def save():
+        profile_before = saved if saved.exists() else default_profile
+        prior_stat = profile_before.stat()
         c.chord('s')
-        profile = saved if saved.exists() else default_profile
-        return dict(line.split('=',1) for line in profile.read_text().splitlines() if '=' in line)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            profile = saved if saved.exists() else default_profile
+            current = profile.stat()
+            if (profile != profile_before or current.st_ino != prior_stat.st_ino or
+                    current.st_mtime_ns != prior_stat.st_mtime_ns):
+                return dict(line.split('=',1) for line in profile.read_text().splitlines() if '=' in line)
+            if process.poll() is not None:
+                raise RuntimeError('Viewer exited before saving the panorama profile')
+            time.sleep(.05)
+        raise AssertionError('Panorama profile was not saved')
     def view(prefs):
         return tuple(float(prefs['panorama_'+key]) for key in ['center_deg','elevation_deg','horizontal_fov','vertical_fov'])
     def color_close(pixel,expected):
