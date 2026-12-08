@@ -426,7 +426,13 @@ int main()
     opts.match_distance_m = 1.15f;
     opts.ndt_cell_m = 2.50f;
     m::Progress progress;
+    progress.show_preview = true;
     const auto result = m::Run(frames, 10, opts, {m::Method::Icp, m::Method::Gicp, m::Method::Ndt}, progress);
+    const auto live = std::atomic_load(&progress.preview);
+    Require(live && live->frame>=10 && live->frame<15 && live->map.method==m::Method::Icp &&
+      !live->map.map.empty() && live->map.scans.back().pose,
+      "Mapping did not publish a preview of registered points and trajectory");
+    progress.show_preview = false;
     Require(progress.completed.load() == frames.size() && result.methods.size() == 3, "Incomplete comparison");
     Require(result.methods[0].method == m::Method::Icp && result.methods[1].method == m::Method::Gicp &&
       result.methods[2].method == m::Method::Ndt, "Comparison changed the requested method order");

@@ -194,6 +194,7 @@ void Replay(const fs::path & manifest, const fs::path & result, bool elevator) {
            << q.x() << ' ' << q.y() << ' ' << q.z() << ' ' << q.w() << ' '
            << elapsed << ' ' << state.in_elevator << ' ' << state.z << '\n';
     ++accepted;
+    if (accepted==1 || accepted%12==0) output.flush();
   }
   if (!request && !request.eof()) throw std::runtime_error("Invalid scan manifest");
   output.close();

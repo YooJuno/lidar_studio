@@ -1,5 +1,6 @@
 #include "lidar_viewer/mapping.hpp"
 #include "lidar_viewer/background_worker.hpp"
+#include "mapping_preview.hpp"
 
 #include <Eigen/Geometry>
 #include <pcl/filters/voxel_grid.h>
@@ -419,6 +420,7 @@ Result Run(const std::vector<FrameHandle> & frames, std::size_t first_frame,
     catch (const std::system_error &) {break;}
   }
 
+  PreviewPublisher preview(frames,options,progress);
   Result result;
   progress.completed.store(0);
   for (std::size_t index = 0; index < frames.size(); ++index) {
@@ -449,6 +451,7 @@ Result Run(const std::vector<FrameHandle> & frames, std::size_t first_frame,
     for (std::size_t i = 0; i < worker_count; ++i) pending[i].get();
     if (frame && engines.front().result.scans.back().status == Status::Seed) result.origin_imu = frame->imu;
     progress.completed.store(index + 1);
+    preview.Update(engines.front().result,index+1);
   }
   for (auto & engine : engines) result.methods.push_back(std::move(engine.result));
   return result;

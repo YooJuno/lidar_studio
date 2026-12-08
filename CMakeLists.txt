@@ -187,6 +187,7 @@ lidar_warnings(lidar_viewer_export)
 
 add_library(lidar_viewer_mapping STATIC
   src/algorithms/mapping.cpp src/algorithms/mapping_export.cpp src/algorithms/lio_mapping.cpp
+  src/algorithms/mapping_preview.cpp
   src/algorithms/odometry/scan_metadata.cpp
   src/algorithms/odometry/continuous_icp.cpp
   src/algorithms/odometry/upstream/kiss_icp_adapter.cpp

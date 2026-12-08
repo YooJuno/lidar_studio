@@ -61,6 +61,7 @@ MethodResult EstimateLoam(const std::vector<FrameHandle> & frames,std::size_t fi
 {
   MethodResult result{};
   result.method=Method::Loam;
+  PreviewPublisher preview(frames,options,progress);
   loam::Pose3d pose,delta;
   std::deque<Features> keyframes;
   Features target;
@@ -122,6 +123,7 @@ MethodResult EstimateLoam(const std::vector<FrameHandle> & frames,std::size_t fi
       }
     } else delta=loam::Pose3d{};
     result.scans.push_back(std::move(row));
+    preview.Update(result,result.scans.size());
   }
   progress.completed.store(base+result.scans.size());
   if (!had_rings && !progress.cancel.load()) throw std::runtime_error("LOAM needs scan-line or ring IDs");

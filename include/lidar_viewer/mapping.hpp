@@ -4,6 +4,7 @@
 #include "lidar_viewer/obstacle_height.hpp"
 
 #include <atomic>
+#include <memory>
 
 namespace lidar_viewer::mapping
 {
@@ -63,12 +64,21 @@ struct Result
   std::string odometry_error;
 };
 
+struct MappingPreview
+{
+  MethodResult map;
+  std::size_t frame{};
+};
+
 struct Progress
 {
   std::atomic<std::size_t> completed{0};
   std::atomic<bool> cancel{false};
   std::atomic<bool> awaiting_lio{false};
   std::atomic<int> active_odometry{-1};
+  bool show_preview{false}; // Set before starting the worker.
+  // Read and write with std::atomic_load and std::atomic_store.
+  std::shared_ptr<const MappingPreview> preview;
 };
 
 struct ScanOverlay

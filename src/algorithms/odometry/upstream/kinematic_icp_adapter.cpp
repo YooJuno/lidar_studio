@@ -98,6 +98,7 @@ MethodResult EstimateKinematicIcp(const std::vector<FrameHandle> & frames,std::s
   kinematic_icp::pipeline::KinematicICP tracker(config);
   MethodResult result{};
   result.method=Method::KinematicIcp;
+  PreviewPublisher preview(frames,options,progress);
   std::optional<Sophus::SE3d> last_wheel;
   std::size_t previous_scan=0;
   const auto base_progress=progress.completed.load();
@@ -143,6 +144,7 @@ MethodResult EstimateKinematicIcp(const std::vector<FrameHandle> & frames,std::s
       row.registration_ms=std::chrono::duration<double,std::milli>(Clock::now()-started).count();
     }
     result.scans.push_back(std::move(row));
+    preview.Update(result,result.scans.size());
   }
   progress.completed.store(base_progress+result.scans.size());
   if (!last_wheel && !progress.cancel.load()) throw std::runtime_error("No wheel poses match this scan range");

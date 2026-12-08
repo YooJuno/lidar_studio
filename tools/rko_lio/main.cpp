@@ -149,6 +149,7 @@ void Replay(const fs::path & manifest,const fs::path & trajectory,bool road)
     output<<scan_index<<' '<<p.x()<<' '<<p.y()<<' '<<p.z()<<' '<<q.x()<<' '<<q.y()<<' '<<q.z()<<' '<<q.w()
       <<' '<<elapsed<<" 0 0\n";
     ++accepted;
+    if (accepted==1 || accepted%12==0) output.flush();
     last_pose_time=scan.times.max;
     last_position=p;
   }

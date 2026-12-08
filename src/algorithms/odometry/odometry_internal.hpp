@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lidar_viewer/lio_mapping.hpp"
+#include "../mapping_preview.hpp"
 
 #include <Eigen/Geometry>
 

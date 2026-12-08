@@ -168,6 +168,9 @@ struct MappingWorkspace::Impl
   MapView pair_view;
   MapView route_view;
   MapView grid_view;
+  MapView growing_map_view;
+  bool fit_growing_map{true};
+  std::shared_ptr<const m::MappingPreview> growing_map;
   float grid_resolution_m{kDefaultGridResolutionM};
   bool grid_local_ground{false}, grid_robot_footprint{true};
   std::unique_ptr<rendering::Texture2D> grid_texture;
@@ -408,6 +411,11 @@ struct MappingWorkspace::Impl
     progress = std::make_shared<m::Progress>();
     if (std::getenv("LIDAR_VIEWER_UI_TRACE"))
       std::cout << "Mapping source frames " << begin << ' ' << end-1 << std::endl;
+    progress->show_preview = true;
+    growing_map.reset();
+    growing_map_view = {};
+    fit_growing_map = true;
+    select_map_tab = true;
     run = worker.Submit([job, chosen, lio=std::move(lio), progress = progress] {
       return m::RunComparison(job->frames, job->first, job->options, chosen, lio, *progress);
     });
@@ -554,6 +562,7 @@ struct MappingWorkspace::Impl
     constexpr auto now = std::chrono::seconds(0);
     try {
       if (run.valid() && run.wait_for(now) == ready) {
+        growing_map.reset();
         auto outcome = run.get();
         auto input = std::move(pending_recording);
         const auto count = outcome.methods.empty() ? 0 : outcome.methods.front().scans.size();
@@ -870,9 +879,11 @@ struct MappingWorkspace::Impl
       ImGui::EndDisabled();
     }
     ImGui::SeparatorText("Odometry");
+    constexpr std::array method_traces{"icp_method","gicp_method","ndt_method"};
     for (std::size_t i = 0; i < methods.size(); ++i) {
       if (i) ImGui::SameLine();
       ImGui::Checkbox(m::MethodName(m::kMethods[i]), &methods[i]);
+      Trace(method_traces[i]);
     }
     const auto & first_scan=frames.at(input.first_index);
     if (m::HasKissIcp()) {
@@ -985,15 +996,27 @@ struct MappingWorkspace::Impl
       if (ImGui::Button("Cancel preview")) progress->cancel.store(true);
       ImGui::EndDisabled();
     } else if (Processing() && !(editing_grid && grid_job.valid())) {
+      auto done = progress->completed.load();
+      auto total = job_total;
+      const char * stage = grid_job.valid() ? "Projected" : route_job.valid() ? "Checked" :
+        apply_job.valid() ? "Rebuilding" : "Processed";
       if (run.valid()) {
         const auto estimating=progress->active_odometry.load();
-        if (estimating>=0) ImGui::TextWrapped("Running %s...",m::MethodName(static_cast<m::Method>(estimating)));
-        else ImGui::TextWrapped("%s",progress->awaiting_lio.load() ? "Replaying LiDAR + IMU..." : "Building maps...");
+        if (progress->awaiting_lio.load() && pending_recording) {
+          ImGui::TextWrapped("Replaying LiDAR + IMU...");
+          const auto latest = std::atomic_load(&progress->preview);
+          total = pending_recording->frames.size();
+          done = latest && static_cast<int>(latest->map.method)==estimating
+            ? latest->frame+1-pending_recording->first : 0;
+          stage = "Replayed";
+        } else if (estimating>=0) {
+          ImGui::TextWrapped("Running %s...",m::MethodName(static_cast<m::Method>(estimating)));
+        } else {
+          ImGui::TextWrapped("Building maps...");
+        }
       }
-      const auto done = progress->completed.load();
-      ImGui::ProgressBar(job_total ? static_cast<float>(done) / job_total : 0, {-1, 0});
-      ImGui::TextDisabled("%s %zu / %zu scans", grid_job.valid() ? "Projected" : route_job.valid() ? "Checked" :
-        apply_job.valid() ? "Rebuilding" : "Processed", done, job_total);
+      ImGui::ProgressBar(total ? static_cast<float>(done) / total : 0, {-1, 0});
+      ImGui::TextDisabled("%s %zu / %zu scans",stage,done,total);
       ImGui::BeginDisabled(progress->cancel.load());
       if (ImGui::Button(progress->cancel.load() ? "Stopping..." : "Stop")) {
         progress->cancel.store(true);
@@ -1296,9 +1319,32 @@ struct MappingWorkspace::Impl
     }
   }
 
+  void MappingInProgress(float scale)
+  {
+    ShowRecordingName(pending_recording->input);
+    const auto latest = std::atomic_load(&progress->preview);
+    if (!latest) {
+      ImGui::TextDisabled("Waiting for the first registered scan...");
+      return;
+    }
+    ImGui::Text("%s  |  Scan %zu / %zu",m::MethodName(latest->map.method),latest->frame+1,
+      pending_recording->first+pending_recording->frames.size());
+    ImGui::SameLine();
+    const bool fit_changed = ImGui::Checkbox("Auto-fit", &fit_growing_map);
+    if (fit_growing_map && (latest!=growing_map || fit_changed)) growing_map_view.Fit(latest->map.map);
+    growing_map = latest;
+    int inspect_preview = static_cast<int>(latest->frame+1);
+    DrawMap(growing_map_view,latest->map,latest->map,{},latest->map.map,false,0,0,inspect_preview,scale);
+    Trace("growing_map");
+  }
+
   void Results(float scale)
   {
     ImGui::SeparatorText("Map and trajectory");
+    if (run.valid() && pending_recording) {
+      MappingInProgress(scale);
+      return;
+    }
     if (!result) {
       ImGui::TextWrapped("Run mapping to register scans for the 3D map and 2D occupancy grid.");
       return;

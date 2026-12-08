@@ -1,4 +1,5 @@
 #include "odometry/odometry_internal.hpp"
+#include "mapping_preview.hpp"
 
 #include "lidar_viewer/example_dataset.hpp"
 #include "lidar_viewer/platform.hpp"
@@ -24,35 +25,64 @@ struct ReplayFiles {
   ~ReplayFiles() {std::error_code error;fs::remove_all(root,error);}
 };
 
-MethodResult ReadLioResult(const fs::path & trajectory, Method method,
-  const std::vector<FrameHandle> & frames, std::size_t first_frame, const LioInput & lio)
+class LioTrajectory
 {
-  MethodResult estimate{};
-  estimate.method=method;
-  estimate.scans.resize(frames.size());
-  for (std::size_t i=0; i<frames.size(); ++i) {
-    auto & row=estimate.scans[i];
-    row.frame=first_frame+i;
-    row.timestamp_ns=frames[i].scan_timestamp_ns;
-    row.status=Status::NoLioPose;
+public:
+  LioTrajectory(const fs::path & path, Method method, const std::vector<FrameHandle> & frames,
+    std::size_t first_frame, const LioInput & lio)
+  : path_(path),lio_(lio)
+  {
+    estimate.method=method;
+    estimate.scans.resize(frames.size());
+    for (std::size_t i=0;i<frames.size();++i) {
+      auto & row=estimate.scans[i];
+      row.frame=first_frame+i;
+      row.timestamp_ns=frames[i].scan_timestamp_ns;
+      row.status=Status::NoLioPose;
+    }
   }
-  std::ifstream input(trajectory);
-  std::string line;
-  if (!std::getline(input,line) || (line!=kProtocol && line!=std::string(kProtocol)+"\r"))
-    throw std::runtime_error("Unsupported LIO trajectory format");
-  std::optional<std::size_t> previous;
-  while (std::getline(input,line)) {
+
+  std::size_t Read(bool finished)
+  {
+    std::ifstream input(path_,std::ios::binary);
+    input.seekg(offset_);
+    std::string line;
+    while (std::getline(input,line)) {
+      // During replay, the writer may be partway through the last line.
+      if (!finished && input.eof()) break;
+      if (offset_==0) {
+        if (line!=kProtocol && line!=std::string(kProtocol)+"\r")
+          throw std::runtime_error("Unsupported LIO trajectory format");
+      } else {
+        ReadRow(line);
+      }
+      offset_+=static_cast<std::streamoff>(line.size()+1);
+    }
+    if (finished && offset_==0) throw std::runtime_error("Unsupported LIO trajectory format");
+    if (finished && !input.eof()) throw std::runtime_error("Incomplete LIO trajectory");
+    return accepted_;
+  }
+
+  MethodResult estimate{};
+
+private:
+  void ReadRow(const std::string & line)
+  {
+    if (lost_) throw std::runtime_error("Invalid LIO loss marker");
     std::istringstream record(line);
     record.imbue(std::locale::classic());
     std::size_t frame_index{};
+    const auto valid_frame=[&] {
+      return frame_index<lio_.scan_paths.size() && (!previous_ || frame_index>*previous_);
+    };
     if (line.rfind("lost ",0)==0) {
       std::string marker,trailing;
-      if (!(record>>marker>>frame_index) || record>>trailing || frame_index>=lio.scan_paths.size() ||
-          (previous && frame_index<=*previous) || input.peek()!=std::char_traits<char>::eof())
+      if (!(record>>marker>>frame_index) || record>>trailing || !valid_frame())
         throw std::runtime_error("Invalid LIO loss marker");
-      const auto start=std::max(frame_index,lio.before_range)-lio.before_range;
+      const auto start=std::max(frame_index,lio_.before_range)-lio_.before_range;
       for (auto i=start;i<estimate.scans.size();++i) estimate.scans[i].status=Status::OdometryLost;
-      break;
+      lost_=true;
+      return;
     }
     Pose pose;
     auto & p=pose.position;
@@ -62,26 +92,32 @@ MethodResult ReadLioResult(const fs::path & trajectory, Method method,
     float elevator_z{};
     std::string trailing;
     if (!(record>>frame_index>>p.x>>p.y>>p.z>>q[0]>>q[1]>>q[2]>>q[3]>>elapsed>>in_elevator>>elevator_z) ||
-        record>>trailing || frame_index>=lio.scan_paths.size() || (previous && frame_index<=*previous) ||
+        record>>trailing || !valid_frame() ||
         !std::isfinite(elapsed) || elapsed<0 || (in_elevator!=0 && in_elevator!=1) ||
         !std::isfinite(elevator_z) || !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) ||
         std::abs(p.x)>1e6f || std::abs(p.y)>1e6f || std::abs(p.z)>1e6f ||
         !(std::abs(q[0]*q[0]+q[1]*q[1]+q[2]*q[2]+q[3]*q[3]-1.f)<.01f))
       throw std::runtime_error("Invalid LIO pose");
-    previous=frame_index;
-    if (frame_index<lio.before_range) continue;
-    auto & row=estimate.scans[frame_index-lio.before_range];
+    previous_=frame_index;
+    if (frame_index<lio_.before_range) return;
+    accepted_=frame_index-lio_.before_range+1;
+    auto & row=estimate.scans[accepted_-1];
     row.pose=pose;
     row.registration_ms=elapsed;
     row.status=Status::LioPose;
     if (in_elevator) row.elevator_displacement_m=elevator_z;
   }
-  if (!input.eof()) throw std::runtime_error("Incomplete LIO trajectory");
-  return estimate;
-}
+
+  const fs::path & path_;
+  const LioInput & lio_;
+  std::streamoff offset_{};
+  std::optional<std::size_t> previous_;
+  std::size_t accepted_{};
+  bool lost_{false};
+};
 
 std::optional<MethodResult> RunLio(Method method, const std::vector<FrameHandle> & frames,
-  std::size_t first_frame, const LioInput & lio, const Progress & progress)
+  std::size_t first_frame, const LioInput & lio, const Options & options, Progress & progress, bool foreground)
 {
   const bool rko=method==Method::RkoLio;
   const auto & worker=rko ? lio.rko_worker : lio.worker;
@@ -123,9 +159,17 @@ std::optional<MethodResult> RunLio(Method method, const std::vector<FrameHandle>
   } catch (const std::runtime_error &) {
     throw std::runtime_error("Cannot launch the LIO engine");
   }
+  LioTrajectory poses(trajectory,method,frames,first_frame,lio);
+  PreviewPublisher preview(frames,options,progress,foreground);
+  auto next_update=std::chrono::steady_clock::now();
   while (replay.Running()) {
     if (progress.cancel.load()) replay.Cancel();
     replay.Poll();
+    if (foreground && progress.show_preview && !progress.cancel.load() &&
+        std::chrono::steady_clock::now()>=next_update) {
+      preview.Update(poses.estimate,poses.Read(false));
+      next_update=std::chrono::steady_clock::now()+std::chrono::milliseconds(200);
+    }
     if (replay.Running()) std::this_thread::sleep_for(std::chrono::milliseconds(25));
   }
   if (progress.cancel.load()) return std::nullopt;
@@ -138,7 +182,8 @@ std::optional<MethodResult> RunLio(Method method, const std::vector<FrameHandle>
     }
     throw std::runtime_error(detail.empty() ? "LIO replay failed" : detail);
   }
-  return ReadLioResult(trajectory,method,frames,first_frame,lio);
+  preview.Update(poses.estimate,poses.Read(true));
+  return std::move(poses.estimate);
 }
 }
 
@@ -187,7 +232,7 @@ Result RunComparison(const std::vector<FrameHandle> & frames, std::size_t first_
       !progress.cancel.load() && std::thread::hardware_concurrency()>=4) {
     try {
       rko_replay=std::async(std::launch::async,[&] {
-        return RunLio(Method::RkoLio,frames,first_frame,lio,progress);
+        return RunLio(Method::RkoLio,frames,first_frame,lio,options,progress,false);
       });
     } catch (const std::system_error &) {
       // If a worker thread is unavailable, replay in the normal order.
@@ -210,10 +255,12 @@ Result RunComparison(const std::vector<FrameHandle> & frames, std::size_t first_
         }
         progress.active_odometry.store(-1);
       } else {
+        progress.active_odometry.store(static_cast<int>(method));
         progress.awaiting_lio.store(true);
         estimate=method==Method::RkoLio && rko_replay.valid() ? rko_replay.get() :
-          RunLio(method,frames,first_frame,lio,progress);
+          RunLio(method,frames,first_frame,lio,options,progress,true);
         progress.awaiting_lio.store(false);
+        progress.active_odometry.store(-1);
       }
       if (!estimate || progress.cancel.load()) break;
       const auto reference=std::find_if(result.methods.begin(),result.methods.end(),

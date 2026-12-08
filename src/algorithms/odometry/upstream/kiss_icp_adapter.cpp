@@ -34,6 +34,7 @@ MethodResult EstimateKissIcp(const std::vector<FrameHandle> & frames, std::size_
   const auto initial_progress=progress.completed.load();
   MethodResult result{};
   result.method=Method::KissIcp;
+  PreviewPublisher preview(frames,options,progress);
   bool lost=false,previous_pose=false;
   for (std::size_t i=0;i<frames.size() && !progress.cancel.load();++i) {
     progress.completed.store(initial_progress+i);
@@ -103,6 +104,7 @@ MethodResult EstimateKissIcp(const std::vector<FrameHandle> & frames, std::size_
     if (lost) row.status=Status::OdometryLost;
     row.registration_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
     result.scans.push_back(std::move(row));
+    preview.Update(result,result.scans.size());
   }
   progress.completed.store(initial_progress+result.scans.size());
   return result;

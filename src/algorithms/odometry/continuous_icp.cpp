@@ -143,6 +143,7 @@ MethodResult EstimateContinuousIcp(const std::vector<FrameHandle> & frames,std::
 {
   MethodResult result{};
   result.method=Method::ContinuousIcp;
+  PreviewPublisher preview(frames,options,progress);
   Endpoint last,delta;
   Cloud::Ptr map(new Cloud);
   pcl::KdTreeFLANN<Point> search;
@@ -203,6 +204,7 @@ MethodResult EstimateContinuousIcp(const std::vector<FrameHandle> & frames,std::
       map=std::move(next);
     } else delta={};
     result.scans.push_back(std::move(row));
+    preview.Update(result,result.scans.size());
   }
   progress.completed.store(base+result.scans.size());
   if (!had_timing && !progress.cancel.load()) throw std::runtime_error("Continuous-time ICP requires recorded per-point times");
