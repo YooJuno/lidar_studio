@@ -117,14 +117,14 @@ source /opt/ros/jazzy/setup.bash
 | `Ubuntu22.04-x86_64-standalone.deb` | 직접 Ethernet, PCAP, BIN·NPY·PCD | Ubuntu 22.04 |
 | `Ubuntu24.04-x86_64-standalone.deb` | 직접 Ethernet, PCAP, BIN·NPY·PCD | Ubuntu 24.04 |
 | `Ubuntu24.04-x86_64-jazzy.deb` | 직접 연결 및 ROS bag·실시간 ROS 토픽·MCAP 녹화 | Ubuntu 24.04, ROS 2 Jazzy APT 저장소 |
-| Windows x64 `.zip` | 직접 Ethernet, PCAP, BIN·NPY·PCD | 포함된 DLL과 `lidar_studio.exe`를 같은 폴더에 유지 |
+| Windows x64 `-Setup.exe` · 포터블 `.zip` | 직접 Ethernet, PCAP, BIN·NPY·PCD | Windows x64 |
 | macOS ARM64 `.dmg` | 직접 Ethernet, PCAP, BIN·NPY·PCD | Apple Silicon, macOS 15 이상 (Intel Mac 미지원) |
 
 배포 파일은 CPU 빌드입니다. CUDA는 소스에서 선택적으로 켭니다. Windows/macOS 배포에는 ROS 2가 포함되지 않아 ROS bag·실시간 ROS 연결은 비활성화됩니다. macOS 번들은 ad-hoc 서명이며 Apple Developer ID 서명·공증은 포함하지 않습니다.
 
 - Ubuntu 버전에 맞는 `-standalone.deb`를 다운로드합니다. Ubuntu 22.04에서는 다운로드 폴더에서 `sudo apt install ./lidar_studio-*-Ubuntu22.04-x86_64-standalone.deb`를 실행하면 의존성도 함께 설치됩니다. Ubuntu 24.04에서 ROS가 필요하다면 Jazzy 저장소를 설정하고 `-jazzy.deb`를 설치합니다. 앱 메뉴의 **LiDAR Studio** 또는 `lidar_studio`로 실행합니다. v0.2.88의 `Linux-x86_64` 파일은 Ubuntu 24.04용입니다.
 - 저장소·실행 파일·배포 파일 이름은 `lidar_studio`입니다. Ubuntu 패키지 ID는 Debian 명명 규칙에 맞춘 `lidar-studio`이며, 이전 `lidar-viewer` 실행 명령도 지원합니다. 설정·모델 저장 위치와 desktop ID는 기존 값을 유지해 ROI와 설치한 모델, 독 아이콘 연결을 이어 씁니다.
-- Windows: ZIP을 풀고 `lidar_studio.exe`를 실행합니다. **Open → Open file**에서 `.bin`도 선택할 수 있습니다.
+- Windows에서는 `Windows-AMD64-Setup.exe`를 열어 설치 경로를 선택하고, 설치가 끝나면 시작 메뉴의 **LiDAR Studio**를 실행합니다. Windows 설정의 **설치된 앱**에서 제거할 수 있습니다. 포터블 버전은 ZIP을 풀어 `lidar_studio.exe`를 실행합니다.
 - macOS에서는 DMG를 열고 `LiDAR Studio.app`을 Applications에 복사합니다.
 - 패키지 빌드는 `-DLIDAR_VIEWER_USER_SETTINGS=ON`을 사용해 사용자 설정을 Windows `%APPDATA%/LiDARViewer`, macOS `~/Library/Application Support/LiDARViewer`, Ubuntu `~/.config/lidar_viewer`에 저장합니다. 기본 설정은 배포 리소스에서 읽고 사용자 설정으로 덮어씁니다. 업데이트해도 사용자 ROI를 패키지 설정으로 덮어쓰지 않습니다. `XDG_CONFIG_HOME`도 지원합니다.
 - 소스 빌드는 기존처럼 프로젝트 `config/profiles`에 저장합니다. 사용자 경로를 쓰려면 위 CMake 옵션을 켭니다.

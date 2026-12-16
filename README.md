@@ -98,7 +98,7 @@ Get the newest verified package from [Latest release](https://github.com/YooJuno
 | Ubuntu 22.04 x86-64 | `Ubuntu22.04-x86_64-standalone.deb` | Install with APT, then open LiDAR Studio from the app menu |
 | Ubuntu 24.04 x86-64 | `Ubuntu24.04-x86_64-standalone.deb` | Install with APT, then open LiDAR Studio from the app menu |
 | Ubuntu 24.04 with ROS 2 Jazzy | `Ubuntu24.04-x86_64-jazzy.deb` | Install with APT after configuring the Jazzy repository |
-| Windows x64 | `Windows-AMD64.zip` | Extract the ZIP and run `lidar_studio.exe` |
+| Windows x64 | `Windows-AMD64-Setup.exe` | Run Setup, then open **LiDAR Studio** from the Start menu |
 | macOS 15+ (Apple Silicon) | `Darwin-arm64.dmg` | Open the DMG and copy `LiDAR Studio.app` to Applications |
 
 On Ubuntu, download the `.deb` for your Ubuntu version. APT installs its dependencies in the same step. Run this command from the download folder on Ubuntu 22.04.
@@ -108,6 +108,8 @@ sudo apt install ./lidar_studio-*-Ubuntu22.04-x86_64-standalone.deb
 ```
 
 The standalone packages support direct Ethernet, PCAP and point-cloud files. The Jazzy package also opens ROS 2 bags and topics. The older `Linux-x86_64` files in v0.2.88 were built for Ubuntu 24.04.
+
+Windows Setup registers LiDAR Studio in Installed apps. For a portable copy, extract `Windows-AMD64.zip` and run `lidar_studio.exe` from the extracted folder.
 
 The macOS download is **ad-hoc signed, not Apple-notarized**; macOS may block its first launch. See [macOS launch troubleshooting](docs/guide.md#macos-first-launch) for signature verification and a per-app exception. Intel Macs are not supported by the ARM64 download.
 

@@ -83,6 +83,11 @@ class ReleasePublishTests(unittest.TestCase):
             self.publish(gh)
         self.assertEqual(gh.calls, [])
 
+    def test_windows_portable_build_does_not_satisfy_the_installer_requirement(self):
+        next(self.folder.glob('*Windows-AMD64-Setup.exe')).unlink(); gh = FakeGitHub(self.folder)
+        with self.assertRaisesRegex(ValueError, 'Windows-AMD64-Setup.exe'): self.publish(gh)
+        self.assertEqual(gh.calls, [])
+
     def test_missing_or_corrupt_upload_keeps_the_release_a_draft(self):
         for options in [dict(missing_upload=True), dict(corrupt_upload=True)]:
             with self.subTest(options=options):

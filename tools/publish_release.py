@@ -93,7 +93,8 @@ def publish(directory, repo, sha, version, tag, run_url, gh=None):
         '- **macOS requires Apple Silicon and macOS 15 or later.** Intel Macs are not supported by the ARM64 package.\n'
         '- macOS bundles are ad-hoc signed and **not Apple-notarized**; Gatekeeper can block downloaded apps. '
         f'[First-launch instructions](https://github.com/{repo}/blob/{sha}/docs/guide.md#macos-first-launch).\n\n'
-        '- On **Windows x64**, run `Setup.exe` to install LiDAR Studio, or extract the portable ZIP and run `lidar_studio.exe`. '
+        '- On **Windows x64**, run `Windows-AMD64-Setup.exe` and open **LiDAR Studio** from Start. '
+        'For the portable build, extract the ZIP and run `lidar_studio.exe`. '
         'On **macOS**, open the DMG and copy the app to Applications.\n\n'
         'You can verify each download with `SHA256SUMS`.\n'
     )

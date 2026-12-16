@@ -400,49 +400,76 @@ jobs:
         run: python3 tests/optional_models_smoke.py --native-dir build/Release --output build/test_artifacts/optional-models
       - name: Test
         run: ctest --test-dir build --build-config Release --output-on-failure
-      - name: Package
-        run: cpack --config build/CPackConfig.cmake -C Release
-      - name: Package Windows installer
+      - name: Add the Windows installer compiler to PATH
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          cpack --config build/CPackConfig.cmake -C Release -G NSIS `
-            -D "CPACK_PACKAGE_FILE_NAME=lidar_studio-${env:RELEASE_VERSION}-Windows-AMD64-Setup"
+          if (!(Get-Command makensis.exe -ErrorAction SilentlyContinue)) {
+            $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS'
+            if (!(Test-Path (Join-Path $nsis 'makensis.exe'))) { throw 'NSIS is missing from the Windows runner' }
+            Add-Content $env:GITHUB_PATH $nsis
+          }
+      - name: Package
+        run: cpack --config build/CPackConfig.cmake -C Release
       - name: Verify packaged preprocessing runtime
         if: runner.os == 'Windows'
         run: cmake --build build --target check-native-package --config Release
       - name: Verify extracted macOS app signature and GUI runtime
         if: runner.os == 'macOS'
         run: python3 tests/macos_package_smoke.py --packages build/packages --require-detector
-      - name: Verify Windows package runtime
+      - name: Verify the Windows ZIP and installer
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          function Test-Viewer([string] $executable) {
+            if (!(Test-Path $executable)) { throw "Packaged viewer is missing: $executable" }
+            $folder = Split-Path -Parent $executable
+            foreach ($library in @('vcomp140.dll', 'vcruntime140.dll', 'msvcp140.dll')) {
+              if (!(Test-Path (Join-Path $folder $library))) { throw "Missing runtime: $library" }
+            }
+            & $executable --help
+            if ($LASTEXITCODE -ne 0) { throw "Packaged viewer exited with $LASTEXITCODE" }
+          }
+
           $package = Get-ChildItem build/packages/*.zip | Select-Object -First 1
           Expand-Archive -Path $package.FullName -DestinationPath build/package-smoke
           $viewer = Get-ChildItem build/package-smoke -Filter lidar_studio.exe -Recurse -File | Select-Object -First 1
           if (!$viewer) { throw 'Packaged viewer executable is missing' }
-          foreach ($library in @('vcomp140.dll', 'vcruntime140.dll', 'msvcp140.dll')) {
-            if (!(Test-Path (Join-Path $viewer.DirectoryName $library))) { throw "Missing runtime: $library" }
-          }
-          & $viewer.FullName --help
-          if ($LASTEXITCODE -ne 0) { throw "Packaged viewer exited with $LASTEXITCODE" }
-          $installer = Get-Item "build/packages/lidar_studio-${env:RELEASE_VERSION}-Windows-AMD64-Setup.exe"
-          $installDir = Join-Path (Resolve-Path build) 'installer-smoke'
-          $setup = Start-Process -FilePath $installer.FullName -ArgumentList '/S', "/D=$installDir" -WindowStyle Hidden -Wait -PassThru
-          if ($setup.ExitCode -ne 0) { throw "Setup exited with $($setup.ExitCode)" }
-          foreach ($file in @('lidar_studio.exe', 'tools/setup_detector.py', 'lidar_studio_lio.exe', 'lidar_studio_rko_lio.exe')) {
-            $expected = (Get-FileHash -LiteralPath (Join-Path $viewer.DirectoryName $file) -ErrorAction Stop).Hash
-            $installed = (Get-FileHash -LiteralPath (Join-Path $installDir $file) -ErrorAction Stop).Hash
-            if ($expected -ne $installed) { throw "Setup installed a different $file" }
+          Test-Viewer $viewer.FullName
+
+          $setup = Get-Item "build/packages/lidar_studio-${env:RELEASE_VERSION}-Windows-AMD64-Setup.exe"
+          $destination = Join-Path $env:RUNNER_TEMP 'LiDAR Studio 설치 테스트'
+          $installed = Join-Path $destination 'lidar_studio.exe'
+          $uninstaller = Join-Path $destination 'Uninstall.exe'
+          $shortcut = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\LiDAR Studio\LiDAR Studio.lnk'
+          # NSIS expects the /D directory at the end of the command line without quotes.
+          $install = Start-Process $setup.FullName -ArgumentList '/S', "/D=$destination" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Windows installer exited with $($install.ExitCode)" }
+          try {
+            Test-Viewer $installed
+            if (!(Test-Path $shortcut)) { throw 'LiDAR Studio Start menu shortcut is missing' }
+            foreach ($file in @('lidar_studio.exe', 'tools/setup_detector.py', 'lidar_studio_lio.exe', 'lidar_studio_rko_lio.exe')) {
+              $expectedHash = (Get-FileHash -LiteralPath (Join-Path $viewer.DirectoryName $file) -ErrorAction Stop).Hash
+              $installedHash = (Get-FileHash -LiteralPath (Join-Path $destination $file) -ErrorAction Stop).Hash
+              if ($expectedHash -ne $installedHash) { throw "Setup installed a different $file" }
+            }
+            $native = Join-Path $destination 'python\lidar_detection\lidar_viewer_native.dll'
+            python tests/detector_native_smoke.py $native
+            if ($LASTEXITCODE -ne 0) { throw 'Installed detector helper could not load' }
+          } finally {
+            if (!(Test-Path $uninstaller)) { throw 'Windows uninstaller is missing' }
+            $remove = Start-Process $uninstaller -ArgumentList '/S' -Wait -PassThru
+            if ($remove.ExitCode -ne 0 -or (Test-Path $installed) -or (Test-Path $shortcut)) {
+              throw 'Uninstall did not remove the installed app and Start menu shortcut'
+            }
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: packages-${{ runner.os }}
           path: |
             build/packages/*.zip
-            build/packages/*.dmg
             build/packages/*-Setup.exe
+            build/packages/*.dmg
           if-no-files-found: error
       - name: Upload diagnostics
         if: failure()
