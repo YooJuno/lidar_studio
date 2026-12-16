@@ -3,6 +3,7 @@
 #include "mapping_canvas.hpp"
 
 #include "lidar_viewer/background_worker.hpp"
+#include "lidar_viewer/example_dataset.hpp"
 #include "lidar_viewer/file_dialog.hpp"
 #include "lidar_viewer/lio_mapping.hpp"
 #include "lidar_viewer/occupancy_grid.hpp"
@@ -21,6 +22,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <fstream>
+#include <locale>
 #include <iostream>
 #include <limits>
 #include <utility>
@@ -48,14 +51,52 @@ using mapping_ui::Trace;
 constexpr float kDefaultGridResolutionM = .10f;
 enum class ResultView {Map, Grid, Route, LocalDriving, Elevation};
 
+struct HeightReference
+{
+  double meters{};
+  std::array<std::int64_t,2> departure{},arrival{};
+};
+
+std::optional<HeightReference> ReadHeightReference(const std::filesystem::path & folder)
+{
+  std::ifstream input(folder/kExampleHeightReferenceFile);
+  input.imbue(std::locale::classic());
+  HeightReference value;
+  std::string excess;
+  if(!(input>>value.meters>>value.departure[0]>>value.departure[1]>>value.arrival[0]>>value.arrival[1]) ||
+      input>>excess || !std::isfinite(value.meters) || value.departure[0]<=0 ||
+      value.departure[0]>=value.departure[1] || value.departure[1]>=value.arrival[0] ||
+      value.arrival[0]>=value.arrival[1]) return {};
+  return value;
+}
+
+std::optional<double> WindowHeight(const m::MethodResult & method,const std::array<std::int64_t,2> & window)
+{
+  if(!method.gravity_up) return {};
+  const auto & up=*method.gravity_up;
+  std::vector<double> heights;
+  std::int64_t first=0,last=0;
+  for(const auto & scan:method.scans) {
+    if(!scan.pose || !scan.timestamp_ns || *scan.timestamp_ns<window[0] || *scan.timestamp_ns>window[1]) continue;
+    if(!first) first=*scan.timestamp_ns;
+    last=*scan.timestamp_ns;
+    const auto & p=scan.pose->position;
+    heights.push_back(p.x*up.x+p.y*up.y+p.z*up.z);
+  }
+  if(heights.size()<3 || last-first<(window[1]-window[0])/2) return {};
+  std::sort(heights.begin(),heights.end());
+  return .5*(heights[heights.size()/2]+heights[(heights.size()-1)/2]);
+}
+
 struct Summary
 {
   std::size_t accepted{}, rejected{};
   std::optional<double> p95_ms;
   std::optional<std::size_t> tracking_lost;
+  std::optional<double> height_change;
 };
 
-Summary Summarize(const m::MethodResult & method)
+Summary Summarize(const m::MethodResult & method,const std::optional<HeightReference> & reference)
 {
   Summary result;
   std::vector<double> times;
@@ -70,6 +111,10 @@ Summary Summarize(const m::MethodResult & method)
     std::nth_element(times.begin(), percentile, times.end());
     result.p95_ms = *percentile;
   }
+  if(reference) {
+    const auto before=WindowHeight(method,reference->departure),after=WindowHeight(method,reference->arrival);
+    if(before && after) result.height_change=*after-*before;
+  }
   return result;
 }
 
@@ -80,6 +125,7 @@ struct Recording
   MappingInput input;
   m::Options options;
   MappingGroundSettings ground;
+  std::optional<HeightReference> height_reference;
 };
 
 bool SameRecording(const MappingInput & a, const MappingInput & b)
@@ -378,6 +424,7 @@ struct MappingWorkspace::Impl
     job->input = input;
     job->options = settings;
     job->ground = ground;
+    job->height_reference=ReadHeightReference(frames.at(input.first_index).path.parent_path());
     std::vector<m::Method> chosen;
     for (std::size_t i = 0; i < methods.size(); ++i) if (methods[i]) chosen.push_back(m::kMethods[i]);
     if (kiss_on && m::HasKissIcp()) chosen.push_back(m::Method::KissIcp);
@@ -579,7 +626,7 @@ struct MappingWorkspace::Impl
           route_mount_m = ground.mount_height_m;
           corrections.assign(result->methods.size(),{});
           stats.clear();
-          for (const auto & method : result->methods) stats.push_back(Summarize(method));
+          for (const auto & method : result->methods) stats.push_back(Summarize(method,recording->height_reference));
           const auto elevator=std::find_if(result->methods.begin(),result->methods.end(),[](const auto & map) {
             return map.method==m::Method::ElevatorLio && !map.map.empty();
           });
@@ -1400,6 +1447,14 @@ struct MappingWorkspace::Impl
     }
     ImGui::EndDisabled();
     Trace("results");
+    if(recording->height_reference) {
+      const auto reference=recording->height_reference->meters;
+      if(const auto height=stats[selected].height_change)
+        ImGui::TextWrapped("Odometry height %+.2f m  |  Measured %+.2f m  |  Error %.2f m",
+          *height,reference,std::abs(*height-reference));
+      else
+        ImGui::TextDisabled("Measured height %+.2f m  |  Need gravity-aligned poses at both control points",reference);
+    }
     if (Displayed().map.empty()) {
       ImGui::TextDisabled("This method has no usable map in the selected range.");
       return;

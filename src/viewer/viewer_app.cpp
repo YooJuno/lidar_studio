@@ -1750,8 +1750,8 @@ std::vector<FrameHandle> ResolveViewerInput(const fs::path & path,const std::str
       scan.scan_timestamp_ns=1000*std::stoll(file.stem().string());
       scan.imu_timeline=imu;
       if (example->HasLivoxMotion())
-        scan.motion_profile=example->preparation==lidar_viewer::ExamplePreparation::LivoxBag ?
-          MotionProfile::Mid360Indoor : MotionProfile::Mid360Road;
+        scan.motion_profile=example->preparation==lidar_viewer::ExamplePreparation::LivoxSqlite ?
+          MotionProfile::Mid360Road : MotionProfile::Mid360Indoor;
       scans.push_back(std::move(scan));
     }
     return scans;

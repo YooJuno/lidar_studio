@@ -20,6 +20,7 @@ struct ExampleFile {
   const char * xyzi_sha256{nullptr};
   const char * archive_name{nullptr};
   const char * download_name{nullptr};
+  const char * etag{nullptr}; // Strong publisher identity when no digest is published.
 };
 enum class ExampleKind {
   Quick,Urban30,Urban60,Velodyne30,Velodyne60,At12830,At12860,OusterOs0,OusterOs1,OusterOs2,
@@ -28,11 +29,14 @@ enum class ExampleKind {
   Mid360Driving,Mid360CampusLong,Mid360Dormitory,Mid360Campus,Mid360Office,Mid360Mall,
   Mid360Campus2,Mid360Campus4,Mid360Dormitory2,Mid360Dormitory3,Mid360Dormitory4,Mid360Mall2,
   Mid360Office1,Mid360Office3,Mid360Office4,Mid360Office5,Mid360Office6,Mid360Office7,
-  Mid360Office8,Mid360Office9,Mid360Office10
+  Mid360Office8,Mid360Office9,Mid360Office10,
+  IilabsElevator,ElevatorVigsOffice1,ElevatorVigsOffice2
 };
 inline constexpr auto kMid360ImuFile="livox-imu.tsv";
 inline constexpr auto kLivoxTimingExtension=".livox";
-enum class ExamplePreparation { None, GrandTour, LivoxBag, LivoxSqlite };
+inline constexpr auto kExampleLioTranslationFile="imu-from-lidar-translation.txt";
+inline constexpr auto kExampleHeightReferenceFile="elevator-height-reference.tsv";
+enum class ExamplePreparation { None, GrandTour, LivoxBag, LivoxSqlite, IilabsBag, ElevatorVigs };
 struct MovinExampleClip {
   std::uint64_t archive_offset;
   std::uint64_t hdf5_bytes;
@@ -65,10 +69,11 @@ struct ExampleDefinition {
   bool IsExampleVariant(const ExampleDefinition & other) const {return files==other.files;}
   bool IsPreparedRecording() const {return preparation!=ExamplePreparation::None;}
   bool HasLivoxMotion() const {
-    return preparation==ExamplePreparation::LivoxBag || preparation==ExamplePreparation::LivoxSqlite;
+    return preparation==ExamplePreparation::LivoxBag || preparation==ExamplePreparation::LivoxSqlite ||
+      preparation==ExamplePreparation::IilabsBag || preparation==ExamplePreparation::ElevatorVigs;
   }
 };
-const std::array<ExampleDefinition,42> & DrivingExamples();
+const std::array<ExampleDefinition,45> & DrivingExamples();
 const ExampleDefinition & DrivingExample(ExampleKind kind);
 enum class ExampleImuAvailability { NotIncluded, RawPcapOnly, Playback };
 struct ExampleRecordingInfo {

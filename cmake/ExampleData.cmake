@@ -41,6 +41,7 @@ add_library(lidar_viewer_example STATIC
   src/datasets/examples/example_dataset.cpp
   src/datasets/examples/grandtour_clip.cpp
   src/datasets/examples/mid360_clip.cpp
+  src/datasets/examples/vigs_clip.cpp
   src/datasets/examples/movin_clip.cpp)
 target_include_directories(lidar_viewer_example PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_include_directories(lidar_viewer_example SYSTEM PRIVATE ${HDF5_INCLUDE_DIRS})

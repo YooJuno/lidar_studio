@@ -105,6 +105,17 @@ void Replay(const fs::path & manifest, const fs::path & result, bool elevator) {
   std::string protocol, imu_path;
   if (!(request >> protocol >> std::quoted(imu_path)) || protocol != "lidar-studio-lio-v1")
     throw std::runtime_error("Invalid replay request");
+  const auto sensor_mount=fs::u8path(imu_path).parent_path()/"imu-from-lidar-translation.txt";
+  if(fs::exists(sensor_mount)) {
+    std::ifstream calibration(sensor_mount);
+    Eigen::Vector3d translation;
+    std::string trailing;
+    if(!(calibration>>translation.x()>>translation.y()>>translation.z()) || calibration>>trailing ||
+        !translation.allFinite() || translation.norm()>2.)
+      throw std::runtime_error("Invalid recording LiDAR-to-IMU calibration");
+    imu_R_lidar.setIdentity();
+    imu_t_lidar=translation;
+  }
   std::int64_t clock_origin{};
   const auto imu = ReadImu(fs::u8path(imu_path), clock_origin);
   auto buffers = std::make_shared<SharedBuffers>();

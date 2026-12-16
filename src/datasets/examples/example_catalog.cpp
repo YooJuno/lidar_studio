@@ -78,6 +78,20 @@ constexpr ExampleFile grandtour_industrial_files[]{grandtour_industrial,{"adis-i
   "2024-11-02-17-10-25/data/adis_imu.tar?download=true"}};
 constexpr auto mid360_sensor="Livox MID-360";
 constexpr auto mid360_coverage="360 x 59 deg / non-repetitive";
+constexpr ExampleFile iilabs_elevator{"iilabs-elevator.bag",2199605248,nullptr,nullptr,nullptr,
+  "livox_elevator_2025-02-06-18-13-55.bag","67acd808-831b5000"};
+constexpr ExampleFile vigs_office1_files[]{
+  {"office1-lidar.zip",681064278,"cb4d2c946ac85f1db6d286384ce4c2cd4fae58ff62a6b3c19015928f6cbfd807",
+    nullptr,nullptr,"real/Office1_lidar.zip?download=true"},
+  {"office1-sensors.zip",626297068,"3fbf52b5aafa89cb672c116b275a17edb6749c32b1b8a73e356c3fa2f24c5566",
+    nullptr,nullptr,"real/Office1.zip?download=true"},
+};
+constexpr ExampleFile vigs_office2_files[]{
+  {"office2-lidar.zip",449018762,"9c4f43bb363c9c8fad2a02f98121890f88f0629e03e0b434f61da503fc2cba88",
+    nullptr,nullptr,"real/Office2_lidar.zip?download=true"},
+  {"office2-sensors.zip",474619544,"d6e8d5465e29737f8809144ffc2e1b0f248c6ab1ab5416165877a30b250aa55a",
+    nullptr,nullptr,"real/Office2.zip?download=true"},
+};
 constexpr auto elevator_source="Yifan Zhang et al. / Shanghai Jiao Tong University";
 constexpr auto elevator_url="https://huggingface.co/datasets/xiaofan0100/Elevator-LIO-Dataset/resolve/972a33f0f02a9a04c283bcf664b33bed989ee2cf/";
 constexpr auto elevator_license="CC BY 4.0";
@@ -242,8 +256,8 @@ std::uint64_t ExampleDefinition::TotalBytes() const {
   std::uint64_t bytes=0;for(std::size_t i=0;i<count;++i) bytes+=files[i].bytes;return bytes;
 }
 
-const std::array<ExampleDefinition,42> & DrivingExamples() {
-  static const std::array<ExampleDefinition,22> base{{
+const std::array<ExampleDefinition,45> & DrivingExamples() {
+  static const std::array<ExampleDefinition,25> base{{
     {ExampleKind::Quick,"driving-v1","Quick preview | 6 frames","Karlsruhe Institute of Technology and Toyota Technological Institute at Chicago",
       "https://raw.githubusercontent.com/url-kaist/patchwork-plusplus/3e6903a1d5537a4cc2ace897b0bbb98a92d6014c/data/",DrivingExampleFiles().data(),6,"Velodyne HDL-64E",64,"example",
       "KITTI Odometry","Quick preview","CC BY-NC-SA 3.0 (non-commercial)","360 x 26.8 deg / roof-mounted",10,6,"example_quick"},
@@ -251,6 +265,21 @@ const std::array<ExampleDefinition,42> & DrivingExamples() {
       "https://zenodo.org/records/14841855/files/",&mid360_driving,1,mid360_sensor,0,"example-mid360-aist-driving",
       "Driving SLAM Test","Road driving","CC BY 4.0",mid360_coverage,10,2772,"example_mid360_driving",
       true,nullptr,0,{},"Recorded sensor axes",false,{},nullptr,ExamplePreparation::LivoxSqlite},
+    {ExampleKind::IilabsElevator,"iilabs-mid360-elevator-v1","IILABS 3D | MID-360 elevator","Ribeiro et al. / INESC TEC",
+      "https://open-datasets.inesctec.pt/Aja94l1j/benchmark/livox_mid-360/",&iilabs_elevator,1,mid360_sensor,0,
+      "example-iilabs-elevator","IILABS 3D","Elevator benchmark","IILABS 3D data terms",mid360_coverage,10,0,
+      "example_iilabs_elevator",true,nullptr,0,{0,0,0,.4612f},"Publisher sensor axes and mount height",
+      false,{},nullptr,ExamplePreparation::IilabsBag,5000},
+    {ExampleKind::ElevatorVigsOffice1,"elevator-vigs-office1-v1","Elevator-VIGS | Office1","Zhou et al. / Elevator-VIGS",
+      "https://huggingface.co/datasets/Rui5125/Elevator-VIGS/resolve/71352dfd13aa531e5eae192f7a2bbb1088a9d8cc/",
+      vigs_office1_files,std::size(vigs_office1_files),"Manifold Odin 1",0,"example-elevator-vigs-office1",
+      "Elevator-VIGS","Office1","CC BY-NC 4.0 (non-commercial)","Handheld 3D LiDAR",10,0,"example_elevator_vigs_office1",
+      true,nullptr,0,{},"Publisher LiDAR and IMU calibration",false,{},nullptr,ExamplePreparation::ElevatorVigs,3000},
+    {ExampleKind::ElevatorVigsOffice2,"elevator-vigs-office2-v1","Elevator-VIGS | Office2","Zhou et al. / Elevator-VIGS",
+      "https://huggingface.co/datasets/Rui5125/Elevator-VIGS/resolve/71352dfd13aa531e5eae192f7a2bbb1088a9d8cc/",
+      vigs_office2_files,std::size(vigs_office2_files),"Manifold Odin 1",0,"example-elevator-vigs-office2",
+      "Elevator-VIGS","Office2","CC BY-NC 4.0 (non-commercial)","Handheld 3D LiDAR",10,0,"example_elevator_vigs",
+      true,nullptr,0,{},"Publisher LiDAR and IMU calibration",false,{},nullptr,ExamplePreparation::ElevatorVigs,983},
     {ExampleKind::GrandTourEth,"grandtour-eth-2-v1","GrandTour ETH-2 | Main building",grandtour_source,
       grandtour_url,grandtour_eth_files,std::size(grandtour_eth_files),"Hesai XT32",32,"example-grandtour-eth-2","GrandTour","ETH Zurich main building",
       grandtour_license,grandtour_coverage,10,4306,"example_grandtour_eth",
@@ -328,10 +357,10 @@ const std::array<ExampleDefinition,42> & DrivingExamples() {
   }};
   static const auto examples=[] {
     std::array<ExampleDefinition,base.size()+std::size(elevator_recordings)> combined{};
-    const auto after_quick_and_road=std::copy_n(base.begin(),2,combined.begin());
+    const auto after_quick_and_road=std::copy_n(base.begin(),5,combined.begin());
     const auto after_elevators=std::transform(std::begin(elevator_recordings),std::end(elevator_recordings),
       after_quick_and_road,ElevatorExample);
-    std::copy(base.begin()+2,base.end(),after_elevators);
+    std::copy(base.begin()+5,base.end(),after_elevators);
     return combined;
   }();
   return examples;
@@ -412,7 +441,22 @@ const ExampleRecordingInfo & ExampleRecordingDetails(ExampleKind kind) {
   static constexpr ExampleRecordingInfo livox_driving{
     "Outdoor road", "AIST vehicle recording for LiDAR-IMU SLAM and odometry evaluation.",
     "https://zenodo.org/records/14841855","Timestamped XYZI scans, per-point timing, and synchronized MID-360 IMU",ExampleImuAvailability::Playback};
+  static constexpr ExampleRecordingInfo iilabs{
+    "INESC TEC, Portugal", "Wheeled robot through the laboratory corridor and elevator. Motion-capture reference covers the laboratory.",
+    "https://jorgedfr.github.io/3d_lidar_slam_benchmark_at_iilab/content/dataset/sequences/benchmark_sequences/#elevator",
+    "MID-360 point clouds, per-point timing, and onboard IMU",ExampleImuAvailability::Playback};
+  static constexpr ExampleRecordingInfo vigs_office1{
+    "Office building", "Handheld climb in an enclosed elevator. The publisher measured 14.27 m between the control points.",
+    "https://huggingface.co/datasets/Rui5125/Elevator-VIGS",
+    "Point clouds, per-point timing, IMU, and published control windows",ExampleImuAvailability::Playback};
+  static constexpr ExampleRecordingInfo vigs{
+    "Office building", "Handheld climb in a glass elevator. The publisher measured 16.78 m between the control points.",
+    "https://huggingface.co/datasets/Rui5125/Elevator-VIGS",
+    "Point clouds, per-point timing, IMU, and published control windows",ExampleImuAvailability::Playback};
   switch (kind) {
+    case ExampleKind::IilabsElevator: return iilabs;
+    case ExampleKind::ElevatorVigsOffice1: return vigs_office1;
+    case ExampleKind::ElevatorVigsOffice2: return vigs;
     case ExampleKind::Quick: return preview;
     case ExampleKind::Movin: return movin;
     case ExampleKind::BoreasTraffic: return boreas_road;

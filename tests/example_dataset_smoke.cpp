@@ -189,18 +189,24 @@ int main(int argc,char ** argv) {
         "MOVIN saved example details should describe its source XYZ-only point clouds");
       if(example.kind==ExampleKind::Quick) continue;
       const bool livox_bag=example.preparation==ExamplePreparation::LivoxBag;
+      const bool iilabs=example.preparation==ExamplePreparation::IilabsBag;
+      const bool vigs=example.preparation==ExamplePreparation::ElevatorVigs;
       Check((example.channels>0 || example.movin_clip || example.IsPreparedRecording()) && example.frame_rate>0 &&
-        (example.scan_count>0 || (livox_bag && example.source_point_messages>0)),
+        (example.scan_count>0 || (example.IsPreparedRecording() && example.source_point_messages>0)),
         "Missing sensor or playback metadata");
       if(example.IsPreparedRecording()) {
         const bool grandtour=example.preparation==ExamplePreparation::GrandTour;
-        const auto extension=grandtour ? ".tar" : example.preparation==ExamplePreparation::LivoxBag ? ".bag" : ".zip";
-        Check(example.archive && example.count==(grandtour ? 2u : 1u) && !example.archive_members &&
+        const auto extension=grandtour ? ".tar" : (livox_bag || iilabs) ? ".bag" : ".zip";
+        Check(example.archive && example.count==((grandtour || vigs) ? 2u : 1u) && !example.archive_members &&
           !example.movin_clip && fs::path(example.files[0].name).extension()==extension &&
-          example.files[0].bytes>0 && std::strlen(example.files[0].sha256)==64,
+          example.files[0].bytes>0 && (iilabs ? (example.files[0].etag && *example.files[0].etag) :
+            (example.files[0].sha256 && std::strlen(example.files[0].sha256)==64)),
           "Prepared example needs a pinned source recording");
         if(livox_bag) Check(example.source_point_messages>=example.scan_count &&
           elevator_bags.emplace(example.files[0].name).second,"Invalid or duplicate Elevator-LIO recording");
+        if(vigs)
+          Check(fs::path(example.files[1].name).extension()==".zip" && example.files[1].bytes &&
+            std::strlen(example.files[1].sha256)==64,"Elevator-VIGS needs the matching IMU and control archive");
         if(grandtour)
           Check(std::string_view(example.files[1].name)=="adis-imu.tar" && example.files[1].bytes &&
             std::strlen(example.files[1].sha256)==64,"GrandTour needs the matching pinned IMU stream");

@@ -89,7 +89,8 @@ void Replay(const fs::path & manifest,const fs::path & trajectory,bool road)
   std::string protocol,imu_file;
   if (!(request>>protocol>>std::quoted(imu_file)) || protocol!="lidar-studio-lio-v1")
     throw std::runtime_error("Invalid replay request");
-  const auto imu=ReadImu(fs::path(std::u8string(imu_file.begin(),imu_file.end())));
+  const auto imu_path=fs::path(std::u8string(imu_file.begin(),imu_file.end()));
+  const auto imu=ReadImu(imu_path);
   std::ofstream output(trajectory);
   if (!output) throw std::runtime_error("Cannot write RKO-LIO trajectory");
   output.imbue(std::locale::classic());
@@ -102,7 +103,16 @@ void Replay(const fs::path & manifest,const fs::path & trajectory,bool road)
   settings.max_num_threads=2;
   rko::LIO odometry(settings);
   // MID-360 internal extrinsics, LiDAR origin expressed in IMU axes.
-  const Sophus::SE3s imu_from_lidar(Eigen::Matrix3s::Identity(),Eigen::Vector3s(-.011,-.02329,.04412));
+  Eigen::Vector3s translation(-.011,-.02329,.04412);
+  const auto mount=imu_path.parent_path()/"imu-from-lidar-translation.txt";
+  if(fs::exists(mount)) {
+    std::ifstream calibration(mount);
+    std::string trailing;
+    if(!(calibration>>translation.x()>>translation.y()>>translation.z()) || calibration>>trailing ||
+        !translation.allFinite() || translation.norm()>2.)
+      throw std::runtime_error("Invalid recording LiDAR-to-IMU calibration");
+  }
+  const Sophus::SE3s imu_from_lidar(Eigen::Matrix3s::Identity(),translation);
   std::size_t cursor=0,index=0,accepted=0;
   rko::Nsec last_scan{},last_pose_time{};
   Eigen::Vector3s last_position=Eigen::Vector3s::Zero();

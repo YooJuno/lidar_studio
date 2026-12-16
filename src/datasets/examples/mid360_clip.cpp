@@ -1,5 +1,6 @@
 #include "mid360_clip.hpp"
 #include "example_archive.hpp"
+#include "vigs_clip.hpp"
 
 #include <sqlite3.h>
 
@@ -151,7 +152,10 @@ void WriteImuSample(std::ofstream & imu,std::uint64_t stamp,const std::array<dou
   ++count;
 }
 
-void ConvertLivoxBag(const fs::path & source,const fs::path & stage,const std::function<bool()> & keep_running) {
+void WriteIilabsScan(Bytes payload,std::uint64_t stamp,ScanWriter & scan);
+
+void ConvertLivoxBag(const fs::path & source,const fs::path & stage,bool iilabs,
+    const std::function<bool()> & keep_running) {
   std::ifstream input(source,std::ios::binary);
   if(ReadBytes(input,13)!="#ROSBAG V2.0\n") throw std::runtime_error("Expected a ROS 1 bag v2.0");
   std::ofstream imu(stage/kMid360ImuFile);
@@ -183,10 +187,13 @@ void ConvertLivoxBag(const fs::path & source,const fs::path & stage,const std::f
       auto payload=TakeBytes(records,payload_size);
       if(record.operation==0x07) {
         const auto connection=RosFields(payload);
-        if(record.topic=="/livox/lidar" && connection.type.size()>10 &&
-            connection.type.substr(connection.type.size()-10)=="/CustomMsg")
+        const auto clouds=iilabs ?
+          record.topic=="/eve/lidar3d" && connection.type=="sensor_msgs/PointCloud2" :
+          record.topic=="/livox/lidar" && connection.type.size()>10 &&
+            connection.type.substr(connection.type.size()-10)=="/CustomMsg";
+        if(clouds)
           topics.insert_or_assign(record.connection,Topic::Points);
-        else if(record.topic=="/livox/imu" && connection.type=="sensor_msgs/Imu")
+        else if(record.topic==(iilabs ? "/eve/livox/imu" : "/livox/imu") && connection.type=="sensor_msgs/Imu")
           topics.insert_or_assign(record.connection,Topic::Imu);
         continue;
       }
@@ -197,6 +204,10 @@ void ConvertLivoxBag(const fs::path & source,const fs::path & stage,const std::f
       if(topic->second==Topic::Points) {
         if(!stamp || stamp<=previous_stamp) throw std::runtime_error("Unordered Livox point timestamps");
         previous_stamp=stamp;
+        if(iilabs) {
+          WriteIilabsScan(payload,stamp,scan);
+          continue;
+        }
         // The published bags use both 10 Hz scans and 50 Hz sub-scans.
         // A 90 ms threshold groups the latter while tolerating scan-clock jitter.
         if(!first_stamp || stamp-first_stamp>=90000000) {
@@ -265,26 +276,34 @@ public:
   }
 };
 
-void WriteDrivingScan(CdrView & reader,ScanWriter & scan) {
-  const auto stamp=reader.Stamp();
-  const auto height=reader.Scalar<std::uint32_t>(),width=reader.Scalar<std::uint32_t>();
+class RosPointCloudView {
+  Bytes data_;
+public:
+  explicit RosPointCloudView(Bytes payload):data_(payload) {}
+  template<class T> T Scalar() {return Take<T>(data_);}
+  Bytes Read(std::size_t count) {return TakeBytes(data_,count);}
+  std::string_view String() {return Read(Scalar<std::uint32_t>());}
+};
+
+template<class Reader> void WritePointCloud(Reader & reader,std::uint64_t stamp,ScanWriter & scan) {
+  const auto height=reader.template Scalar<std::uint32_t>(),width=reader.template Scalar<std::uint32_t>();
   struct Field {std::uint32_t offset;std::uint8_t type;};
   std::unordered_map<std::string_view,Field> fields;
-  const auto count=reader.Scalar<std::uint32_t>();
+  const auto count=reader.template Scalar<std::uint32_t>();
   if(count>64 || !height || !width || std::uint64_t(height)*width>maximum_points)
-    throw std::runtime_error("Invalid MID-360 ROS 2 cloud dimensions");
+    throw std::runtime_error("Invalid MID-360 PointCloud2 dimensions");
   for(std::uint32_t i=0;i<count;++i) {
     const auto name=reader.String();
-    const auto offset=reader.Scalar<std::uint32_t>();
-    const auto type=reader.Scalar<std::uint8_t>();
-    if(reader.Scalar<std::uint32_t>()==1) fields.emplace(name,Field{offset,type});
+    const auto offset=reader.template Scalar<std::uint32_t>();
+    const auto type=reader.template Scalar<std::uint8_t>();
+    if(reader.template Scalar<std::uint32_t>()==1) fields.emplace(name,Field{offset,type});
   }
-  const auto endian=reader.Scalar<std::uint8_t>();
-  const auto step=reader.Scalar<std::uint32_t>(),row_step=reader.Scalar<std::uint32_t>();
-  const auto data=reader.Read(reader.Scalar<std::uint32_t>());
+  const auto endian=reader.template Scalar<std::uint8_t>();
+  const auto step=reader.template Scalar<std::uint32_t>(),row_step=reader.template Scalar<std::uint32_t>();
+  const auto data=reader.Read(reader.template Scalar<std::uint32_t>());
   if(endian || !step || step>256 || std::uint64_t(width)*step>row_step ||
      std::uint64_t(height)*row_step>data.size())
-    throw std::runtime_error("Invalid MID-360 ROS 2 cloud layout");
+    throw std::runtime_error("Invalid MID-360 PointCloud2 layout");
   const auto field=[&](std::string_view name) {
     const auto it=fields.find(name);
     if(it==fields.end()) throw std::runtime_error("Missing MID-360 point field "+std::string(name));
@@ -312,17 +331,27 @@ void WriteDrivingScan(CdrView & reader,ScanWriter & scan) {
       auto timestamp_bytes=bytes.substr(timestamp.offset);
       const auto time=Take<double>(timestamp_bytes);
       if(!std::isfinite(time) || time<=0 || time>4e18)
-        throw std::runtime_error("Invalid AIST point timestamp");
+        throw std::runtime_error("Invalid PointCloud2 point timestamp");
       // This recording stores epoch nanoseconds in float64. Quantization near
       // a scan's header timestamp can round the earliest point below the header.
       const auto offset=std::llround(time)-static_cast<std::int64_t>(stamp);
       if(offset < -256 || offset>=1000000000)
-        throw std::runtime_error("AIST point timestamp is outside its scan");
+        throw std::runtime_error("PointCloud2 point timestamp is outside its scan");
       scan.AddTimed({px,py,pz,scalar(bytes,intensity)},static_cast<std::uint64_t>(std::max(0ll,offset)),
         static_cast<std::uint8_t>(bytes[tag.offset]),static_cast<std::uint8_t>(bytes[line.offset]));
     }
   }
   scan.Write(stamp);
+}
+
+void WriteIilabsScan(Bytes payload,std::uint64_t stamp,ScanWriter & scan) {
+  RosPointCloudView reader(payload);
+  WritePointCloud(reader,stamp,scan);
+}
+
+void WriteDrivingScan(CdrView & reader,ScanWriter & scan) {
+  const auto stamp=reader.Stamp();
+  WritePointCloud(reader,stamp,scan);
 }
 
 void ConvertDrivingArchive(const fs::path & source,const fs::path & stage,const std::function<bool()> & keep_running) {
@@ -374,12 +403,37 @@ void ConvertDrivingArchive(const fs::path & source,const fs::path & stage,const 
 }
 
 void ConvertMid360Recording(const fs::path & source,const fs::path & stage,ExamplePreparation preparation,
-    const std::function<bool()> & keep_running) {
+    const std::function<bool()> & keep_running,const fs::path & metadata,std::string_view scene) {
   const std::uint16_t little_endian=1;
   if(*reinterpret_cast<const unsigned char *>(&little_endian)!=1)
     throw std::runtime_error("MID-360 examples require little-endian playback");
-  if(preparation==ExamplePreparation::LivoxBag) ConvertLivoxBag(source,stage,keep_running);
-  else if(preparation==ExamplePreparation::LivoxSqlite) ConvertDrivingArchive(source,stage,keep_running);
+  if(preparation==ExamplePreparation::LivoxBag || preparation==ExamplePreparation::IilabsBag) {
+    const bool iilabs=preparation==ExamplePreparation::IilabsBag;
+    ConvertLivoxBag(source,stage,iilabs,keep_running);
+    if(iilabs) {
+      std::ofstream mount(stage/kExampleLioTranslationFile);
+      mount<<"0 0 0\n";
+      if(!mount) throw std::runtime_error("Cannot save the IILABS LiDAR-to-IMU calibration");
+    }
+  } else if(preparation==ExamplePreparation::ElevatorVigs) {
+    ScanWriter scan(stage);
+    ReadVigsScans(source,scene,keep_running,[&](const VigsScan & frame) {
+      for(std::size_t i=0;i<frame.points.size();++i) {
+        const auto & p=frame.points[i];
+        if(!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2]) ||
+            !std::isfinite(p[3]) || (p[0]==0 && p[1]==0 && p[2]==0)) continue;
+        scan.AddTimed(p,frame.timestamps[i]-frame.stamp,0,0);
+      }
+      scan.Write(frame.stamp);
+    });
+    std::ofstream imu(stage/kMid360ImuFile);
+    imu<<std::setprecision(std::numeric_limits<double>::max_digits10);
+    std::size_t count=0;
+    ReadVigsMotion(metadata,stage,scene,keep_running,[&](std::uint64_t time,const std::array<double,3> & accel,
+        const std::array<double,3> & gyro) {WriteImuSample(imu,time,accel,gyro,count);});
+    imu.close();
+    if(!imu || count<200) throw std::runtime_error("Elevator-VIGS IMU data is incomplete");
+  } else if(preparation==ExamplePreparation::LivoxSqlite) ConvertDrivingArchive(source,stage,keep_running);
   else throw std::invalid_argument("Unknown MID-360 recording format");
 }
 

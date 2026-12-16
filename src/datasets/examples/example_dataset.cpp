@@ -49,7 +49,19 @@ bool HasMid360Imu(const fs::path & directory) {
   if(error || !bytes || bytes>100000000) return false;
   return fs::file_size(directory/kImuManifest,error)==64 && !error;
 }
+std::string SourceIdentity(const ExampleDefinition & example) {
+  const auto & first=example.files[0];
+  std::string identity=first.sha256 ? first.sha256 : first.etag;
+  if(example.preparation==ExamplePreparation::ElevatorVigs) identity+=example.files[1].sha256;
+  return identity;
+}
 bool HasPreparedImu(const ExampleDefinition & example,const fs::path & directory) {
+  const auto scans=directory/ScanDirectory(example);
+  std::error_code error;
+  if((example.preparation==ExamplePreparation::IilabsBag || example.preparation==ExamplePreparation::ElevatorVigs) &&
+      !fs::is_regular_file(scans/kExampleLioTranslationFile,error)) return false;
+  if(example.preparation==ExamplePreparation::ElevatorVigs &&
+      !fs::is_regular_file(scans/kExampleHeightReferenceFile,error)) return false;
   if(const auto * imu=AdditionalImu(example)) {
     std::error_code error;
     return fs::file_size(directory/imu->name,error)==imu->bytes && !error;
@@ -75,7 +87,7 @@ std::vector<PreparedScan> ReadScanManifest(const ExampleDefinition & example,con
   if(error || !size || !limit || size>128*(limit+1)) return {};
   std::ifstream in(path);
   std::string source;
-  if(!(in>>source) || source!=example.files[0].sha256) return {};
+  if(!(in>>source) || source!=SourceIdentity(example)) return {};
   auto count=example.scan_count;
   if(!count && (!(in>>count) || !count || count>limit)) return {};
   std::vector<PreparedScan> files;files.reserve(count);
@@ -230,7 +242,8 @@ std::string FileDigest(const fs::path & path) {
 }
 bool Matches(const fs::path & path,const ExampleFile & file) {
   std::error_code ec;
-  return fs::file_size(path,ec)==file.bytes && !ec && FileDigest(path)==file.sha256;
+  return fs::file_size(path,ec)==file.bytes && !ec &&
+    (file.sha256 ? FileDigest(path)==file.sha256 : file.etag!=nullptr);
 }
 bool Mid360ImuMatches(const fs::path & directory) {
   if(!HasMid360Imu(directory)) return false;
@@ -249,7 +262,7 @@ void WriteScanManifest(const ExampleDefinition & example,const fs::path & stage,
     throw std::runtime_error("Prepared scan count differs from the recording");
   std::sort(scans.begin(),scans.end());
   std::ofstream out(stage/kScanManifest);
-  out<<example.files[0].sha256<<'\n';
+  out<<SourceIdentity(example)<<'\n';
   if(!example.scan_count) out<<scans.size()<<'\n';
   for(const auto & scan:scans) {
     if(!keep_running()) throw std::runtime_error("Download canceled");
@@ -279,6 +292,21 @@ class CurlSession {
       if(bytes>write.file.bytes-write.count || !write.progress(write.count)) return 0;
       write.output.write(data,static_cast<std::streamsize>(bytes));if(!write.output) return 0;
       write.count+=bytes;return bytes;
+    } catch(...) {return 0;}
+  }
+  static std::size_t CaptureEtag(char * data,std::size_t unit,std::size_t count,void * context) noexcept {
+    const auto size=unit*count;
+    try {
+      auto & etag=*static_cast<std::string *>(context);
+      std::string_view line(data,size);
+      if(line.substr(0,5)=="HTTP/") etag.clear();
+      if(line.size()>=5 &&
+          (line[0]=='E' || line[0]=='e') && (line[1]=='T' || line[1]=='t') &&
+          (line[2]=='A' || line[2]=='a') && (line[3]=='G' || line[3]=='g') && line[4]==':') {
+        const auto first=line.find_first_not_of(" \t",5);
+        if(first!=line.npos) etag=line.substr(first,line.find_last_not_of("\r\n \t")-first+1);
+      }
+      return size;
     } catch(...) {return 0;}
   }
   static int Progress(void * context,curl_off_t,curl_off_t now,curl_off_t,curl_off_t) noexcept {
@@ -317,6 +345,11 @@ public:
     curl_easy_setopt(curl,CURLOPT_USERAGENT,"LiDAR-Studio/0.2 example-downloader");
     curl_easy_setopt(curl,CURLOPT_WRITEFUNCTION,Receive);curl_easy_setopt(curl,CURLOPT_WRITEDATA,&write);
     curl_easy_setopt(curl,CURLOPT_NOPROGRESS,0L);curl_easy_setopt(curl,CURLOPT_XFERINFOFUNCTION,Progress);curl_easy_setopt(curl,CURLOPT_XFERINFODATA,&write);
+    std::string etag;
+    if(file.etag) {
+      curl_easy_setopt(curl,CURLOPT_HEADERFUNCTION,CaptureEtag);
+      curl_easy_setopt(curl,CURLOPT_HEADERDATA,&etag);
+    }
     const auto result=curl_easy_perform(curl);write.output.close();
     if(example.movin_clip) {
       long status=0;curl_easy_getinfo(curl,CURLINFO_RESPONSE_CODE,&status);
@@ -325,6 +358,8 @@ public:
     }
     if(result!=CURLE_OK) throw std::runtime_error(error[0] ? error.data() : curl_easy_strerror(result));
     if(!write.output || write.count!=file.bytes) throw std::runtime_error("Incomplete example download");
+    if(file.etag && etag!=std::string(1,'"')+file.etag+'"')
+      throw std::runtime_error("The publisher's example recording changed");
   }
 };
 ExampleFile CachedFile(const ExampleFile & file) {
@@ -427,9 +462,10 @@ struct ExampleDataset::Impl {
         const auto max_output=PreparedScanLimit(example)*(per_scan+timing);
         // ROS 1 examples store uncompressed 19-byte point records. The prepared
         // 22-byte points, IMU text and filesystem overhead fit within twice the bag size.
-        const auto prepared_space=example.preparation==ExamplePreparation::LivoxBag ?
-          std::min(max_output,archive.bytes*2) : max_output;
-        if(!error && space.available<archive.bytes+scratch+prepared_space)
+        const auto prepared_space=(example.preparation==ExamplePreparation::LivoxBag ||
+          example.preparation==ExamplePreparation::IilabsBag) ? std::min(max_output,archive.bytes*2) : max_output;
+        const auto files_space=example.preparation==ExamplePreparation::ElevatorVigs ? example.TotalBytes() : archive.bytes;
+        if(!error && space.available<files_space+scratch+prepared_space)
           throw std::runtime_error("Not enough disk space to download and prepare this recording");
       }
       auto prefix=TemporaryPrefix(directory.parent_path(),archive);
@@ -438,6 +474,15 @@ struct ExampleDataset::Impl {
       std::unique_ptr<CurlSession> session;
       if(!Fetch(example,archive,0,download.path,session)) return;
       Report(0,archive.bytes);
+      PartialFile metadata;
+      if(example.preparation==ExamplePreparation::ElevatorVigs) {
+        const auto & file=example.files[1];
+        metadata.path=TemporaryPrefix(directory.parent_path(),file);
+        metadata.path+=".part";
+        {std::lock_guard<std::mutex> lock(mutex);progress.files=1;}
+        if(!Fetch(example,file,1,metadata.path,session)) return;
+        Report(1,file.bytes);
+      }
       {std::lock_guard<std::mutex> lock(mutex);progress.stage=ExampleStage::Preparing;}
       prefix+=".extract.part";
       if(!fs::create_directory(prefix)) throw std::runtime_error("Cannot create example staging directory");
@@ -448,7 +493,7 @@ struct ExampleDataset::Impl {
         if(example.preparation==ExamplePreparation::GrandTour)
           ConvertGrandTourRecording(download.path,stage.path,example.scan_count,keep_running);
         else
-          ConvertMid360Recording(download.path,stage.path,example.preparation,keep_running);
+          ConvertMid360Recording(download.path,stage.path,example.preparation,keep_running,metadata.path,example.scene);
         WriteScanManifest(example,stage.path,keep_running);
         if(example.preparation!=ExamplePreparation::GrandTour)
           settings::AtomicWriteText(stage.path/kImuManifest,FileDigest(stage.path/kMid360ImuFile));
@@ -501,7 +546,9 @@ struct ExampleDataset::Impl {
     }
     if(!prepared && !ArchiveReady(directory)) settings::AtomicWriteText(directory/kArchiveReady,archive.sha256);
     Report(0,archive.bytes,cached);
-    std::size_t cached_files=cached ? 1 : 0;
+    std::size_t cached_files=cached ?
+      (example.preparation==ExamplePreparation::ElevatorVigs ? example.count : 1) : 0;
+    if(cached && example.preparation==ExamplePreparation::ElevatorVigs) Report(1,example.files[1].bytes,true);
     if(const auto * imu=AdditionalImu(example)) {
       const auto destination=directory/imu->name;
       const bool imu_cached=Matches(destination,*imu);
