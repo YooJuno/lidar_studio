@@ -1671,14 +1671,30 @@ void MappingWorkspace::Draw(bool open, const UiLayout & layout, const std::vecto
   ImGui::SetNextWindowPos({rect.x,rect.y});
   ImGui::SetNextWindowSize({rect.w,rect.h});
   if (ImGui::Begin("Mapping",nullptr,ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-    ImGuiWindowFlags_NoSavedSettings)) {
-    const float left = std::clamp(ImGui::GetContentRegionAvail().x * .29f, 185.f*scale, 273.f*scale);
-    if (ImGui::BeginChild("Mapping controls", {left, 0})) impl_->Controls(frames, is_live, loading, scale, ground);
-    ImGui::EndChild();
-    ImGui::SameLine();
-    if (ImGui::BeginChild("Mapping results panel", {0, 0})) impl_->Results(scale);
-    ImGui::EndChild();
-  }
+    ImGuiWindowFlags_NoSavedSettings))
+    DrawContent(scale, frames, is_live, loading, ground);
   ImGui::End();
+}
+
+void MappingWorkspace::DrawInline(float scale, const std::vector<FrameHandle> & frames, const MappingInput & input,
+  const MappingGroundSettings & ground)
+{
+  impl_->Poll();
+  impl_->SetInput(input);
+  DrawContent(scale, frames, false, false, ground);
+}
+
+void MappingWorkspace::DrawContent(float scale, const std::vector<FrameHandle> & frames, bool is_live, bool loading,
+  const MappingGroundSettings & ground)
+{
+  const float width = ImGui::GetContentRegionAvail().x;
+  const bool wide = width >= 560.f*scale;
+  const float left = wide ? std::clamp(width * .29f, 185.f*scale, 273.f*scale) : 0.f;
+  const float controls_height = wide ? 0.f : std::min(256.f*scale, ImGui::GetContentRegionAvail().y*.44f);
+  if (ImGui::BeginChild("Mapping controls", {left, controls_height})) impl_->Controls(frames, is_live, loading, scale, ground);
+  ImGui::EndChild();
+  if (wide) ImGui::SameLine();
+  if (ImGui::BeginChild("Mapping results panel", {0, 0})) impl_->Results(scale);
+  ImGui::EndChild();
 }
 }  // namespace lidar_viewer

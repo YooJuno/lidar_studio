@@ -34,10 +34,14 @@ class MappingWorkspace
 public:
   MappingWorkspace();
   ~MappingWorkspace();
+  void DrawInline(float scale, const std::vector<FrameHandle> & frames, const MappingInput & input,
+    const MappingGroundSettings & ground = {});
   void Draw(bool open, const UiLayout & layout, const std::vector<FrameHandle> & frames,
     const MappingInput & input, bool is_live, bool loading, const MappingGroundSettings & ground = {});
 
 private:
+  void DrawContent(float scale, const std::vector<FrameHandle> & frames, bool is_live, bool loading,
+    const MappingGroundSettings & ground);
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };
