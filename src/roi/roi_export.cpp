@@ -244,6 +244,17 @@ void Validate(const RoiExportRequest & request)
       request.calibration.z_m,request.global_ground_offset,request.imu_mount.roll_deg,
       request.imu_mount.pitch_deg,request.imu_mount.yaw_deg})
     if (!std::isfinite(v)) throw std::runtime_error("Export alignment must be finite");
+  if (request.region_to_sensor) {
+    const auto& frame = *request.region_to_sensor;
+    for (const auto value : {frame.translation.x, frame.translation.y, frame.translation.z})
+      if (!std::isfinite(value)) throw std::runtime_error("Export region frame must be finite");
+    for (std::size_t i = 0; i < 3; ++i) for (std::size_t j = i; j < 3; ++j) {
+      float dot = 0;
+      for (std::size_t k = 0; k < 3; ++k) dot += frame.rotation[3*i+k] * frame.rotation[3*j+k];
+      if (!std::isfinite(dot) || std::abs(dot - (i == j ? 1.f : 0.f)) > .001f)
+        throw std::runtime_error("Export region frame must be rigid");
+    }
+  }
 }
 }  // namespace
 
@@ -271,7 +282,7 @@ RoiExportResult ExportRoiDataset(const RoiExportRequest & request,const std::sha
   if (progress->cancel.load()) return {request.destination,0,0,0,true};
   RoiSettings regions=request.regions;regions.enabled=true;
   for (auto & box:regions.boxes) box.mode=RoiBoxMode::Include;
-  const PreparedRoi mask(regions);
+  const PreparedRoi mask(regions, request.region_to_sensor.value_or(RoiCoordinateFrame{}));
   const auto region_name=RegionName(regions);
   RoiExportResult result;result.destination=request.destination;
   // Exclusive creation protects previous exports and arbitrary user folders.
@@ -352,7 +363,11 @@ RoiExportResult ExportRoiDataset(const RoiExportRequest & request,const std::sha
       metadata<<"},\"effective_alignment_deg\":{\"yaw\":"<<resolved.effective.yaw_deg
         <<",\"pitch\":"<<resolved.effective.pitch_deg<<",\"roll\":"<<resolved.effective.roll_deg
         <<"},\"ground_offset_m\":"<<request.global_ground_offset<<",\"height_offset_m\":"<<resolved.effective.z_m
-        <<",\"roi_sensor_frame\":";WriteRegions(metadata,regions);
+        <<(request.region_to_sensor ? ",\"roi_region_frame\":" : ",\"roi_sensor_frame\":");
+      WriteRegions(metadata,regions);
+      if (request.region_to_sensor) {
+        metadata<<",\"roi_region_to_sensor_row_major\":";Matrix(metadata,*request.region_to_sensor);
+      }
       metadata<<",\"category\":"<<Json(Category(request))<<",\"labeling\":";WriteLabeling(metadata,request);
       metadata<<",\"annotation_status\":\"unlabeled\",\"ground_filter_applied\":false,\"ground_exclusions_applied\":false}\n";
       settings::AtomicWriteText(request.destination/"metadata"/fs::u8path(stem+".json"),metadata.str());
@@ -380,8 +395,13 @@ RoiExportResult ExportRoiDataset(const RoiExportRequest & request,const std::sha
       <<",\"auto_axes\":"<<(request.imu_mount.auto_axes ? "true" : "false")
       <<",\"imu_frame\":"<<Json(request.imu_mount.imu_frame)<<",\"lidar_frame\":"<<Json(request.imu_mount.lidar_frame)
       <<",\"roll_deg\":"<<request.imu_mount.roll_deg<<",\"pitch_deg\":"<<request.imu_mount.pitch_deg
-      <<",\"yaw_deg\":"<<request.imu_mount.yaw_deg<<"},\"roi_sensor_frame\":";
-    WriteRegions(manifest,regions);manifest<<",\"category\":"<<Json(Category(request))<<",\"labeling\":";
+      <<",\"yaw_deg\":"<<request.imu_mount.yaw_deg<<"}"
+      <<(request.region_to_sensor ? ",\"roi_region_frame\":" : ",\"roi_sensor_frame\":");
+    WriteRegions(manifest,regions);
+    if (request.region_to_sensor) {
+      manifest<<",\"roi_region_to_sensor_row_major\":";Matrix(manifest,*request.region_to_sensor);
+    }
+    manifest<<",\"category\":"<<Json(Category(request))<<",\"labeling\":";
     WriteLabeling(manifest,request);manifest<<",\"samples\":["<<samples.str()<<"]}\n";
     settings::AtomicWriteText(request.destination/"metadata.json",manifest.str());
     return result;

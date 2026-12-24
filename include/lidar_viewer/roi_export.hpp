@@ -35,6 +35,8 @@ struct RoiExportRequest
   std::optional<FrameData> live_snapshot;
   std::uint64_t live_sequence{0};
   std::string live_topic;
+  // Optional rigid transform from the region coordinates to the input sensor.
+  std::optional<RoiCoordinateFrame> region_to_sensor;
 };
 
 struct RoiExportProgress

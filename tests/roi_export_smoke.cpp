@@ -87,6 +87,21 @@ int main()
     Check(unlabeled.find("\"class_name\":\"\"")!=std::string::npos &&
       unlabeled.find("\"source\":\"none\"")!=std::string::npos &&
       Npy(Sample(without_labels.destination,"points")).size()==points.size(),"Disabling class hints changed the point cloud or assigned labels");
+    auto transformed = without_labels;
+    transformed.destination = root / "transformed-region";
+    transformed.regions.boxes = {RoiBox{"vehicle", true, {2,0,0}, {2,1,2}, 0}};
+    transformed.region_to_sensor = RoiCoordinateFrame{{0,-1,0,1,0,0,0,0,1}, {8,0,0}};
+    const auto transformed_result = ExportRoiDataset(transformed, std::make_shared<RoiExportProgress>());
+    const auto transformed_points = Npy(Sample(transformed.destination, "points"));
+    const auto region_metadata = Text(Sample(transformed.destination, "metadata"));
+    Check(transformed_result.points == 1 && transformed_points[0].x == 8 && transformed_points[0].y == 2 &&
+      transformed_points[0].intensity == 1000, "Translated, rotated ROI did not preserve the correct source point");
+    Check(region_metadata.find("\"roi_region_frame\":") != std::string::npos &&
+      region_metadata.find("\"roi_region_to_sensor_row_major\":[0,-1,0,8,1,0,0,0,0,0,1,0,0,0,0,1]") != std::string::npos &&
+      region_metadata.find("\"roi_sensor_frame\":") == std::string::npos, "ROI frame provenance is ambiguous");
+    transformed.destination = root / "nonrigid-region";
+    transformed.region_to_sensor->rotation[1] = -2;
+    Reject([&] { ExportRoiDataset(transformed, std::make_shared<RoiExportProgress>()); });
     request.destination=root/"aligned";request.aligned_coordinates=true;request.class_name="train_front";
     auto intensities=std::make_shared<std::vector<float>>();
     for (const auto & p:frame.points) intensities->push_back(p.intensity);
