@@ -155,22 +155,24 @@ std::vector<unsigned char> ClassifyFastGroundCpu(
 }
 }  // namespace
 
-GroundRemovalResult RunGroundRemovalFastGrid(
+std::vector<unsigned char> ClassifyGroundFastGrid(
   const std::vector<KittiPoint> & input, const GroundRemovalParams & params)
 {
-  GroundRemovalResult result;
-  if (!params.enabled || input.empty()) {
-    result.non_ground_points = input;
-    return result;
-  }
+  if (!params.enabled || input.empty()) return std::vector<unsigned char>(input.size(), 0);
   std::vector<unsigned char> mask;
   const bool used_cuda = params.use_cuda && ClassifyGroundPointsGSeg3DCuda(input, params, mask);
   if (!used_cuda) mask = ClassifyFastGroundCpu(input, params);
-  result=PartitionGround(input,mask);
   static std::atomic<bool> logged{false};
   if (params.use_cuda && !logged.exchange(true)) {
     std::cout << "Fast grid ground backend: " << (used_cuda ? "CUDA" : "CPU fallback") << '\n';
   }
-  return result;
+  return mask;
+}
+
+GroundRemovalResult RunGroundRemovalFastGrid(
+  const std::vector<KittiPoint> & input, const GroundRemovalParams & params)
+{
+  if (!params.enabled || input.empty()) return {{}, input};
+  return PartitionGround(input, ClassifyGroundFastGrid(input, params));
 }
 }  // namespace lidar_viewer::algorithms

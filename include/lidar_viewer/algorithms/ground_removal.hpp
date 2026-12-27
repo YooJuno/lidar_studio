@@ -142,6 +142,10 @@ GroundRemovalResult RunGroundRemovalFastGrid(
   const std::vector<KittiPoint> & input,
   const GroundRemovalParams & params);
 
+std::vector<unsigned char> ClassifyGroundFastGrid(
+  const std::vector<KittiPoint> & input,
+  const GroundRemovalParams & params);
+
 GroundRemovalResult RunGroundSegmentation(
   const std::vector<KittiPoint> & input,
   const GroundRemovalParams & params);
