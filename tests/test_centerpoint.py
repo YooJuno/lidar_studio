@@ -9,18 +9,38 @@ import io
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock,patch
 from types import SimpleNamespace
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'python'))
 from lidar_detection.centerpoint import pillarize,decode,rotated_iou,suppress,CenterPoint
 from lidar_detection.models import MODELS
-from lidar_detection.worker import read_into,reply,RESPONSE
+from lidar_detection.worker import create_detector,read_into,reply,RESPONSE
 from lidar_detection.native import backend_name,nms_backend_name
 from lidar_detection.runtime_options import make_session_options
 from reference_centerpoint import pillarize as reference_pillarize,rotated_iou as reference_iou,autoware_nms
 
 class PrePostTests(unittest.TestCase):
+    def test_worker_warms_by_default_but_can_wait_for_the_real_scan(self):
+        ort=Mock()
+        session=ort.InferenceSession.return_value
+        session.get_providers.return_value=['CPUExecutionProvider']
+        session.get_outputs.return_value=[]
+        digest=MODELS['transfusion'].files[0][2]
+        with patch.dict(sys.modules,onnxruntime=ort), patch.object(Path,'is_file',return_value=True), \
+                patch('lidar_detection.adapters.centerpoint.verify_weights') as verify, \
+                patch('lidar_detection.adapters.transfusion.sha256_file',return_value=digest) as checksum, \
+                patch('lidar_detection.adapters.transfusion.decode'):
+            for model in ('tiny','transfusion'):
+                with self.subTest(model=model):
+                    session.run.reset_mock()
+                    create_detector('.', 'cpu',model,warmup=False)
+                    session.run.assert_not_called()
+                    create_detector('.', 'cpu',model)
+                    session.run.assert_called_once()
+            self.assertEqual(verify.call_count,2)
+            self.assertEqual(checksum.call_count,2)
+
     def test_cpu_thread_tuning_respects_affinity_and_preserves_cuda_pool(self):
         class Options:
             def add_session_config_entry(self,*args):pass

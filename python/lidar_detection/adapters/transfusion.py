@@ -123,7 +123,7 @@ def decode(outputs, score_threshold):
 
 
 class TransFusion:
-    def __init__(self, folder, provider='auto', *, cpu_threads=0):
+    def __init__(self, folder, provider='auto', *, cpu_threads=0, warmup=True):
         import onnxruntime as ort
 
         self.spec = SPEC
@@ -144,9 +144,10 @@ class TransFusion:
         self.cpu_threads=options.intra_op_num_threads
         self.session = ort.InferenceSession(str(path), sess_options=options, providers=providers)
         self.provider = self.session.get_providers()[0]
-        warm_points = np.zeros((1, 4), np.float32)
-        warm_inputs, _ = pillarize(warm_points)
-        decode(self.session.run(OUTPUTS, warm_inputs), SCORE_FLOOR)
+        if warmup:
+            warm_points = np.zeros((1, 4), np.float32)
+            warm_inputs, _ = pillarize(warm_points)
+            decode(self.session.run(OUTPUTS, warm_inputs), SCORE_FLOOR)
 
     def infer(self, points, score_threshold=SPEC.default_score):
         started = time.perf_counter()

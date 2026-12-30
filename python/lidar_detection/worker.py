@@ -10,12 +10,12 @@ REQUEST=struct.Struct('<4sQIf')
 RESPONSE=struct.Struct('<4sQIfI')
 MAX_POINTS=4_000_000
 
-def create_detector(folder,provider,model,cpu_threads=0):
+def create_detector(folder,provider,model,cpu_threads=0,*,warmup=True):
     if model=='transfusion':
         from .adapters.transfusion import TransFusion
-        return TransFusion(folder,provider,cpu_threads=cpu_threads)
+        return TransFusion(folder,provider,cpu_threads=cpu_threads,warmup=warmup)
     from .adapters.centerpoint import CenterPoint
-    return CenterPoint(folder,provider,model,cpu_threads=cpu_threads)
+    return CenterPoint(folder,provider,model,cpu_threads=cpu_threads,warmup=warmup)
 
 def read_exact(stream,count):
     result=bytearray(count)
@@ -50,6 +50,8 @@ def main():
     parser.add_argument('--native-dir')
     parser.add_argument('--model',choices=MODELS,default='tiny')
     parser.add_argument('--cpu-threads',type=int,default=0)
+    parser.add_argument('--skip-warmup',action='store_true',
+                        help='Use the first incoming scan for the first inference.')
     args=parser.parse_args()
     if not 0<=args.cpu_threads<=64:parser.error('--cpu-threads must be 0..64')
     request_magic,channels=(b'LDQ2',4) if args.model=='transfusion' else (b'LDQ1',3)
@@ -63,7 +65,8 @@ def main():
     with contextlib.redirect_stdout(sys.stderr):
         try:
             import numpy as np
-            detector=create_detector(args.model_dir,args.provider,args.model,args.cpu_threads)
+            detector=create_detector(args.model_dir,args.provider,args.model,args.cpu_threads,
+                                     warmup=not args.skip_warmup)
             reply(sink,b'LDR1',0,[],0,detector.provider)
         except Exception as error:
             reply(sink,b'LDE1',0,[],0,str(error));return 1

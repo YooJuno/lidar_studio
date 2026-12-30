@@ -229,7 +229,7 @@ def decode(outputs,score_threshold=.35,model='tiny'):
 
 
 class CenterPoint:
-    def __init__(self,folder,provider='auto',model='tiny',*,use_tf32=True,cpu_threads=0):
+    def __init__(self,folder,provider='auto',model='tiny',*,use_tf32=True,cpu_threads=0, warmup=True):
         import onnxruntime as ort
         self.spec=get_model(model);self.model=model
         self.folder=Path(folder);verify_weights(self.folder,model)
@@ -248,8 +248,9 @@ class CenterPoint:
         self.session=ort.InferenceSession(str(path),sess_options=options,providers=providers)
         self.provider=self.session.get_providers()[0]
         self.output_names=[value.name for value in self.session.get_outputs()]
-        warm_features=np.zeros((1,32,self.spec.features),np.float32);warm_indices=np.zeros((1,3),np.int64)
-        self.session.run(None,{'vfe/input_features':warm_features,'voxel_indices':warm_indices})
+        if warmup:
+            warm_features=np.zeros((1,32,self.spec.features),np.float32);warm_indices=np.zeros((1,3),np.int64)
+            self.session.run(None,{'vfe/input_features':warm_features,'voxel_indices':warm_indices})
 
     def infer(self,points,score_threshold=.35):
         started=time.perf_counter();features,indices,stats=pillarize(points,self.model)
